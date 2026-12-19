@@ -232,6 +232,7 @@ impl Club {
         }
         self.review_campaigns(date);
         self.review_follow_ups(date);
+        self.review_return_searches(date);
         #[cfg(feature = "career-census")]
         LoanLook::campaigns(self, date);
     }
@@ -538,11 +539,7 @@ impl Club {
             }
         }
         for (i, id, blocked, seek) in decisions {
-            let renew = self
-                .transfer_plan
-                .loan_out_candidates
-                .iter()
-                .any(|c| c.player_id == id);
+            let renew = self.active_loan_search(id);
             let seek = if blocked {
                 let reason = if seek {
                     ReleaseGround::Blocked

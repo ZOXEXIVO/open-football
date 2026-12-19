@@ -4,6 +4,7 @@ pub use super::intention::{
 use crate::club::board::mandate::{MandateAuthor, MandatePurpose, MinutesCurve, SigningMandate};
 use crate::club::player::happiness::LoanSpellVerdict;
 use crate::club::player::mind::MindSituation;
+use crate::club::player::mind::access::Blockage;
 use crate::club::player::mind::{ActorRef, EpisodeKind, MindClock};
 use crate::club::player::statistics::StuckCareerScan;
 use crate::transfers::deal::offer::PromisedSquadStatus;
@@ -586,6 +587,26 @@ impl Player {
     pub(crate) fn held_for_campaign(&self, date: NaiveDate) -> bool {
         !self.statuses.has(PlayerStatusType::Req)
             && self.plan().is_some_and(|p| p.intention.holds_through(date))
+    }
+
+    // The board wants to retain the registration of an asset it is developing
+    // for sale. A reserve without a programme can build that value elsewhere.
+    pub(crate) fn held_for_loan(&self, date: NaiveDate) -> bool {
+        let history = &self.mind.career.history;
+        self.held_for_campaign(date)
+            && !(self.needs_loan_minutes()
+                && history.owner != 0
+                && history.home.club == history.owner
+                && matches!(
+                    history.home.cause,
+                    Some(Blockage::NoProgramme | Blockage::DevelopmentOmissions)
+                )
+                && self.plan().is_some_and(|plan| {
+                    plan.owner == Some(history.owner)
+                        && plan.intention.objective == OwnershipObjective::DevelopForSale
+                        && !plan.stage.is_terminal()
+                        && !plan.stage.is_first_team()
+                }))
     }
 
     /// Where the club has him on its pathway. `Prospect` when it has not

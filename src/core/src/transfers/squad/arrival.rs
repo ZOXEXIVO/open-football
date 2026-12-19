@@ -18,6 +18,7 @@ use crate::club::staff::perception::ability::PublicRoles;
 use crate::club::staff::perception::{
     AbilityEstimator, EstimationContext, PotentialEstimate, PotentialEstimator,
 };
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::squad::selection::scoring::SelectionRecord;
 use crate::transfers::TransferListingType;
 use crate::transfers::deal::offer::{
@@ -30,6 +31,8 @@ use crate::transfers::pipeline::TransferNeedReason;
 use crate::transfers::pipeline::processor::PlayerSummary;
 use crate::transfers::pipeline::{TransferRequest, TransferRequestStatus};
 use crate::transfers::scouting::judgement::ScoutView;
+use crate::transfers::scouting::visit::LoanVisit;
+use crate::transfers::squad::vacancies::Vacancies;
 use crate::transfers::value::UpgradeMath;
 use crate::transfers::view::club::{ArrivalObstacle, ArrivalRoom, ClubView};
 use crate::transfers::view::player::PlayerView;
@@ -140,7 +143,7 @@ impl LoanPromise {
                 return Err(Control);
             }
             if p.placement_held(date)
-                || p.held_for_campaign(date)
+                || p.held_for_loan(date)
                 || parent.transfer_plan.keeps_in_the_side(p, date)
             {
                 return Err(Cover);
@@ -623,11 +626,12 @@ impl ArrivalCandidate {
     /// A short youth record can provide a level without the evidence
     /// needed for admission to a senior shirt. Do not lose the option of
     /// observing the player merely because that first grade now exists.
-    /// A keeper with a level competes in the keeper order directly.
+    /// For keepers the senior order can already use short competitive
+    /// appearances. A youth or friendly debut alone cannot settle it.
     pub(crate) fn needs_observation(&self) -> bool {
         self.level == 0
-            || !self.position.is_goalkeeper()
-                && self.access.developmental
+            || self.access.developmental
+                && !self.access.senior_keeper
                 && self.evidence.is_some_and(|roles| {
                     roles.iter().any(|r| r.development_share > 0.0)
                         && roles
@@ -671,7 +675,7 @@ impl ArrivalCandidate {
             self.access.private = !scout.projection.is_some_and(|r| r.confidence >= 0.20);
         }
         if scout.assessed.is_none() && self.needs_observation() {
-            let Some((provisional, observed, confirmed)) = club
+            let Some((provisional, observed, confirmed, duty)) = club
                 .transfer_plan
                 .loan_visits
                 .iter()
@@ -686,12 +690,12 @@ impl ArrivalCandidate {
                             request,
                             date,
                         )
-                        .map(|reading| (reading, visit.scheduled, visit.confirmed()))
+                        .map(|reading| (reading, visit.scheduled, visit.confirmed(), visit.duty))
                 })
             else {
                 return Err(LoanCheck::Unassessed);
             };
-            self = self.witnessed(provisional.level.round() as u8, observed, confirmed);
+            self = self.witnessed(provisional.level.round() as u8, observed, confirmed, duty);
         }
         if self.level == 0 {
             return Err(LoanCheck::Unassessed);
@@ -702,13 +706,22 @@ impl ArrivalCandidate {
         Ok(self)
     }
 
-    fn witnessed(mut self, level: u8, date: NaiveDate, confirmed: bool) -> Self {
+    fn witnessed(
+        mut self,
+        level: u8,
+        date: NaiveDate,
+        confirmed: bool,
+        duty: TacticalDuty,
+    ) -> Self {
         self.level = level;
         self.evidence = None;
         self.access.assessed = date;
         self.access.private = true;
         self.access.confirmed = confirmed;
-        self.roles.retain(|position| position == self.position);
+        // The same drill applies to equivalent shirts in other formations.
+        // Keep the player's familiarity and any narrower recruitment brief.
+        self.roles
+            .retain(|position| duty.fits_shirt(self.position, position));
         self
     }
 
@@ -763,6 +776,7 @@ impl ArrivalCandidate {
 pub(crate) struct LoanOutlook {
     shirts: OnceLock<BorrowerShirts>,
     programme: OnceLock<LoanProgramme>,
+    vacancies: OnceLock<Vacancies>,
     keeper_level: OnceLock<Option<u8>>,
 }
 
@@ -926,6 +940,17 @@ impl<'a> LoanFootballBoard<'a> {
             .map_or(fee, |end| support.quote(self.club.id, fee, end))
     }
 
+    pub(crate) fn funded(&self, support: LoanSupport, asking: f64) -> bool {
+        self.term.end.is_some_and(|end| {
+            support.funded(
+                self.club.id,
+                self.team.reputation.world,
+                self.quote(support, asking),
+                end,
+            )
+        })
+    }
+
     pub(crate) fn funding(
         &self,
         look: LoanLook,
@@ -1035,6 +1060,7 @@ impl<'a> LoanFootballBoard<'a> {
         mut candidate: ArrivalCandidate,
         job: PlacementRequest,
         home: f32,
+        visit: Option<&LoanVisit>,
     ) -> Option<u8> {
         if let Some(share) = self.possible_deputy(job, home) {
             return Some(share);
@@ -1050,6 +1076,22 @@ impl<'a> LoanFootballBoard<'a> {
         }
         candidate.evidence = None;
         candidate.roles.retain(|p| job.fits(p));
+        if !job.position.is_goalkeeper()
+            && self.funded(job.support, 0.)
+            && let Some(v) = visit
+            && let Some(report) = v.reading(
+                self.club.id,
+                candidate.id,
+                candidate.registration,
+                candidate.position,
+                None,
+                self.date,
+            )
+        {
+            // A good report can justify a visit even if a league-average
+            // newcomer would be behind the incumbent.
+            candidate.level = candidate.level.max(report.level.round() as u8);
+        }
         let role = self.shirts().project(
             candidate,
             PlayerSquadStatus::FirstTeamRegular,
@@ -1060,10 +1102,16 @@ impl<'a> LoanFootballBoard<'a> {
         );
         #[cfg(feature = "career-census")]
         self.trace_projection(candidate, "vacancy", role.as_ref().map(|r| r.share));
-        let role = role?;
-        (job.accepts(role.position, role.share, home)
-            && self.remaining_fixtures() * role.share >= 1.0)
-            .then_some((100.0 * role.share).floor() as u8)
+        if let Some(role) = role
+            && job.accepts(role.position, role.share, home)
+            && self.remaining_fixtures() * role.share >= 1.0
+        {
+            return Some((100.0 * role.share).floor() as u8);
+        }
+        if visit.is_some_and(LoanVisit::keep_without_vacancy) {
+            return None;
+        }
+        self.scout_for_depth(candidate, job, home)
     }
 
     /// Ask the scout to return only if the limited horizon of a single
@@ -1077,7 +1125,7 @@ impl<'a> LoanFootballBoard<'a> {
         home: f32,
     ) -> bool {
         let supported_games = |confirmed| {
-            let player = candidate.witnessed(level, self.date, confirmed);
+            let player = candidate.witnessed(level, self.date, confirmed, job.duty);
             if job.preference.is_some() {
                 return self.work(player, job, home)?.loan_min_appearances;
             }
@@ -1777,10 +1825,15 @@ impl ArrivalProjection {
         let position = projection
             .as_ref()
             .map_or(candidate.position, |r| r.role.position);
-        if !offer
-            .personal_terms
-            .as_ref()
-            .is_some_and(|t| t.loan_back.is_some() || t.possible_placement.is_some())
+        let funded = is_loan
+            && offer.personal_terms.as_ref().is_some_and(|t| {
+                t.full_retention && t.borrower_wage == Some(0) && t.loan_match_fee == Some(0)
+            });
+        if !funded
+            && !offer
+                .personal_terms
+                .as_ref()
+                .is_some_and(|t| t.loan_back.is_some() || t.possible_placement.is_some())
             && !InternalOptions::needed(country, club, candidate, position, date, term)
         {
             return false;

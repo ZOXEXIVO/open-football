@@ -90,6 +90,54 @@ impl LoanJob {
 }
 
 impl LoanFootballBoard<'_> {
+    /// Only the registered squad and the calendar are fixed for the round.
+    /// Pending offers reserve their shares on a fresh copy for each player.
+    fn vacancies(&self) -> Vacancies {
+        *self
+            .reviewed
+            .unwrap_or(&self.local)
+            .vacancies
+            .get_or_init(|| Vacancies::read(self.country, self.team, self.term, self.date))
+    }
+
+    // A regular of our standard may not displace the current starter.
+    // Where a free upgrade is on offer we can spend a visit to find out.
+    // This is the least work worth investigating, never an offered share.
+    pub(super) fn scout_for_depth(
+        &self,
+        candidate: ArrivalCandidate,
+        request: PlacementRequest,
+        home: f32,
+    ) -> Option<u8> {
+        let end = self.term.end?;
+        if request.position.is_goalkeeper() || !self.funded(request.support, 0.) {
+            return None;
+        }
+        let term = LoanTerm {
+            start: self.term.start,
+            end,
+        };
+        let rotation = request.preference.is_none() || request.approved(LoanDuty::Rotation, term);
+        let (duty, share) = if rotation {
+            (LoanDuty::Rotation, 0.25)
+        } else {
+            (LoanDuty::Starter, 0.50)
+        };
+        if self.remaining_fixtures() * share < 1.0 || share <= home || share < request.minimum {
+            return None;
+        }
+        let mut jobs = self.vacancies();
+        for b in &self.reserved {
+            jobs.reserve(b.role);
+        }
+        self.team
+            .tactics()
+            .positions()
+            .iter()
+            .any(|&p| candidate.roles.can_play(p) && request.fits(p) && jobs.open(duty, p))
+            .then_some((share * 100.) as u8)
+    }
+
     pub(super) fn possible_deputy(&self, r: PlacementRequest, home: f32) -> Option<u8> {
         let term = LoanTerm {
             start: self.date,
@@ -98,7 +146,7 @@ impl LoanFootballBoard<'_> {
         if !r.position.is_goalkeeper() || !r.approved(LoanDuty::Deputy, term) {
             return None;
         }
-        let mut jobs = Vacancies::read(self.country, self.team, self.term, self.date);
+        let mut jobs = self.vacancies();
         for b in &self.reserved {
             jobs.reserve(b.role);
         }
@@ -115,7 +163,7 @@ impl LoanFootballBoard<'_> {
             end: self.term.end?,
         };
         let position = r.position;
-        let mut jobs = Vacancies::read(self.country, self.team, self.term, self.date);
+        let mut jobs = self.vacancies();
         for b in &self.reserved {
             jobs.reserve(b.role);
         }
@@ -315,7 +363,7 @@ impl LoanFootballBoard<'_> {
         request: PlacementRequest,
         home: f32,
     ) -> Option<PersonalTermsOffer> {
-        let jobs = Vacancies::read(self.country, self.team, self.term, self.date);
+        let jobs = self.vacancies();
         if let Some(offer) = self.project_job(candidate, request, home, jobs) {
             return Some(offer);
         }
@@ -383,7 +431,10 @@ impl LoanFootballBoard<'_> {
             )
             .ok_or(Projection)?;
         let i = role.position.position_group().index();
+        // The coach has already projected a share against the actual squad.
+        // Only a paid move also needs to justify spending on this position.
         if agreed.is_none()
+            && !self.funded(request.support, 0.)
             && !InternalOptions::needed(
                 self.country,
                 self.club,

@@ -77,6 +77,32 @@ impl LoanConsideration {
 }
 
 impl SelectionPool<'_> {
+    /// Compare the actual selection reading with training at this club when
+    /// an incoming player misses the ordinary group. No observer can feed
+    /// the comparison back into the selection.
+    #[cfg(feature = "career-census")]
+    pub fn loan_evidence(&self, player: &Player, slot: PlayerPositionType) -> Option<[f32; 4]> {
+        use super::TacticalDuty;
+        use crate::club::staff::perception::{FootballObserver, RoleAssessment};
+        let engine = self.contest.as_ref()?.engine;
+        let duty = TacticalDuty::for_shirt(slot, self.team.tactics.as_ref());
+        let observer = FootballObserver::Coach {
+            staff: self.staff,
+            profile: &engine.profile,
+            club: Some(self.team.club_id),
+            team: Some(self.team.id),
+        };
+        let used = engine.reading_for(player, slot, duty).for_shirt();
+        let local =
+            RoleAssessment::placement(player, slot, duty, observer, self.context.date).for_shirt();
+        Some([
+            used.map_or(0.0, |r| r.level),
+            used.map_or(0.0, |r| r.confidence),
+            local.map_or(0.0, |r| r.level),
+            local.map_or(0.0, |r| r.confidence),
+        ])
+    }
+
     pub fn consideration(&self, p: &Player) -> Option<LoanConsideration> {
         let contest = self.contest.as_ref()?;
         let position = p

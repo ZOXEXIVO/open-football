@@ -392,6 +392,21 @@ impl SelectionObserver for Sheets {
                 if p.is_loaned_in_at(club)
                     && let Some(view) = pool.consideration(p)
                 {
+                    if !view.ordinary
+                        && view.eligibility.in_pool()
+                        && let Some(slot) = view.position
+                        && let Some([level, confidence, local, weight]) =
+                            pool.loan_evidence(p, slot)
+                        && let Some(loan) = p.contract_loan.as_ref()
+                    {
+                        println!(
+                            "loan_evidence {} {} {club} {slot:?} {level} {confidence} {local} {weight} {:?} {}",
+                            pool.context.date,
+                            p.id,
+                            loan.loan_arrival_assessment,
+                            loan.loan_drills_confirmed
+                        );
+                    }
                     considerations
                         .insert(p.id, (p.loan_spell_id(club).unwrap().registration, view));
                 }

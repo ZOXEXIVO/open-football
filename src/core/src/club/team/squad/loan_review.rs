@@ -191,6 +191,45 @@ mod tests {
     }
 
     #[test]
+    fn a_youth_appearance_does_not_hide_the_borrowers_review_from_selection() {
+        use crate::TeamType;
+        use crate::club::player::statistics::TestDisplay;
+        use crate::r#match::PlayerMatchEndStats;
+
+        let day = TestDate::today();
+        let date = day + Duration::days(16);
+        for grade in [1.0, 20.0] {
+            let mut team = Borrower::team();
+            let player = team.players.find_mut(73).unwrap();
+            let line = PlayerMatchEndStats::neutral(ROLE.position_group(), 20, 6.7);
+            TestDisplay::record_for_team(
+                player,
+                day - Duration::days(14),
+                ROLE,
+                &line,
+                TeamType::U18,
+            );
+            Borrower::training(&mut team, grade, 32, true);
+            assert!(team.review_loan_arrivals(date));
+            assert!(Borrower::loan(&team).loan_arrival_assessment.is_none());
+            let player = team.players.find(73).unwrap();
+            let coach = team.staffs.head_coach();
+            let mut engine = ScoringEngine::from_staff(coach);
+            engine.prepare(&[player], coach, team.club_id, team.id, date);
+            let reading = |slot| {
+                engine
+                    .reading_for(player, slot, TacticalDuty::Defend)
+                    .for_shirt()
+                    .filter(|r| r.confidence >= 0.20)
+            };
+            let current = reading(ROLE).expect("selection must see the borrower's own review");
+            assert_eq!(current.level > 103., grade > 10.);
+            assert!(reading(PlayerPositionType::DefenderLeft).is_none());
+            assert!(Borrower::loan(&team).loan_arrival_assessment.is_none());
+        }
+    }
+
+    #[test]
     fn a_missed_observation_or_missing_coach_leaves_review_due_until_expiry() {
         let day = TestDate::today();
         for no_staff in [false, true] {

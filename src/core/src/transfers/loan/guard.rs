@@ -312,7 +312,8 @@ impl LoanAssetGuard {
             return acquired && candidate.is_none_or(|c| !c.reason.expects_guaranteed_minutes());
         }
         // Legacy plans can only rely on the original, explicit acquisition pathway.
-        acquired && candidate.is_none_or(|c| c.reason != LoanOutReason::DevelopmentPathway)
+        player.held_for_campaign(date)
+            || acquired && candidate.is_none_or(|c| c.reason != LoanOutReason::DevelopmentPathway)
     }
 
     /// The owner may be deciding to open the pathway itself. Check an existing

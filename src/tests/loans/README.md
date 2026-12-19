@@ -18,7 +18,11 @@ Use `all` for the shipped international market. Use `deals` to skip detailed can
 
 ## Juventus and blocked players
 
+The [nine-player replay](returns.md) uses `LOAN_JUVENTUS=returns` for the August 2026 moves involving Juventus, Spartak Moscow and Cherno More. It follows the next registration window after the first loan. The original `LOAN_JUVENTUS=1` scenario remains available.
+
 The [scouting comparison](scouting.md) follows assessment workload, interrupted visits and playing time. Run `python -B src/tests/loans/playing_time.py first-46.log.gz --visits` with `LOAN_CHECKS=deals` or `full`. The report counts a second assessment separately and counts the player once. It groups scouts by borrower and staff ID. A `relocated` row records an outstanding question after a squad move. The report follows the same player, owner and borrower from that day and counts each pair once per outcome. Older logs have no relocation marker.
+
+The `arrivals` section of `placement_outcomes.py` follows a signing's first 90 days. Among players who debuted for the owner as substitutes, `isolated_short` counts those who played once and had fewer than six later club fixtures in those 90 days. The separate `six_following` group requires six further club fixtures during the observed spell, including dates beyond day 90. Of that group, `repeat_by_six` counts another senior appearance up to and including the sixth fixture, and `no_repeat_in_spell` counts those still waiting when observation or employment ended. A senior game on loan counts. Fixture dates alone cannot establish individual availability.
 
 In the Juventus replay, `--player` includes private `recheck` rows for the six tracked players. Read the decision date, player, borrower, projected start, position, candidate level and forecast share first. Next come possible rivals with public grades and days to availability, reserved shares, formation and access to fixtures. A missing forecast can explain a cancellation. A rival's public grade is only one part of the coach's assessment.
 

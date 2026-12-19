@@ -16,6 +16,9 @@ pub(crate) struct LoanAccess {
     pub parent_team: Option<u32>,
     pub misses_opener: bool,
     pub developmental: bool,
+    /// The keeper coach can order a returnee against the senior keepers
+    /// even if his competitive minutes were spread over brief cameos.
+    pub senior_keeper: bool,
     pub private: bool,
     /// Two separately witnessed drills can support a longer forecast.
     /// The recruit still needs a handover to the signing coach.
@@ -43,6 +46,12 @@ impl LoanAccess {
             // The same admission rule applies to older players still in
             // development. Carry only the gate, never a parent's rating.
             developmental: SeniorRole::developmental(p, date),
+            senior_keeper: p.position().is_goalkeeper()
+                && p.career_appearance_evidence().any(|a| {
+                    a.appearances > 0
+                        && a.minutes != Some(0)
+                        && a.context.date.is_some_and(|d| d <= date)
+                }),
             private: false,
             confirmed: false,
         }

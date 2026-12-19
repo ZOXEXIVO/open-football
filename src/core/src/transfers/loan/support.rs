@@ -7,7 +7,7 @@ use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
 use crate::transfers::pipeline::LoanOutReason;
 use chrono::{Duration, NaiveDate};
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct LoanSupport {
     minimum: u32,
     through: Option<NaiveDate>,
@@ -98,6 +98,10 @@ impl Player {
 }
 
 impl LoanSupport {
+    pub(crate) fn advertised_retention(self) -> bool {
+        self.waive && self.funded_below.is_some() && self.through.is_some()
+    }
+
     /// A concession belongs to this recipient. The market keeps advertising
     /// the original price, including any independent sale price.
     pub(crate) fn quote(self, borrower: u32, fee: f64, end: NaiveDate) -> f64 {
@@ -166,6 +170,16 @@ pub(crate) struct Contribution {
 }
 
 impl Contribution {
+    // A verified place in the rotation has value in its own right when
+    // there is no loan fee, salary or appearance charge to budget for.
+    pub(super) fn interest(self, need: f32, away: f32) -> f32 {
+        if self.parent.is_some() && self.wage == 0 && self.per_start == 0 {
+            need.max((away / 0.60).clamp(0.0, 1.0))
+        } else {
+            need
+        }
+    }
+
     pub(crate) fn check(self, away: f32, home: f32, look: LoanLook) -> Option<Self> {
         if self
             .parent

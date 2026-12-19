@@ -87,6 +87,7 @@ struct Borrower {
     reputation: f32,
     id: u32,
     floor: [u8; Group::COUNT],
+    depth: [u8; Group::COUNT],
     strongest: [u8; Group::COUNT],
     looking: [bool; Group::COUNT],
     requested: [u8; PlayerPositionType::ALL.len()],
@@ -126,6 +127,14 @@ impl Borrower {
         floor
     }
 
+    fn funded(&self, job: PlacementTerms) -> bool {
+        let world = (self.reputation * 10_000.).round() as u16;
+        self.term.end.is_some_and(|end| {
+            let fee = job.support.quote(self.id, job.fee, end);
+            job.support.funded(self.id, world, fee, end)
+        })
+    }
+
     fn read(
         country: &Country,
         club: &Club,
@@ -158,11 +167,16 @@ impl Borrower {
                 .push(AbilityEstimator::observable_level(player));
         }
         let mut floor = [0; Group::COUNT];
+        let mut depth = [0; Group::COUNT];
         let mut strongest = [0; Group::COUNT];
         for group in Group::ALL {
             let levels = &mut levels[group.index()];
             levels.sort_unstable_by(|a, b| b.cmp(a));
             strongest[group.index()] = levels.first().copied().unwrap_or(0);
+            depth[group.index()] = levels
+                .get(group.typical_starters() * 2 - 1)
+                .copied()
+                .unwrap_or(0);
             if jobs.held[group.index()] + 0.5 > group.typical_starters() as f32 {
                 floor[group.index()] = u8::MAX;
                 continue;
@@ -200,6 +214,7 @@ impl Borrower {
             requested,
             loan_budget: (club.finance.balance.balance.max(0) as f64 * 0.15).min(500_000.0),
             floor,
+            depth,
             strongest,
             term,
             country_id: country.id,
@@ -960,15 +975,21 @@ impl<'a> DevelopmentCapacity<'a> {
                 };
                 let alternative = self.placement.and_then(|job| b.alternative(job));
                 let ordinary = b.threshold(group, self.placement, level);
+                let funded = self.placement.is_some_and(|job| b.funded(job));
                 let floor = if alternative.is_some() {
                     ordinary.min(level)
+                } else if funded && group != Group::Goalkeeper && ordinary != u8::MAX {
+                    // The coach can improve the bench of a fully staffed side.
+                    // A specific duty and actual minutes are checked on reply.
+                    ordinary.min(b.depth[group.index()])
                 } else {
                     ordinary
                 };
                 if self.workload + 1.0 > self.staff_places
                     || project.occupied.contains(&b.id)
                     || level.saturating_add(5) < floor
-                    || alternative.is_none()
+                    || !funded
+                        && alternative.is_none()
                         && !BorrowerPositionDepth::suitable_standard(
                             b.strongest[group.index()],
                             level,
@@ -1112,6 +1133,7 @@ mod tests {
         let clubs_for = |position| {
             let player = TestPlayer::new(91).position(position).build();
             let request = PlacementRequest {
+                support: Default::default(),
                 preference: None,
                 owner_allows_alternatives: false,
                 coach: 1,

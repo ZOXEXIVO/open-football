@@ -362,18 +362,24 @@ async fn shipped_loan_market() {
     assert!(days > 0);
     let sheets = Arc::new(Sheets::default());
     let mut world = LoanAudit::generation(sheets.clone());
-    let juventus = var("LOAN_JUVENTUS").as_deref() == Ok("1");
-    if juventus {
-        Juventus::prepare(&mut world);
-    }
+    let juventus = match var("LOAN_JUVENTUS").as_deref() {
+        Ok("1") => Some(Juventus::prepare(&mut world, false)),
+        Ok("returns") => Some(Juventus::prepare(&mut world, true)),
+        _ => None,
+    };
     let compare_sheets = var("LOAN_VERIFY_SHEETS").as_deref() == Ok("1");
     let keeper_reviews = var("LOAN_KEEPER_REVIEWS").as_deref() == Ok("1");
     let mut audit = LoanAudit {
         reviews: (var("LOAN_CHECKS").as_deref() != Ok("off")).then(Reviews::default),
         ..Default::default()
     };
-    if juventus {
-        for row in &world.country(776).unwrap().transfer_market.transfer_history {
+    if juventus.is_some() {
+        for row in world
+            .continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .flat_map(|c| &c.transfer_market.transfer_history)
+        {
             if row.reason.key == "signing_reason_manual" && row.transfer_date == world.date.date() {
                 audit
                     .campaigns
@@ -393,8 +399,8 @@ async fn shipped_loan_market() {
         let tick = FootballSimulator::simulate(&mut world).await;
         assert_eq!(tick.panicked_continents, 0, "{day}");
         assert_eq!(world.date.date(), day.succ_opt().unwrap());
-        if juventus {
-            Juventus::observe(&world, day, &tick.match_results);
+        if let Some(replay) = &juventus {
+            replay.observe(&world, day, &tick.match_results);
         }
         if compare_sheets {
             for game in &tick.match_results {

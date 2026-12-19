@@ -56,7 +56,7 @@ impl Player {
             })
     }
 
-    pub(super) fn established_home_role(
+    pub(crate) fn established_home_role(
         &self,
         owner: u32,
         last: NaiveDate,
@@ -364,7 +364,7 @@ impl Club {
         if h.home.cover
             || protected
             || p.is_force_match_selection
-            || p.held_for_campaign(day)
+            || p.held_for_loan(day)
             || self.transfer_plan.keeps_in_the_side(p, day)
         {
             let missing = team

@@ -51,7 +51,7 @@ impl Club {
         }
         if history.home.cover
             || self.transfer_plan.keeps_in_the_side(player, date)
-            || player.held_for_campaign(date)
+            || player.held_for_loan(date)
         {
             return Some(CareerAnswer::NeedCover);
         }

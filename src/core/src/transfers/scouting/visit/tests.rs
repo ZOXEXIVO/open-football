@@ -151,7 +151,7 @@ impl Trip {
 }
 
 #[test]
-fn a_sparse_outfield_record_still_needs_a_report_to_pass_senior_admission() {
+fn a_sparse_development_record_still_needs_a_report_for_every_position() {
     let (buyer, team, visit) = Trip::setup();
     let day = visit.invited;
     let p = team.players.find(1).unwrap();
@@ -171,7 +171,8 @@ fn a_sparse_outfield_record_still_needs_a_report_to_pass_senior_admission() {
         )
     };
     candidate.evidence = record(0.1);
-    assert!(!candidate.needs_observation());
+    assert!(candidate.needs_observation());
+    assert!(candidate.for_loan(&buyer, day, None, None).is_err());
     candidate.position = PlayerPositionType::DefenderRight;
     assert!(candidate.needs_observation());
     assert!(candidate.for_loan(&buyer, day, None, None).is_err());
@@ -183,6 +184,36 @@ fn a_sparse_outfield_record_still_needs_a_report_to_pass_senior_admission() {
     );
     candidate.level = 0;
     assert!(candidate.needs_observation());
+}
+
+#[test]
+fn a_single_youth_match_does_not_replace_a_witnessed_loan_assessment() {
+    use crate::TeamType;
+    use crate::r#match::PlayerMatchEndStats;
+    let (mut buyer, team, mut visit) = Trip::setup();
+    let mut p = team.players.find(1).unwrap().clone();
+    let day = visit.scheduled + Duration::days(1);
+    visit.deliver_for_test(&mut p, 13.0);
+    assert!(visit.attend(&buyer, &p, &team, day));
+    let level = visit.initial_level().unwrap();
+    buyer.transfer_plan.loan_visits[0] = visit;
+    let shirt = p.position();
+    let stats = PlayerMatchEndStats::neutral(shirt.position_group(), 90, 4.0);
+    TestDisplay::record_for_team(&mut p, day, shirt, &stats, TeamType::U18);
+    let public = ArrivalCandidate::observed(&p, day);
+    assert!(public.level > 0 && public.level < level);
+    let seen = public.for_loan(&buyer, day, None, None).unwrap();
+    assert_eq!(seen.level, level);
+    assert!(seen.access.private);
+    assert!(seen.evidence.is_none());
+    buyer.transfer_plan.loan_visits.clear();
+    assert!(public.for_loan(&buyer, day, None, None).is_err());
+    TestDisplay::at_level(&mut p, day, 65);
+    let established = ArrivalCandidate::observed(&p, day);
+    assert_eq!(
+        established.for_loan(&buyer, day, None, None).unwrap().level,
+        established.level
+    );
 }
 
 #[test]

@@ -70,7 +70,8 @@ use crate::transfers::loan::legacy::{LegacyForeignGate, LegacyLoanGuard};
 /// geography that decides who can even be seen from here.
 struct ForeignLoanBoard<'a> {
     loans: Vec<&'a PlayerSummary>,
-    compatriots: Vec<&'a PlayerSummary>,
+    funded: Vec<&'a PlayerSummary>,
+    has_compatriots: bool,
     by_group: [Vec<&'a PlayerSummary>; PlayerFieldPositionGroup::COUNT],
     mid_season_window: bool,
     /// Loan corridor per `(passport, league he plays in)`, memoised while the
@@ -257,7 +258,13 @@ impl<'a> ForeignBorrower<'a> {
             return Err(Reply::Skipped("parent_hold"));
         }
         let timing = PerformanceProfiler::stage_scope("placement_role", 4);
-        let brief = Invitation::brief(self.club, summary);
+        // A purchase brief can be more demanding than the coach's rotation.
+        // Assess a free offer on the work the player could actually do.
+        let brief = if self.funded_offer(summary) {
+            None
+        } else {
+            Invitation::brief(self.club, summary)
+        };
         let (minutes, _, _) = self.minutes(summary, brief)?;
         drop(timing);
         if minutes.away < minimum && summary.placement.is_none_or(|r| r.preference.is_none())
@@ -315,18 +322,31 @@ impl<'a> ForeignBorrower<'a> {
         p.listed_loan_fee.unwrap_or(p.estimated_value * 0.1)
     }
 
+    fn funded_offer(&self, p: &PlayerSummary) -> bool {
+        p.is_loan_listed
+            && p.placement.is_some()
+            && self.football.funded(p.loan_support, Self::asking(p))
+    }
+
+    fn advertised_here(&self, p: &PlayerSummary) -> bool {
+        ForeignLoanScan::regional_offer(self.country, p)
+            && p.seller_ctx.club_reputation_score > self.team.reputation.overall_score()
+            && self.funded_offer(p)
+    }
+
     fn quoted(&self, p: &PlayerSummary) -> f64 {
         self.football.quote(p.loan_support, Self::asking(p))
     }
 
     fn investigate(&self, p: &PlayerSummary, pay: Contribution, look: LoanLook) -> Reply {
-        let Some(job) = p.placement else {
+        let Some(mut job) = p.placement else {
             return Reply::Deferred;
         };
+        job.support = p.loan_support;
         let home = p.planned_share.unwrap_or(p.starter_share);
         let Some(share) = self
             .football
-            .vacancy(ArrivalCandidate::from_market(p), job, home)
+            .vacancy(ArrivalCandidate::from_market(p), job, home, None)
         else {
             look.record(LoanCheck::NoRole);
             return Reply::Skipped("role");
@@ -334,13 +354,14 @@ impl<'a> ForeignBorrower<'a> {
         if pay.check(f32::from(share) / 100.0, home, look).is_none() {
             return Reply::Skipped("budget");
         }
-        if !TransferMovePlausibility::read(
-            &self.facts().buyer_ctx,
-            p,
-            MoveTerms::loan(false),
-            self.market_map,
-        )
-        .reaches(PursuitAction::KeepFile.needs())
+        if !self.advertised_here(p)
+            && !TransferMovePlausibility::read(
+                &self.facts().buyer_ctx,
+                p,
+                MoveTerms::loan(false),
+                self.market_map,
+            )
+            .reaches(PursuitAction::KeepFile.needs())
         {
             return Reply::Skipped("reach");
         }
@@ -411,7 +432,7 @@ impl<'a> ForeignBorrower<'a> {
             });
         self.facts().buyer_ctx.tournaments.reach(
             &p.experience,
-            if contacted || observed {
+            if contacted || observed || self.advertised_here(p) {
                 reach.max(0.65)
             } else {
                 reach
@@ -724,7 +745,7 @@ impl<'a> ForeignBorrower<'a> {
                 .facts()
                 .position_depth
                 .clearly_better_ahead(group, level),
-            need: self.need_for(p, level, request),
+            need: pay.interest(self.need_for(p, level, request), minutes.away),
             slot_room: self.slot_room(p),
             mid_season_window,
             candidate: level,
@@ -921,7 +942,9 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
                     best,
                     TransferReason::key("signing_reason_loan_foreign_prospect"),
                     None,
-                    borrower.compatriot_sweep,
+                    borrower.compatriot_sweep
+                        && best.home_return_wanted
+                        && best.nationality_country_id == borrower.country_id,
                 ));
                 claimed.insert(best.player_id);
             } else if let Some(q) = self.question
@@ -1108,6 +1131,9 @@ impl Invitation {
         }
         let scout = ScoutView::for_brief(&club.transfer_plan, p.player_id, self.day, Some(brief));
         let grade = scout.assessed.map(|(level, _)| level).or_else(|| {
+            if ArrivalCandidate::from_market(p).needs_observation() {
+                return None;
+            }
             p.public_roles
                 .as_ref()?
                 .iter()
@@ -1324,7 +1350,8 @@ impl Invitation {
         }
         let board = ForeignLoanBoard {
             loans: vec![summary],
-            compatriots: vec![],
+            funded: Vec::new(),
+            has_compatriots: false,
             by_group: Default::default(),
             visibility: Default::default(),
             mid_season_window: MarketCadence::is_mid_season_window_for(&country.code, day),
@@ -1515,6 +1542,17 @@ impl ForeignLoanScan {
         Self::commit(country, date, actions);
     }
 
+    // A public offer with salary retention can reach smaller clubs through
+    // agents even when they employ no scout in the parent's region. The
+    // listing is evidence of availability only. Ability still needs a report.
+    fn regional_offer(country: &Country, p: &PlayerSummary) -> bool {
+        p.is_loan_listed
+            && p.placement.is_some()
+            && p.continent_id != 0
+            && p.continent_id == country.continent_id
+            && p.loan_support.advertised_retention()
+    }
+
     /// Who out there could be borrowed, and how visible each of them is from
     /// here. The corridor is memoised on the PAIR (passport, league he plays
     /// in): keyed on the league alone, a Brazilian at Porto and a Portuguese at
@@ -1599,6 +1637,10 @@ impl ForeignLoanScan {
                 let is_home_country =
                     p.nationality_country_id != 0 && p.nationality_country_id == country_id;
                 let is_home_region = !is_home_country && p.nationality_region == Some(club_region);
+                if Self::regional_offer(country, p) {
+                    market_visibility(p);
+                    return true;
+                }
                 // Country-reputation step-down. A player from a more
                 // prestigious footballing nation isn't a realistic loan-in
                 // for a smaller country — EXCEPT development-profile
@@ -1651,14 +1693,24 @@ impl ForeignLoanScan {
             return None;
         }
 
-        // Posted compatriots, hoisted out of the per-club loop: the ONLY
-        // foreign loan market an Elite or Continental club opens, and a
-        // country-wide fact that has no business being recomputed per club.
-        let compatriots: Vec<&PlayerSummary> = foreign_loans
+        Some(Self::partition(
+            country,
+            foreign_loans,
+            mid_season_window,
+            visibility_cache,
+        ))
+    }
+
+    fn partition<'a>(
+        country: &Country,
+        foreign_loans: Vec<&'a PlayerSummary>,
+        mid_season_window: bool,
+        visibility_cache: FxHashMap<(u32, u32), f32>,
+    ) -> ForeignLoanBoard<'a> {
+        let country_id = country.id;
+        let has_compatriots = foreign_loans
             .iter()
-            .copied()
-            .filter(|p| p.home_return_wanted && p.nationality_country_id == country_id)
-            .collect();
+            .any(|p| p.home_return_wanted && p.nationality_country_id == country_id);
 
         // Position-group partition for the request loop below, so a
         // request does not walk the whole filtered pool rejecting the
@@ -1674,13 +1726,18 @@ impl ForeignLoanScan {
             foreign_loans_by_group[p.position_group.index()].push(*p);
         }
 
-        Some(ForeignLoanBoard {
+        ForeignLoanBoard {
+            funded: foreign_loans
+                .iter()
+                .copied()
+                .filter(|p| Self::regional_offer(country, p))
+                .collect(),
             loans: foreign_loans,
-            compatriots,
+            has_compatriots,
             by_group: foreign_loans_by_group,
             mid_season_window,
             visibility: visibility_cache,
-        })
+        }
     }
 
     /// `None` when this club is not in the cross-border market at all.
@@ -1874,8 +1931,8 @@ impl ForeignLoanScan {
                 ReputationLevel::Elite | ReputationLevel::Continental
             )
             && plan.compatriot_sweeps_this_window == 0
-            && !board.compatriots.is_empty();
-        if !ordinary_foreign_scan && !compatriot_sweep {
+            && board.has_compatriots;
+        if !ordinary_foreign_scan && !compatriot_sweep && board.funded.is_empty() {
             return None;
         }
         Some((ordinary_foreign_scan, compatriot_sweep))
@@ -2032,9 +2089,8 @@ impl ForeignLoanScan {
             .collect()
     }
 
-    /// A development pickup nobody asked for: a young player at a bigger club
-    /// abroad who would get minutes here. Scored before the request branch
-    /// has spent any position group — [`ForeignTurn::claim`] takes those out.
+    /// A club can look for useful depth even without a recruitment request.
+    /// The normal scan budget and the coach's playing-time projection still apply.
     fn prospect_slate<'p>(
         borrower: &ForeignBorrower<'_>,
         board: &ForeignLoanBoard<'p>,
@@ -2045,48 +2101,33 @@ impl ForeignLoanScan {
         let club = borrower.club;
         let max_loan_fee = borrower.max_loan_fee;
         let country_id = borrower.country_id;
-        let scan_pool: &[&'p PlayerSummary] = if borrower.ordinary_foreign_scan {
+        let scan_pool = if borrower.ordinary_foreign_scan || borrower.compatriot_sweep {
             &board.loans
         } else {
-            &board.compatriots
+            &board.funded
         };
 
-        // ── Proactive foreign development pickup (no request needed) ──
-        //
-        // The request loop only signs a foreign loanee when THIS club
-        // already asked for the position — so a giant's loan-listed
-        // prospect (a River Plate youth keeper no domestic club can field
-        // as a #1) has no cross-border outlet, because the seller
-        // broadcast is domestic-only. Mirror the domestic opportunistic /
-        // unsolicited scan here: a National / Regional club proactively
-        // takes a loan-listed DEVELOPMENT prospect from a same-region,
-        // equal-or-higher-rep country when it would actually play him.
-        // The country-rep / region step-downs (already lifted for
-        // development when `foreign_loans` was built) plus the
-        // borrower-depth minutes gate keep the drop plausible and
-        // guarantee minutes, so prospects circulate across the continent
-        // (Argentina → Uruguay / Chile / …) without landing on a bench.
-        // Bounded by the same per-club scan budget as the request path.
         scan_pool
             .iter()
             .copied()
             .filter(|p| {
+                borrower.ordinary_foreign_scan
+                    || (borrower.compatriot_sweep
+                        && p.home_return_wanted
+                        && p.nationality_country_id == country_id)
+                    || borrower.advertised_here(p)
+            })
+            .filter(|p| {
                 LoanPipeline::advertised_to(
-                p.is_loan_listed,
-                p.home_return_wanted,
-                p.nationality_country_id,
-                country_id,
-            )
-            && !club.is_rival(p.club_id)
-            && !LoanRefusal::stands(club,p.player_id,p.club_id,date,None)
-            && borrower.quoted(p) * LoanMoney::OFFER_SHARE <= max_loan_fee
-            && !active_pairs.contains(&(p.player_id, club.id))
-            // Reputation reality band — identical to the
-            // request path, so a prospect still can't drop
-            // into a far smaller ecosystem than his club's.
-            // Where a scout can see him, and whether the move is
-            // a credible one for a man of his standing at all.
-            && Self::move_is_credible(borrower, board, p, Self::threshold(p))
+                    p.is_loan_listed,
+                    p.home_return_wanted,
+                    p.nationality_country_id,
+                    country_id,
+                ) && !club.is_rival(p.club_id)
+                    && !LoanRefusal::stands(club, p.player_id, p.club_id, date, None)
+                    && borrower.quoted(p) * LoanMoney::OFFER_SHARE <= max_loan_fee
+                    && !active_pairs.contains(&(p.player_id, club.id))
+                    && Self::move_is_credible(borrower, board, p, Self::threshold(p))
             })
             .filter_map(|p| Self::scored(borrower, board, p, None, question))
             .collect()
@@ -2113,7 +2154,8 @@ impl ForeignLoanScan {
         action: PursuitAction,
     ) -> bool {
         HomeLoanGates::reach_ok(
-            borrower.facts().scout_regions.contains(&p.region)
+            borrower.advertised_here(p)
+                || borrower.facts().scout_regions.contains(&p.region)
                 || borrower
                     .facts()
                     .buyer_ctx

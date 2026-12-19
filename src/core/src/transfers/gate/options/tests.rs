@@ -574,6 +574,7 @@ fn a_keeper_can_insist_on_starts_and_an_expired_permission_cannot_lower_the_floo
         through: term.end,
     };
     let request = PlacementRequest {
+        support: Default::default(),
         preference: Some(preference),
         owner_allows_alternatives: true,
         coach: 7,

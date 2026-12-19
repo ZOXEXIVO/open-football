@@ -808,7 +808,7 @@ impl ListingBroadcast {
                 count: depth.headcount(b.group),
                 best_here: borrower_best_here,
                 clearly_better_ahead: depth.clearly_better_ahead(b.group, candidate.level),
-                need: Self::borrower_need(borrower.club, depth, b),
+                need: pay.interest(Self::borrower_need(borrower.club, depth, b), minutes.away),
                 slot_room: market.slot_room(borrower.club.id, b.nationality_country_id),
                 mid_season_window: market.mid_season_window,
                 candidate: candidate.level,

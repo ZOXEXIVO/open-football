@@ -241,23 +241,66 @@ impl SelectionRecord {
 
 struct FixtureReadings {
     roles: [[RoleAssessment; 3]; 4],
-    arrival: Option<(PlayerPositionType, RoleReading)>,
+    loan: Option<(PlayerPositionType, [Option<RoleReading>; 3])>,
 }
 
 impl FixtureReadings {
-    // The signing assessment is private to this club and this job. In
-    // particular, evidence at left back says nothing about a central role.
-    fn for_slot(&self, slot: PlayerPositionType) -> Option<RoleReading> {
-        self.arrival
+    // A previous youth appearance can limit the weight of all later training
+    // in the career record. The borrower can still judge its own drills for
+    // the agreed job, even once the temporary signing report has gone.
+    fn prepare(
+        player: &Player,
+        observer: FootballObserver<'_>,
+        club: u32,
+        date: NaiveDate,
+    ) -> Self {
+        let roles = RoleAssessment::for_squad(player, observer, date);
+        let loan = player.contract_loan.as_ref().and_then(|loan| {
+            let role = loan.loan_playing_time.as_ref()?;
+            if loan.loan_to_club_id != Some(club)
+                || loan.started.is_some_and(|start| start > date)
+                || date >= loan.expiration
+                || role.share <= 0.0
+                || role.position.is_goalkeeper()
+            {
+                return None;
+            }
+            let arrival = loan.arrival_grade(club, date).map(|level| RoleReading {
+                level: f32::from(level),
+                confidence: 0.4,
+            });
+            let slot = role.position;
+            let duties = [
+                TacticalDuty::Defend,
+                TacticalDuty::Support,
+                TacticalDuty::Attack,
+            ];
+            let reviews = duties.map(|duty| {
+                let ordinary = roles[slot.position_group().index()][duty as usize];
+                if ordinary.for_shirt().is_some_and(|r| r.confidence >= 0.20) {
+                    return None;
+                }
+                loan.started
+                    .and_then(|start| {
+                        RoleAssessment::loan_review(player, slot, duty, observer, start, date)
+                    })
+                    .or(arrival)
+            });
+            Some((slot, reviews))
+        });
+        Self { roles, loan }
+    }
+
+    fn for_slot(&self, slot: PlayerPositionType) -> Option<&[Option<RoleReading>; 3]> {
+        self.loan
+            .as_ref()
             .filter(|(shirt, _)| *shirt == slot)
             .map(|(_, r)| r)
     }
 
     fn read(&self, slot: PlayerPositionType, duty: TacticalDuty) -> RoleAssessment {
         let assessment = self.roles[slot.position_group().index()][duty as usize];
-        if let Some(reading) = self.for_slot(slot)
-            && assessment.for_shirt().is_none_or(|r| r.confidence < 0.20)
-        {
+        if let Some(reading) = self.for_slot(slot).and_then(|r| r[duty as usize]) {
             return RoleAssessment {
                 duty: Some(reading),
                 ..Default::default()
@@ -268,11 +311,9 @@ impl FixtureReadings {
 
     fn bench(&self, slot: PlayerPositionType) -> BenchAssessment {
         let mut bench = BenchAssessment::from_roles(&self.roles, slot);
-        if let Some(reading) = self.for_slot(slot) {
-            for duty in &mut bench.duties {
-                if duty.is_none_or(|r| r.confidence < 0.20) {
-                    *duty = Some(reading);
-                }
+        if let Some(reviews) = self.for_slot(slot) {
+            for (duty, review) in bench.duties.iter_mut().zip(reviews) {
+                *duty = review.or(*duty);
             }
         }
         bench
@@ -335,20 +376,8 @@ impl ScoringEngine {
             team: Some(team),
         };
         for &player in players {
-            let roles = RoleAssessment::for_squad(player, observer, date);
-            let arrival = player.contract_loan.as_ref().and_then(|loan| {
-                let level = loan.arrival_grade(club, date)?;
-                let role = loan.loan_playing_time.as_ref()?;
-                (role.share > 0.0 && !role.position.is_goalkeeper()).then_some((
-                    role.position,
-                    RoleReading {
-                        level: f32::from(level),
-                        confidence: 0.4,
-                    },
-                ))
-            });
-            self.readings
-                .insert(player.id, FixtureReadings { roles, arrival });
+            let readings = FixtureReadings::prepare(player, observer, club, date);
+            self.readings.insert(player.id, readings);
         }
     }
 

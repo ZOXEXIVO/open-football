@@ -250,7 +250,7 @@ fn two_keeper_drills_can_fill_a_clear_gap_only_while_the_evidence_is_current() {
         date + Duration::weeks(32),
     );
     for (grade, confirmed, expected) in [(140, false, 1), (102, true, 1), (140, true, 71)] {
-        let reported = candidate.witnessed(grade, date, confirmed);
+        let reported = candidate.witnessed(grade, date, confirmed, TacticalDuty::Defend);
         assert_eq!(
             board.keeper_order(reported).unwrap().number_one(),
             Some(expected)
@@ -771,6 +771,38 @@ fn only_an_independent_agreement_conflicts_with_a_protected_loan() {
         .unwrap()
         .reject();
     assert_eq!(check(&country), LoanCondition::Pass);
+}
+
+#[test]
+fn a_witnessed_striker_can_compete_for_centre_forward_without_inventing_a_winger() {
+    use crate::{MatchTacticType, Tactics};
+    let mut country = Board::world();
+    country.clubs[1].teams.main_mut().unwrap().tactics = Some(Tactics::new(MatchTacticType::T433));
+    let day = TestDate::today();
+    let end = day + Duration::weeks(32);
+    let player = TestPlayer::new(71)
+        .age(19)
+        .position(Shirt::Striker)
+        .position_level(20)
+        .fit()
+        .build();
+    let r = Board::request(country.clubs[0].teams.main().unwrap(), &player);
+    let mut candidate = ArrivalCandidate::observed(&player, day);
+    assert!(r.fits(Shirt::ForwardCenter));
+    let reported = candidate.witnessed(156, day, true, r.duty);
+    assert!(reported.roles.can_play(Shirt::ForwardCenter));
+    assert!(!reported.roles.can_play(Shirt::ForwardRight));
+    assert!(!reported.roles.can_play(Shirt::MidfielderCenter));
+    let terms = LoanPromise::plan(&country, 2, reported, true, end, day, Some(r), 0.).unwrap();
+    assert_eq!(
+        terms.playing_time.as_ref().unwrap().position,
+        Shirt::ForwardCenter
+    );
+    assert!(ArrivalProjection::still_offered(&country, 2, &terms, day));
+    candidate.roles.retain(|p| p == Shirt::Striker);
+    let limited = candidate.witnessed(156, day, true, r.duty);
+    assert!(!limited.roles.can_play(Shirt::ForwardCenter));
+    assert!(LoanPromise::plan(&country, 2, limited, true, end, day, Some(r), 0.).is_none());
 }
 
 #[test]

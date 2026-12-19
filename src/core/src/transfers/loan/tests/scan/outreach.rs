@@ -306,6 +306,10 @@ fn a_foreign_brief_cannot_override_a_players_choice_or_a_filled_role() {
 
 impl Outreach {
     fn scan_opening(data: &mut SimulatorData, day: NaiveDate) {
+        Self::scan_market(data, day, true);
+    }
+
+    fn scan_market(data: &mut SimulatorData, day: NaiveDate, familiar: bool) {
         use crate::transfers::market::knowledge::PlacementReachIndex;
         use crate::transfers::market::map::CorridorWeight;
         use crate::transfers::scouting::ScoutingPass;
@@ -336,11 +340,13 @@ impl Outreach {
             StaffPosition::Scout,
             StaffStatus::Active,
         ));
-        scout
-            .staff_attributes
-            .knowledge
-            .known_regions
-            .push(offer.region);
+        if familiar {
+            scout
+                .staff_attributes
+                .knowledge
+                .known_regions
+                .push(offer.region);
+        }
         country.clubs[0]
             .teams
             .main_mut()
@@ -385,6 +391,57 @@ impl Outreach {
         p.observe_loan_role_fixture(&ctx, true, Some((true, 90)));
         let record = &p.placement().unwrap().opportunities;
         assert_eq!((record.starts, record.minutes), (1, 90));
+    }
+}
+
+#[test]
+fn a_local_club_can_scout_a_free_upgrade_without_a_request_or_a_foreign_network() {
+    use crate::TeamReputation;
+    use crate::transfers::loan::release::ReleaseGround;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    for (subsidy, enquiries) in [(0.85, 0), (1.0, 1)] {
+        let (mut data, day) = Outreach::abroad(false, true, 0.);
+        let parent = data.club_mut(1).unwrap();
+        parent.teams.main_mut().unwrap().reputation = TeamReputation::new(8600, 8600, 8600);
+        let player = parent.teams.teams[1].players.find_mut(200).unwrap();
+        player.plan.as_mut().unwrap().loan_subsidy = Some(subsidy);
+        player.country_id = 3;
+        player.birth_date = day - Duration::days(19 * 365);
+        player.statistics = Default::default();
+        player.happiness.appearances_tracked = 0;
+        assert!(parent.decide_release(1, 200, day, ReleaseGround::Blocked));
+        let country = data.country_mut(2).unwrap();
+        country.code = "be".into();
+        let club = &mut country.clubs[0];
+        club.transfer_plan.transfer_requests.clear();
+        let team = club.teams.main_mut().unwrap();
+        team.reputation = TeamReputation::new(2400, 2400, 2400);
+        let formation = *team.tactics().positions();
+        for (p, &position) in team
+            .players
+            .players
+            .iter_mut()
+            .zip(formation.iter().skip(1))
+        {
+            p.positions.positions[0].position = position;
+            p.statistics = Default::default();
+            TestDisplay::at_level(p, day, 60);
+        }
+        assert!(
+            team.players
+                .iter()
+                .any(|p| p.position() == PlayerPositionType::DefenderRight)
+        );
+        Outreach::scan_market(&mut data, day, false);
+        let country = data.country(2).unwrap();
+        let leads = &country.clubs[0].transfer_plan.loan_enquiries;
+        assert_eq!(leads.len(), enquiries, "{leads:?}");
+        assert!(
+            leads
+                .iter()
+                .all(|l| l.player == 200 && l.request.is_none() && l.wage == 0)
+        );
+        assert!(country.transfer_market.negotiations.is_empty());
     }
 }
 

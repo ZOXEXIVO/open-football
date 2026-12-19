@@ -1,4 +1,4 @@
-//! Reconstruct the six registrations without changing the shipped database.
+//! Reconstruct manual registrations without scripting the loans that follow.
 use chrono::NaiveDate;
 use simulator_core::club::team::squad_life::SquadLadder;
 use simulator_core::country::result::transfers::{DeferredTransfer, TransferExecutor};
@@ -15,30 +15,71 @@ use simulator_core::{Person, PlayerSquadStatus};
 const SIX: [u32; 6] = [
     2000383909, 2000456939, 2000515716, 2000372588, 2000556531, 2000425725,
 ];
-pub(super) struct Juventus;
+const RETURNS: [u32; 12] = [
+    2000383909, 2000456939, 2000515716, 2000372588, 2000556531, 2000378966, 2000425725, 2000386590,
+    2000294239, 2000588349, 2000487699, 71088179,
+];
+
+pub(super) struct Juventus {
+    players: &'static [u32],
+    owners: Vec<(u32, u32)>,
+}
+
 impl Juventus {
-    pub(super) fn prepare(w: &mut SimulatorData) {
-        LoanLook::track(&SIX);
-        for (i, (c, o, fee)) in [
-            (791, 1529, 40000.),
-            (791, 1529, 50000.),
-            (1649, 94, 100000.),
-            (791, 1529, 150000.),
-            (1653, 421, 50000.),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            assert_eq!(w.player_with_team(SIX[i]).unwrap().1.club_id, o);
-            Self::transfer(w, SIX[i], c, o, fee);
+    pub(super) fn prepare(w: &mut SimulatorData, returns: bool) -> Self {
+        let players: &[u32] = if returns { &RETURNS } else { &SIX };
+        let juventus = (776, 1139);
+        let spartak = (791, 1529);
+        let cherno = (760, 138156);
+        let mut moves = vec![
+            (spartak, juventus, 40000.),
+            (spartak, juventus, 50000.),
+            ((1649, 94), juventus, 100000.),
+            (spartak, juventus, 150000.),
+            ((1653, 421), juventus, 50000.),
+        ];
+        if returns {
+            moves.extend([
+                ((1651, 315), juventus, 1300000.),
+                (juventus, cherno, 100000.),
+                (juventus, spartak, 100000.),
+                (juventus, spartak, 8000.),
+                ((1652, 399), spartak, 100000.),
+                (juventus, spartak, 80000.),
+                ((800, 1885), cherno, 13000000.),
+            ]);
         }
-        for id in SIX {
-            assert_eq!(w.player_with_team(id).unwrap().1.club_id, 1139);
+        LoanLook::track(players);
+        let mut owners = vec![juventus; players.len()];
+        for (i, (seller, buyer, fee)) in moves.into_iter().enumerate() {
+            let id = players[i];
+            assert_eq!(w.player_with_team(id).unwrap().1.club_id, seller.1);
+            Self::transfer(w, id, seller, buyer, fee);
+            owners[i] = buyer;
         }
+        for (&id, &(_, owner)) in players.iter().zip(&owners) {
+            assert_eq!(w.player_with_team(id).unwrap().1.club_id, owner);
+        }
+        Self { players, owners }
     }
-    fn transfer(w: &mut SimulatorData, id: u32, country: u32, club: u32, fee: f64) {
+    fn transfer(
+        w: &mut SimulatorData,
+        id: u32,
+        (country, club): (u32, u32),
+        (destination, buyer): (u32, u32),
+        fee: f64,
+    ) {
         let day = w.date.date();
-        let team = w.club(1139).unwrap().teams.main().unwrap();
+        let team = w.club(buyer).unwrap().teams.main().unwrap();
+        let reputation = w
+            .country(destination)
+            .unwrap()
+            .leagues
+            .leagues
+            .iter()
+            .find(|l| Some(l.id) == team.league_id)
+            .unwrap()
+            .reputation;
         let p = w.player(id).unwrap();
         let name = p.full_name.to_string();
         let seller = w.club(club).unwrap().teams.main().unwrap();
@@ -49,15 +90,17 @@ impl Juventus {
         let role = ladder.assess(p).map_or(PlayerSquadStatus::NotYetSet, |v| {
             ladder.arrival_status(v, p.age(day), p.position().position_group())
         });
-        assert!(matches!(role, PlayerSquadStatus::NotYetSet));
+        if SIX[..5].contains(&id) {
+            assert!(matches!(role, PlayerSquadStatus::NotYetSet));
+        }
         let movement = DeferredTransfer::unnegotiated(
             id,
             country,
             club,
-            776,
-            1139,
+            destination,
+            buyer,
             fee,
-            8750,
+            reputation,
             PromisedSquadStatus::of_status(&role),
         );
         assert!(TransferExecutor::editor_transfer(w, &movement, day));
@@ -67,13 +110,13 @@ impl Juventus {
             club,
             sid,
             seller_name,
-            1139,
+            buyer,
             buyer_name,
             day,
             CurrencyValue::new(fee, Currency::Usd),
             TransferType::Permanent,
         );
-        w.country_mut(776)
+        w.country_mut(destination)
             .unwrap()
             .transfer_market
             .transfer_history
@@ -81,7 +124,7 @@ impl Juventus {
         w.reconcile_indexes();
         println!("bought {id} {club} {fee} {role:?}");
     }
-    pub(super) fn observe(w: &SimulatorData, day: NaiveDate, games: &[MatchResult]) {
+    pub(super) fn observe(&self, w: &SimulatorData, day: NaiveDate, games: &[MatchResult]) {
         for m in games {
             let Some(d) = m.details.as_ref() else {
                 continue;
@@ -94,7 +137,7 @@ impl Juventus {
                     );
                 }
                 for id in sheet.main.iter().chain(&sheet.substitutes_used) {
-                    if SIX.contains(id) {
+                    if self.players.contains(id) {
                         println!(
                             "played {day} {id} {} {} {} {} {:?}",
                             sheet.team_id,
@@ -108,18 +151,18 @@ impl Juventus {
             }
         }
 
-        let market = &w.country(776).unwrap().transfer_market;
-        for id in SIX {
+        for (&id, &(country, owner)) in self.players.iter().zip(&self.owners) {
+            let market = &w.country(country).unwrap().transfer_market;
             let Some((p, t)) = w.player_with_team(id) else {
                 println!("missing {day} {id}");
                 continue;
             };
             let h = &p.mind.career.history;
             let a = h.home;
-            let list = market.public_listing(1139, id, TransferListingType::Loan);
+            let list = market.public_listing(owner, id, TransferListingType::Loan);
             let fee = list.map_or(-1., |l| l.asking_price.amount);
             let plan = w
-                .club(1139)
+                .club(owner)
                 .unwrap()
                 .transfer_plan
                 .loan_out_candidates
@@ -127,6 +170,21 @@ impl Juventus {
                 .find(|c| c.player_id == id)
                 .map(|c| c.reason);
             let interest = w.clubs_interested_in_player(id).len();
+            if let Some(policy) = &p.plan {
+                println!(
+                    "pathway {day} {id} {owner} {:?} {:?} {:?} {} {:?} {:?} {:?} {:?} {} {:?}",
+                    policy.owner,
+                    policy.role,
+                    policy.stage,
+                    policy.review_on,
+                    policy.intention.objective,
+                    policy.intention.reason,
+                    policy.loan_purpose,
+                    policy.last_verdict,
+                    policy.loans_used,
+                    p.contract.as_ref().map(|c| &c.squad_status)
+                );
+            }
             println!(
                 "snapshot {day} {id} {} {:?} {fee} {interest} {plan:?} {:?} {} {} {} {} {} {} {} {:?} {:?} {:?} {:?} {:?} {}",
                 t.club_id,

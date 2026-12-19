@@ -5,7 +5,7 @@ use super::observation::{LoanLook, LoanRoute, Outreach};
 use super::{
     LoanAssetGuard, LoanPipeline, LoanRefusal, SquadHomeContext, StartBonus, UnsettledAbroadScan,
 };
-use super::{LoanEnquiry, LoanTerm};
+use super::{LoanEnquiry, LoanSupport, LoanTerm};
 use crate::club::board::mandate::ProspectDestination;
 use crate::club::player::adaptation::AdaptationSquadContext;
 use crate::club::player::mind::access::Obstacle;
@@ -36,6 +36,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PlacementRequest {
+    pub(crate) support: LoanSupport,
     pub preference: Option<LoanPreference>,
     pub owner_allows_alternatives: bool,
     pub coach: u32,
@@ -57,7 +58,7 @@ impl Player {
     pub(crate) fn placement_authorised(&self, date: NaiveDate) -> bool {
         !self.is_on_loan()
             && self.pending_pre_contract().is_none()
-            && !self.held_for_campaign(date)
+            && !self.held_for_loan(date)
             && !self.placement_held(date)
             && !self.mind.career.objective.is_some_and(|aim| {
                 aim.chosen <= date
@@ -162,6 +163,7 @@ impl PlacementRequest {
     fn refresh(mut self, previous: Option<Self>, day: NaiveDate) -> (Self, bool) {
         let early = previous.filter(|p| {
             p.review_on > day
+                && p.support == self.support
                 && p.level == self.level
                 && p.preference == self.preference
                 && p.owner_allows_alternatives == self.owner_allows_alternatives
@@ -196,6 +198,7 @@ impl PlacementRequest {
             return None;
         }
         self.preference = Some(history.preference?);
+        self.support = p.loan_support(day);
         self.owner_allows_alternatives &= p.needs_loan_minutes()
             && history.last_loan.is_none_or(|l| !l.unused())
             && p.contract
@@ -228,6 +231,7 @@ impl PlacementRequest {
             });
         ((purpose.expects_guaranteed_minutes() || surplus) && p.open_to_placement(date)).then(
             || Self {
+                support: p.loan_support(date),
                 preference: p.mind.career.history.preference.filter(|v| {
                     v.offered <= date
                         && v.expires >= date
@@ -256,7 +260,7 @@ impl PlacementRequest {
     /// Staff can choose who to call on the strength of training. The
     /// estimate on the outward request remains strictly public.
     fn local_level(&self, team: &Team, p: &Player, date: NaiveDate) -> u8 {
-        if self.level != 0 {
+        if self.level != 0 && !ArrivalCandidate::observed(p, date).needs_observation() {
             return self.level;
         }
         let coach = team.staffs.head_coach();
@@ -266,7 +270,7 @@ impl PlacementRequest {
             club: Some(team.club_id),
             team: Some(team.id),
         };
-        RoleAssessment::read(p, self.position, self.duty, observer, date)
+        RoleAssessment::placement(p, self.position, self.duty, observer, date)
             .for_shirt()
             .map_or(0, |r| r.level.round() as u8)
     }
@@ -442,6 +446,7 @@ impl PlacementSearch {
 struct Invitations {
     agenda: Agenda,
     preferred_home: Option<u32>,
+    prepared: Option<u32>,
     fresh: bool,
     country: u32,
     owner: u32,
@@ -450,6 +455,7 @@ struct Invitations {
     request: PlacementRequest,
     listed: NaiveDate,
     places: Vec<ProspectDestination>,
+    enquiries: FxHashMap<u32, u8>,
     interrupted: Vec<u32>,
     reason: &'static str,
 }
@@ -492,17 +498,40 @@ impl Invitations {
                 *pick = choice.min(*pick);
             }
         }
-        // Keep the relative order within both bands, including the player's
-        // preferred return home. The normal search rotates recent contacts.
         for (index, row) in batch.iter_mut().enumerate() {
-            row.places.sort_by_key(|d| {
-                (
-                    row.preferred_home.is_some_and(|home| d.country != home),
-                    d.country != row.country,
-                    picks.get(&d.club).is_none_or(|p| p.5 != index),
-                )
-            });
+            Self::prioritise(
+                &mut row.places,
+                row.country,
+                row.preferred_home,
+                row.prepared,
+                &row.enquiries,
+                |id| picks.get(&id).is_some_and(|p| p.5 == index),
+            );
         }
+    }
+
+    /// Answer a live question before cold calling a whole league. A
+    /// borrower can volunteer a role without opening a recruitment request.
+    /// Preserve the player's preference and an agreed follow-up, and let
+    /// the normal shortlist rotate previous contacts and cap calls.
+    fn prioritise(
+        places: &mut [ProspectDestination],
+        country: u32,
+        home: Option<u32>,
+        prepared: Option<u32>,
+        enquiries: &FxHashMap<u32, u8>,
+        selected: impl Fn(u32) -> bool,
+    ) {
+        places.sort_by_key(|d| {
+            let offered = enquiries.get(&d.club).copied().unwrap_or_default();
+            (
+                home.is_some_and(|id| d.country != id),
+                prepared != Some(d.club),
+                u8::MAX - offered,
+                d.country != country,
+                !selected(d.club),
+            )
+        });
     }
 
     fn home_first(
@@ -575,7 +604,7 @@ impl Invitations {
         day: NaiveDate,
         level: u8,
         places: &mut Vec<ProspectDestination>,
-    ) -> Option<u32> {
+    ) -> (Option<u32>, Option<u32>) {
         let reliable =
             |d: &ProspectDestination| !club.loan_placements.repeated_shortfall(d.club, day);
         if places.iter().any(reliable) {
@@ -624,7 +653,7 @@ impl Invitations {
                 rank,
             )
         });
-        preferred_home
+        (preferred_home, prepared)
     }
 
     fn authorise(
@@ -668,6 +697,15 @@ impl Invitations {
         };
         (invitation, reason)
     }
+    fn offered_minutes(questions: &[LoanEnquiry]) -> FxHashMap<u32, u8> {
+        let mut by_club = FxHashMap::default();
+        for q in questions.iter().filter(|q| !q.interrupted()) {
+            let share = by_club.entry(q.borrower).or_insert(0_u8);
+            *share = (*share).max(q.priority);
+        }
+        by_club
+    }
+
     fn proposed_jobs(
         enquiries: &Enquiries,
         team: &Team,
@@ -728,6 +766,7 @@ impl Invitations {
         }
         let mut places = Vec::new();
         let mut preferred_home = None;
+        let mut prepared = None;
         let level = request.local_level(team, p, day);
         let (invitation, reason) = Self::authorise(country, club, team, p, day, level, request);
         if reason == "no_opening" {
@@ -752,7 +791,8 @@ impl Invitations {
             places.retain(|d| request.reachable(d, day));
             #[cfg(feature = "career-census")]
             request.trace_markets(day, p, club, &places);
-            preferred_home = Self::order_destinations(country, club, p, c, day, level, &mut places);
+            (preferred_home, prepared) =
+                Self::order_destinations(country, club, p, c, day, level, &mut places);
             for q in &questions {
                 q.trace(
                     day,
@@ -784,6 +824,8 @@ impl Invitations {
             agenda,
             country: country.id,
             preferred_home,
+            prepared,
+            enquiries: Self::offered_minutes(&questions),
             interrupted: questions
                 .iter()
                 .filter(|q| q.interrupted())
@@ -886,7 +928,9 @@ impl Invitations {
                 );
                 search.screened.insert(place.club, day);
                 obstacle = reply.obstacle(obstacle);
-                if !matches!(reply, Reply::Skipped(_)) {
+                // A scout with no appointment has made no assessment. Keep
+                // the screen for rotation but don't spend one of three calls.
+                if !matches!(reply, Reply::Skipped(_) | Reply::Deferred) {
                     search.contacts.insert(place.club, (day, reply));
                     contacted += 1;
                 }
@@ -1144,7 +1188,8 @@ impl LoanVisit {
             // cannot be reconstructed later from training the scout did not see.
             return (self.reviewed || self.scheduled > day).then_some(false);
         }
-        let job = PlacementRequest::of(parent, p.id)?;
+        let mut job = PlacementRequest::of(parent, p.id)?;
+        job.support = p.loan_support(day);
         let (_, close) = TransferWindowManager::for_country(market, &country.code, day)
             .current_window_dates(market, day)?;
         let club = country.club(self.borrower)?;
@@ -1182,7 +1227,7 @@ impl LoanVisit {
                 assessed: self.assessed(),
             });
         }
-        let Some(share) = board.vacancy(candidate, job, home) else {
+        let Some(share) = board.vacancy(candidate, job, home, Some(self)) else {
             return self.keep_without_vacancy().then_some(false);
         };
         let pay = board.funding(
@@ -1233,6 +1278,66 @@ mod tests {
     use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
 
     #[test]
+    fn the_parent_can_target_a_division_from_practice_after_one_youth_match() {
+        use crate::club::player::statistics::TestDisplay;
+        use crate::club::player::training::SessionReport;
+        use crate::club::player::training::observation::TrainingPlace;
+        use crate::r#match::PlayerMatchEndStats;
+        use crate::{TeamType, TrainingType};
+        let day = TestDate::today();
+        let team = TestTeam::new(11).club_id(1).build();
+        let position = PlayerPositionType::Goalkeeper;
+        let mut player = TestPlayer::new(44)
+            .age(19)
+            .position(position)
+            .fit()
+            .contract_until(30_000, day + Duration::days(730))
+            .build();
+        let line = PlayerMatchEndStats::neutral(position.position_group(), 90, 4.0);
+        TestDisplay::record_for_team(&mut player, day, position, &line, TeamType::U18);
+        let request =
+            PlacementRequest::recommend(&team, &player, LoanOutReason::BlockedByDepth, day)
+                .unwrap();
+        assert!(request.level > 0 && request.level < 70);
+        let read = |player: &Player| request.local_level(&team, player, day);
+        let mut report = SessionReport {
+            date: day,
+            registration: player.registration,
+            position,
+            ordinal: 0,
+            drill: None,
+            coach: 12,
+            grade: 15.0,
+            place: TrainingPlace {
+                club: Some(2),
+                team: Some(team.id),
+            },
+            session: TrainingType::GoalkeeperTraining,
+        };
+        let untrained = read(&player);
+        for club in [2, team.club_id] {
+            report.place.club = Some(club);
+            for i in 1..=25 {
+                report.date = day - Duration::days(i);
+                player.training_history.record_session(&report);
+            }
+            if club != team.club_id {
+                assert_eq!(read(&player), untrained);
+            }
+        }
+        assert!(read(&player) > 70);
+        assert_eq!(AbilityEstimator::level_on(&player, day), request.level);
+        TestDisplay::at_level(&mut player, day, 95);
+        let established =
+            PlacementRequest::recommend(&team, &player, LoanOutReason::BlockedByDepth, day)
+                .unwrap();
+        assert_eq!(
+            established.local_level(&team, &player, day),
+            established.level
+        );
+    }
+
+    #[test]
     fn an_unknown_reserve_can_earn_a_visit_but_a_poor_reading_stands() {
         let unknown = Invitation::scouting_priority(None, 115);
         assert_eq!(unknown, Some(0));
@@ -1242,6 +1347,33 @@ mod tests {
             Invitation::scouting_priority(Some(125), 115)
                 > Invitation::scouting_priority(Some(116), 115)
         );
+    }
+
+    #[test]
+    fn a_real_enquiry_can_reach_the_shortlist_ahead_of_speculative_domestic_calls() {
+        let day = TestDate::today();
+        let mut places: Vec<_> = (1..=12)
+            .map(|id| ProspectDestination {
+                country: if id < 9 { 1 } else { 2 },
+                club: id,
+                group: PlayerFieldPositionGroup::Midfielder,
+                projected_share: 0.6,
+                borrower_wage: 0,
+                loan_fee: 0,
+                available_from: day,
+                through: day + Duration::days(30),
+            })
+            .collect();
+        let enquiries = [(9, 25), (11, 50)].into_iter().collect();
+        Invitations::prioritise(&mut places, 1, None, Some(12), &enquiries, |id| id == 8);
+        let mut search = PlacementSearch::new(LoanOutReason::LackOfPlayingTime, day, day);
+        search.shortlist(&mut places, false, &Default::default(), &[]);
+        assert_eq!(
+            places.iter().map(|d| d.club).collect::<Vec<_>>(),
+            [12, 11, 9, 8, 1, 2]
+        );
+        Invitations::prioritise(&mut places, 1, Some(1), Some(12), &enquiries, |_| false);
+        assert_eq!(places[0].country, 1);
     }
 
     #[test]

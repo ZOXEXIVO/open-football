@@ -400,6 +400,25 @@ impl RoleAssessment {
             .filter(|r| r.confidence >= 0.20)
     }
 
+    /// When targeting a loan for a player without an established record,
+    /// start with the owner's own sessions. A first youth game adds evidence
+    /// without cutting months of practice to a fraction of that one game.
+    /// Other clubs still need their own observations.
+    pub(crate) fn placement(
+        player: &Player,
+        slot: PlayerPositionType,
+        duty: TacticalDuty,
+        observer: FootballObserver<'_>,
+        date: NaiveDate,
+    ) -> Self {
+        let mut samples = RoleSamples::default();
+        samples.practice(player, slot, duty, observer, date);
+        for appearance in Self::distinct(player.public_appearances(date)) {
+            samples.played(appearance, slot, duty, date);
+        }
+        Self::interpret(samples, observer, player.id, Some(player.birth_date), date)
+    }
+
     pub fn read(
         player: &Player,
         slot: PlayerPositionType,
@@ -415,14 +434,7 @@ impl RoleAssessment {
             observer,
             FootballObserver::Staff { .. } | FootballObserver::Coach { .. }
         ) {
-            for session in player
-                .training_history
-                .session_reports()
-                .rev()
-                .filter(|s| s.date <= date && observer.training(s))
-            {
-                samples.trained(session, slot, duty, date);
-            }
+            samples.practice(player, slot, duty, observer, date);
         }
         Self::interpret(samples, observer, player.id, Some(player.birth_date), date)
     }
@@ -677,6 +689,24 @@ impl RoleSamples {
                 200.0 * f32::from(line.penalties[0]) / f32::from(line.penalties[1]),
                 weight,
             );
+        }
+    }
+
+    fn practice(
+        &mut self,
+        player: &Player,
+        slot: PlayerPositionType,
+        duty: TacticalDuty,
+        observer: FootballObserver<'_>,
+        date: NaiveDate,
+    ) {
+        for session in player
+            .training_history
+            .session_reports()
+            .rev()
+            .filter(|s| s.date <= date && observer.training(s))
+        {
+            self.trained(session, slot, duty, date);
         }
     }
 

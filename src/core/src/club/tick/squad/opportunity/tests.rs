@@ -250,6 +250,159 @@ fn a_closed_window_requires_a_fresh_owner_review_before_or_after_a_cameo() {
 }
 
 #[test]
+fn a_short_introduction_can_reopen_an_internal_plan_but_never_a_negotiated_role() {
+    use crate::club::board::mandate::{MandateAuthor, MandatePurpose, SigningMandate};
+    use crate::club::player::mind::GoalKind;
+    use crate::club::player::mind::access::follow_up::Selection;
+    use crate::club::player::mind::objective::{Action, Measure, Objective};
+    use crate::club::player::model::player::SquadStandingView;
+    use crate::{PlayerPlan, PlayerSquadStatus};
+    use PlayerSquadStatus::{FirstTeamRegular, FirstTeamSquadRotation, MainBackupPlayer};
+
+    let signed = TestDate::on(2026, 9, 4);
+    let day = signed + Duration::days(PlayerPlan::REVIEW_DAYS);
+    for (case, expected) in [
+        ("backup", true),
+        ("resale", false),
+        ("rotation", true),
+        ("promised", false),
+        ("starter", false),
+        ("regular", false),
+        ("five", false),
+        ("early", false),
+        ("settled", false),
+        ("cover", false),
+        ("played", false),
+        ("expired", false),
+        ("other", false),
+    ] {
+        let day = if case == "early" {
+            day - Duration::days(1)
+        } else {
+            day
+        };
+        let shirt = Shirt::MidfielderRight;
+        let mut p = Academy::player(71, shirt, 19, 81);
+        p.statistics = Default::default();
+        p.birth_date = TestDate::birth_on(day, 19);
+        p.last_transfer_date = Some(signed);
+        p.squad_standing_view = Some(SquadStandingView {
+            squad_tier: TeamType::Main,
+            ..Default::default()
+        });
+        let contract = p.contract.as_mut().unwrap();
+        contract.started = Some(signed);
+        contract.squad_status = match case {
+            "regular" => FirstTeamRegular,
+            "rotation" => FirstTeamSquadRotation,
+            _ => MainBackupPlayer,
+        };
+        if case == "promised" {
+            contract.promised_squad_status = Some((MainBackupPlayer, day));
+        }
+        let purpose = match case {
+            "starter" => MandatePurpose::Starter,
+            "resale" => MandatePurpose::Asset,
+            "rotation" => MandatePurpose::Rotation,
+            _ => MandatePurpose::Heir {
+                incumbent_id: 1,
+                handover: signed + Duration::days(365),
+            },
+        };
+        let mandate = SigningMandate::new(
+            purpose,
+            shirt.position_group(),
+            p.age(signed),
+            signed,
+            MandateAuthor::Board,
+        );
+        p.assign_pathway(1, PlayerPlan::from_mandate(mandate, signed), signed);
+        let mut players: Vec<_> = (1..=8)
+            .map(|id| Academy::player(id, shirt, 25, 136))
+            .collect();
+        players.push(p);
+        let main = Academy::side(10, TeamType::Main, players, false);
+        let mut club = TestClub::new(1).teams(vec![main]).build();
+        let p = club.teams.teams[0].players.find_mut(71).unwrap();
+        let h = &mut p.mind.career.history;
+        h.owner = 1;
+        h.since = Some(signed);
+        h.home = CareerAccess {
+            club: 1,
+            team: 10,
+            available: true,
+            settled: true,
+            eligible: 7,
+            minutes: 21,
+            cause: Some(Blockage::SeniorOmissions),
+            cover: case == "cover",
+            ..Default::default()
+        };
+        h.senior_selection(
+            1,
+            signed + Duration::days(22),
+            Selection::Substitute,
+            Some(shirt),
+            21,
+        );
+        for offset in 1..=if case == "five" { 5 } else { 6 } {
+            h.senior_selection(
+                1,
+                signed + Duration::days(22 + 7 * offset),
+                Selection::Omitted,
+                None,
+                0,
+            );
+        }
+        if case == "played" {
+            h.senior_selection(
+                1,
+                day - Duration::days(1),
+                Selection::Starter,
+                Some(shirt),
+                90,
+            );
+        }
+        p.mind.career.objective = Some(Objective {
+            reason: GoalKind::PlayFirstTeamFootball,
+            plan: None,
+            club: if case == "other" { 2 } else { 1 },
+            action: if case == "settled" {
+                Action::Compete
+            } else {
+                Action::SeekPlacement
+            },
+            measure: Measure::Minutes,
+            baseline: 21,
+            progress: 0,
+            target: 180,
+            chosen: day - Duration::days(8),
+            review: if case == "expired" {
+                day - Duration::days(1)
+            } else {
+                day + Duration::days(42)
+            },
+            fallback: None,
+            strength: 0.8,
+        });
+        let released = club.decide_release(0, 71, day, ReleaseGround::Blocked);
+        let p = club.teams.teams[0].players.find_mut(71).unwrap();
+        assert_eq!(
+            released,
+            expected,
+            "{case} {:?}",
+            p.release_decision(1, day)
+        );
+        assert_eq!(p.released_for_minutes(day), expected, "{case}");
+        if expected {
+            p.contract.as_mut().unwrap().promised_squad_status =
+                Some((FirstTeamSquadRotation, day));
+            assert_eq!(p.release_decision(1, day), Some(ReleaseGround::Promise));
+        }
+    }
+}
+
+#[test]
 fn owner_reopens_an_advertised_keeper_and_a_youth_regular_once() {
     let day = TestDate::today();
     let mut club = Academy::crowded();
@@ -1022,6 +1175,46 @@ impl Academy {
                 Self::side(18, TeamType::U18, vec![], true),
             ])
             .build()
+    }
+}
+
+#[test]
+fn retaining_resale_rights_allows_a_reviewed_loan_for_an_idle_reserve() {
+    use crate::club::player::squad::plan::OwnershipObjective;
+    use crate::transfers::loan::LoanAssetGuard;
+
+    let day = TestDate::on(2027, 1, 4);
+    for (internal, available) in [(false, true), (true, false)] {
+        let mut club = Academy::crowded();
+        let p = club.teams.teams[1].players.find_mut(23).unwrap();
+        let signed = TestDate::on(2026, 8, 1);
+        let mut plan = p.default_plan(PlayerPlanRole::Development, PathwayStage::Prospect, signed);
+        plan.intention.objective = OwnershipObjective::DevelopForSale;
+        plan.intention.horizon = TestDate::on(2028, 6, 30);
+        p.assign_pathway(1, plan, signed);
+        let h = &mut p.mind.career.history;
+        h.owner = 1;
+        h.home = CareerAccess {
+            available: true,
+            settled: true,
+            internal,
+            club: 1,
+            cause: Some(Blockage::NoProgramme),
+            ..Default::default()
+        };
+        assert!(p.held_for_campaign(day));
+        club.review_development(day);
+        let p = club.teams.teams[1].players.find(23).unwrap();
+        assert!(p.held_for_campaign(day));
+        assert_eq!(p.released_for_minutes(day), available);
+        assert_eq!(!LoanAssetGuard::committed(&club, p, day, "IT"), available);
+        assert_eq!(
+            club.transfer_plan
+                .loan_out_candidates
+                .iter()
+                .any(|c| c.player_id == 23),
+            available
+        );
     }
 }
 

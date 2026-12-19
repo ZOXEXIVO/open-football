@@ -787,7 +787,7 @@ impl<'a> BorrowerScan<'a> {
             count: self.borrower_depth.headcount(group),
             best_here: self.borrower_depth.best_in_group(group),
             clearly_better_ahead: self.borrower_depth.clearly_better_ahead(group, level),
-            need: self.need_for(l, group, level, request),
+            need: pay.interest(self.need_for(l, group, level, request), minutes.away),
             slot_room: self
                 .foreign_slots
                 .room_after(l.nationality_country_id, self.pending_foreign),
@@ -929,13 +929,17 @@ impl<'a> BorrowerScan<'a> {
         // category gate in front of an appetite term that already prices
         // the same fact.
         let opportunistic = self.slate(&board.listed, &mut unbriefed, |l| {
-            l.is_development || l.ability >= avg_ability.saturating_sub(5)
+            l.is_development
+                || l.ability >= avg_ability.saturating_sub(5)
+                || self.football.funded(l.support, l.asking_price)
         });
         // The mid-season window is a second look for everybody: the
         // shape of a season is known by then and a hole is a hole.
         let january = if self.mid_season_window {
             self.slate(&board.listed, &mut unbriefed, |l| {
-                l.is_development || l.ability >= avg_ability.saturating_sub(8)
+                l.is_development
+                    || l.ability >= avg_ability.saturating_sub(8)
+                    || self.football.funded(l.support, l.asking_price)
             })
         } else {
             Vec::new()

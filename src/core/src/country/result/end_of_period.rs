@@ -121,6 +121,33 @@ impl SimulatorData {
 }
 
 impl LoanReturnEvent {
+    fn remember_borrower(
+        &self,
+        player: &mut Player,
+        date: NaiveDate,
+        reason: LoanReturnReason,
+    ) -> bool {
+        // A season often ends before either registration window opens.
+        // Keep the relationship as a lead, independent of today's squad decision.
+        let history = &mut player.mind.career.history;
+        let renew = player.future_purchase.is_none()
+            && matches!(reason, LoanReturnReason::EndOfSpell)
+            && self.declined_buyout.is_none()
+            && history.owner == self.parent_club_id
+            && history.last_loan.is_some_and(|last| {
+                last.club == self.spell.borrower
+                    && last.ended == date
+                    && !last.disappointed()
+                    && last.eligible >= 4
+                    && last.minutes > 0
+                    && last.starts.saturating_mul(2) >= last.eligible
+            });
+        if renew {
+            history.next_placement = Some((self.spell.borrower, date));
+        }
+        renew
+    }
+
     fn remember_delivery(&self, data: &mut SimulatorData, day: NaiveDate) {
         let Some((player, _)) = data.player_with_team(self.spell.player) else {
             return;
@@ -1170,6 +1197,7 @@ impl CountryResult {
             player.future_purchase = None;
         }
         let sale = player.future_purchase;
+        let renew = event.remember_borrower(&mut player, date, reason);
         Self::add_returned_player(
             data,
             player,
@@ -1187,10 +1215,7 @@ impl CountryResult {
         if sale.is_some() {
             return;
         }
-        if matches!(reason, LoanReturnReason::EndOfSpell)
-            && event.declined_buyout.is_none()
-            && spell.eligible_fixtures >= 4
-            && spell.start_share() >= 0.50
+        if renew
             && let Some(country) = data.country_mut(parent_info_country)
             && country.clubs[pcli]
                 .transfer_plan
@@ -6216,6 +6241,7 @@ mod tests {
                 borrower_role_trust: player.borrower_role_trust(200, day),
                 ..PlayerStance::neutral()
             };
+            assert_eq!(player.mind.career.history.next_placement, Some((200, day)));
             assert_eq!(stance.previous_loan_adjustment, spell.settling);
             assert!(player.previous_loan_adjustment(300, day).is_none());
             (stance, readiness)
