@@ -43,19 +43,41 @@ The market revision exposed a second problem. With the regional squads, unused f
 
 A regression test reproduced the loss of information. The club saw a player with a short youth appearance train for two weeks. Its own review had enough evidence to retire the initial scouting grade. The selector still capped the weight of all that training at one fifth of the old game, too little to consider the player. The revised selector can use a current review for the contracted position and duty when the ordinary record is inconclusive. The same evidence is available when choosing substitutes. Good and bad reviews count, and a different role, a different club or an expired loan cannot claim the assessment.
 
-### Unedited clubs during the initial market test
+Counting only drills for one duty in the review did not fix the aggregate problem. In the 270-day diagnostic replay (seed 17, `1B00F47B`), 429 outfield loans signed from December to February had more than ten days between signing and the first available competitive fixture. At that fixture 120 players missed the ordinary group. The trace showed 118 below the selector's confidence threshold of 0.20. For 111 of those, the borrower's own broader practice record combined with match evidence reached the threshold. In many cases the scouting report had expired before the league restarted.
 
-Among the 10,384 opening players, 1,280 attracted at least two clubs, up from 1,000. Of 9,258 outfield players, 121 went on loan before any competitive appearance observed in the run, up from 28. Of those early loans, 84 reached two starts or 180 minutes, up from 25. For the 1,126 goalkeepers, early loans fell from 41 to 35. All 35 reached two starts.
-
-More players got their first chance, but some played less often. Across all opening players, 502 used their first loan for senior minutes, up from 501, while the number reaching sustained use fell from 489 to 441. This includes loans still in progress at the cutoff. Of the closed first loans, zero of 201 ended unused, down from one of 188.
-
-The first 90 days after a return were weaker overall. The group changed considerably. Only 43 players returned with a full follow-up in both runs. Among those same 43, 13 got a repeat loan in each run, 13 then 16 played within 90 days, and 24 then 26 played by their parent's sixth subsequent fixture. That small comparison cannot determine whether the revised logic improves every returnee's chances.
+The final change applies the usual lower weight to other drills in the same position group and keeps match evidence. Only the borrowing coach can use the current spell's sessions for the promised role. The signing report still expires. A reliable normal assessment takes precedence, and the player still competes for his place. The `loan_evidence` trace records the date, player, borrower, role, selection grade and confidence, local grade and confidence, remaining arrival assessment and confirmation flag for an eligible loanee outside the ordinary group.
 
 ### What can still stop a free loan
 
-In the unedited replay, 803 negotiations had a placement plan, zero fee, wage contribution and match fee, and a purchase option in the last terms. Five ended with a price rejection. Of 865 comparable negotiations without a purchase option, five also ended with a price rejection. One regional example was Pichienko's 8 July 2027 rejection in seed 29. The offer included a 420,000 purchase option. The price label alone cannot establish that the clause caused the rejection.
+In the initial unedited market test, 803 negotiations had a plan, zero charges and a purchase option in the last terms. Five ended with a price rejection. Of 865 comparable negotiations without a purchase option, five also ended with a price rejection. Pichienko's 8 July 2027 rejection in the initial regional seed 29 had a 420,000 purchase option. The price label alone cannot establish that the clause caused the rejection.
 
-Across the unedited replay's 658 withdrawn negotiations with those zero charges, the final review most often cited a change to expected playing time (249) or expired permission from the parent (200). Competing bids can be withdrawn for the same player. These are counts of negotiations, including for players who signed elsewhere. A rejected deal does not necessarily mean the player went without a loan.
+Across the initial unedited replay's 658 withdrawn negotiations with no fee, salary contribution or match fee, the final review most often cited a change to expected playing time (249) or expired permission from the parent (200). Competing bids can be withdrawn for the same player.
+
+## Results with the revised selector and market
+
+The final executable hash starts with `55B8B453`. The unedited and regional runs cover 518 days through 31 December 2027. The world covers 426 days through 30 September 2027. Arrows compare the baseline and final versions within each run. These simulations use the match stub. The same seed fixes the inputs, but different decisions change later squads and random draws.
+
+In the final regional runs, 33 of 425 and 25 of 413 outfield players who waited more than ten days for a first available game were outside the ordinary group when it came. In the baseline the counts were 60 of 342 and 56 of 328. This comparison uses December to February signings with an available game before May. The number of these delayed starters who still had no minutes by May was 42 and 32, compared with 35 and 27 in the baseline. Being considered does not guarantee selection.
+
+## Nine careers in the regional replays
+
+Each cell gives distinct interested clubs, loan destination if any, and total competitive first-team minutes at all clubs. The same permanent moves were made in both versions.
+
+| Player | Seed 17 before | Seed 17 after | Seed 29 before | Seed 29 after |
+| --- | --- | --- | --- | --- |
+| Lukin | 18 · 0 min | 36 · 0 min | 10 · 0 min | 38 · 0 min |
+| Huli | 1 · 1,890 min | 10 · Radnik Krizevci · 1,560 min | 1 · 131 min | 1 · 0 min |
+| Nava | 13 · 0 min | 5 · Irkutsk · 1,620 min | 14 · PSK Pervorechenskoe · 1,890 min | 3 · 0 min |
+| Pichienko | 20 · Kalamata · 1,740 min | 78 · 0 min | 22 · 0 min | 78 · Kampaniakos then Dravinja · 2,970 min |
+| Sokolic | 8 · Panserraikos · 3,211 min | 93 · 0 min | 23 · 0 min | 95 · 0 min |
+| Radu | 17 · Dinamo Stavropol · 210 min | 1 · Dinamo Vologda · 1,350 min | 5 · 0 min | 1 · Torpedo Miass · 1,710 min |
+| Massalyga | 5 · ND Gorica · 2,084 min | 27 · ND Gorica then Segesta · 3,075 min | 16 · San Martín SJ · 2,956 min | 25 · Kastrioti Krujë then Volna · 3,659 min |
+| Elimoghale | 8 · 0 min | 28 · 26 min | 6 · 0 min | 25 · 0 min |
+| Dell | 5 · 4,021 min | 23 · 3,145 min | 9 · 115 min | 19 · 4,118 min |
+
+Massalyga agreed a second free loan on 3 July in seed 17 and 20 July in seed 29, playing 1,323 and 1,678 minutes on those spells. Pichienko went out twice in seed 29. Radu had only one suitor in each run, but both offers led to regular football. Dell earned a starting role at Juventus.
+
+Lukin had completed assessments from 19 clubs in seed 17 and 14 in seed 29. Neither run produced a private projection of half the starts. Sokolic reached that projection at Druzhba in seed 29. The club deferred for capacity on 12 August 2026 and declined the next day. The borrower's willingness was the weakest part of the joint offer score. Both players had a new review dated 25 January 2028. Elimoghale ended seed 17 seeking a loan and seed 29 in the academy. Nava's second run ended with a sale objective and a January review. These players still risk losing a season.
 
 ## Reproduction
 

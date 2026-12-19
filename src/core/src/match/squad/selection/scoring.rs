@@ -280,10 +280,9 @@ impl FixtureReadings {
                 if ordinary.for_shirt().is_some_and(|r| r.confidence >= 0.20) {
                     return None;
                 }
-                loan.started
-                    .and_then(|start| {
-                        RoleAssessment::loan_review(player, slot, duty, observer, start, date)
-                    })
+                RoleAssessment::placement(player, slot, duty, observer, date)
+                    .for_shirt()
+                    .filter(|r| r.confidence >= 0.20)
                     .or(arrival)
             });
             Some((slot, reviews))

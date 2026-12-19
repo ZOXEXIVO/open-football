@@ -230,6 +230,61 @@ mod tests {
     }
 
     #[test]
+    fn a_mixed_training_programme_matters_when_the_report_expires_before_kickoff() {
+        use crate::TeamType;
+        use crate::club::player::statistics::TestDisplay;
+        use crate::r#match::PlayerMatchEndStats;
+
+        let day = TestDate::today();
+        let date = day + Duration::days(90);
+        for (local, current) in [(true, true), (true, false), (false, true)] {
+            let mut team = Borrower::team();
+            let player = team.players.find_mut(73).unwrap();
+            let line = PlayerMatchEndStats::neutral(ROLE.position_group(), 20, 6.7);
+            TestDisplay::record_for_team(
+                player,
+                day - Duration::days(14),
+                ROLE,
+                &line,
+                TeamType::U18,
+            );
+            for i in 0..40 {
+                player.training_history.record_session(&SessionReport {
+                    drill: None,
+                    registration: player.registration + u32::from(!current),
+                    date: date - Duration::days(i / 2),
+                    place: TrainingPlace {
+                        club: Some(if local { 12 } else { 9 }),
+                        team: Some(41),
+                    },
+                    session: if i % 8 == 0 {
+                        TrainingType::Defending
+                    } else {
+                        TrainingType::Passing
+                    },
+                    ordinal: (i % 2) as usize,
+                    coach: 54,
+                    position: ROLE,
+                    grade: 15.0,
+                });
+            }
+            assert!(team.review_loan_arrivals(date));
+            let player = team.players.find(73).unwrap();
+            let coach = team.staffs.head_coach();
+            let mut engine = ScoringEngine::from_staff(coach);
+            engine.prepare(&[player], coach, team.club_id, team.id, date);
+            let read = engine
+                .reading_for(player, ROLE, TacticalDuty::Defend)
+                .for_shirt();
+            assert_eq!(
+                read.is_some_and(|r| r.confidence >= 0.20),
+                local && current,
+                "{read:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_missed_observation_or_missing_coach_leaves_review_due_until_expiry() {
         let day = TestDate::today();
         for no_staff in [false, true] {

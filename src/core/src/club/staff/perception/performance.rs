@@ -400,10 +400,10 @@ impl RoleAssessment {
             .filter(|r| r.confidence >= 0.20)
     }
 
-    /// When targeting a loan for a player without an established record,
-    /// start with the owner's own sessions. A first youth game adds evidence
-    /// without cutting months of practice to a fraction of that one game.
-    /// Other clubs still need their own observations.
+    /// With a thin record, a first youth game should add evidence without
+    /// cutting months of practice to a fraction of that one game. The owner
+    /// uses its sessions to target a division. The borrower can use only its
+    /// own work on this registration to judge the agreed job.
     pub(crate) fn placement(
         player: &Player,
         slot: PlayerPositionType,
@@ -412,7 +412,23 @@ impl RoleAssessment {
         date: NaiveDate,
     ) -> Self {
         let mut samples = RoleSamples::default();
-        samples.practice(player, slot, duty, observer, date);
+        let spell = player.contract_loan.as_ref().filter(|loan| {
+            matches!(observer, FootballObserver::Coach { club: Some(id), .. }
+                if loan.loan_to_club_id == Some(id))
+        });
+        for session in player.training_history.session_reports().rev() {
+            if session.date <= date
+                && observer.training(session)
+                && spell.is_none_or(|loan| {
+                    session.coach != 0
+                        && session.registration == player.registration
+                        && loan.started.is_some_and(|start| start <= session.date)
+                        && date < loan.expiration
+                })
+            {
+                samples.trained(session, slot, duty, date);
+            }
+        }
         for appearance in Self::distinct(player.public_appearances(date)) {
             samples.played(appearance, slot, duty, date);
         }
