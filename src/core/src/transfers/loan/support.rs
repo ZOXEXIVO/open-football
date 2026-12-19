@@ -14,6 +14,7 @@ pub struct LoanSupport {
     failed_at: Option<u32>,
     keeper: bool,
     waive: bool,
+    funded_below: Option<u16>,
     duties: Option<LoanPreference>,
 }
 
@@ -29,13 +30,26 @@ impl Player {
         let Some(contract) = &self.contract else {
             return LoanSupport::default();
         };
-        let limit = self.plan().and_then(|p| p.loan_subsidy);
+        let approval = self
+            .plan()
+            .filter(|_| self.released_for_minutes(date))
+            .and_then(|plan| plan.release);
+        let limit = match (
+            self.plan().and_then(|p| p.loan_subsidy),
+            approval.and_then(|a| a.subsidy),
+        ) {
+            (Some(current), Some(original)) => Some(current.min(original)),
+            (current, original) => current.or(original),
+        };
         let purpose = self.loan_purpose();
         let history = &self.mind.career.history;
         let duties = history.preference.filter(|v| {
             v.offered <= date
                 && v.expires >= date
-                && self.needs_loan_minutes()
+                && (self.needs_loan_minutes() || approval.is_some())
+                && approval
+                    .and_then(|a| a.duties)
+                    .is_none_or(|first| first.expires < date || first.preferred == v.preferred)
                 && self
                     .mind
                     .career
@@ -50,13 +64,18 @@ impl Player {
             )
             && limit.is_none_or(|s| s >= 1.0)
             && self.placement_authorised(date);
+        let funded_below = approval.filter(|_| approve).and_then(|r| r.funded_below);
         LoanSupport {
-            waive: approve
-                && duties.is_some()
-                && (history.campaign.is_some_and(|c| c.needs_games())
-                    || history
-                        .outreach
-                        .is_some_and(|r| r.obstacle == Obstacle::Cost && r.due <= date)),
+            funded_below,
+            waive: funded_below.is_some()
+                || approve
+                    && duties.is_some()
+                    && (approval.is_some()
+                        || history.follow_up.is_some_and(|r| r.gap >= 3)
+                        || history.campaign.is_some_and(|c| c.needs_games())
+                        || history
+                            .outreach
+                            .is_some_and(|r| r.obstacle == Obstacle::Cost && r.due <= date)),
             duties,
             minimum: limit.map_or(0, |share| {
                 contract
@@ -84,12 +103,25 @@ impl LoanSupport {
     pub(crate) fn quote(self, borrower: u32, fee: f64, end: NaiveDate) -> f64 {
         if self.waive
             && self.available(borrower, 0., end)
-            && self.duties.is_some_and(|p| end <= p.through)
+            && self.duties.is_none_or(|p| end <= p.through)
         {
             0.
         } else {
             fee
         }
+    }
+
+    pub(crate) fn offers_retention(self, world: u16) -> bool {
+        self.funded_below.is_some_and(|limit| world < limit)
+    }
+
+    /// Smaller clubs can take the authorised offer even if they still
+    /// have some budget. A negotiated subsidy ceiling and a refused
+    /// destination still bind, as does the actual term of the job.
+    pub(crate) fn funded(self, borrower: u32, world: u16, fee: f64, end: NaiveDate) -> bool {
+        self.offers_retention(world)
+            && self.available(borrower, fee, end)
+            && self.duties.is_none_or(|p| end <= p.through)
     }
 
     pub(crate) fn permits(self, wage: u32, salary: u32) -> bool {
@@ -120,7 +152,9 @@ impl LoanSupport {
                         || d.short_cover)
             }
         });
-        away > home && (alternative || away >= if self.keeper { 0.50 } else { 0.45 })
+        let rotation =
+            !self.keeper && self.funded_below.is_some() && self.duties.is_none() && away >= 0.25;
+        away > home && (alternative || rotation || away >= if self.keeper { 0.50 } else { 0.45 })
     }
 }
 

@@ -8,7 +8,9 @@ use crate::club::player::statistics::AppearanceCompetition;
 use crate::club::player::statistics::{AppearanceEvidence, MatchPerformance};
 use crate::club::player::training::SessionReport;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::{ClubLevelAnchor, Player, PlayerFieldPositionGroup, PlayerPositionType, TrainingType};
+use crate::{
+    ClubLevelAnchor, Player, PlayerFieldPositionGroup, PlayerPositionType, TeamType, TrainingType,
+};
 use actions::Actions;
 use chrono::NaiveDate;
 use progress::Display;
@@ -167,6 +169,8 @@ impl Samples {
 #[derive(Default)]
 struct RoleSamples {
     latest_match: Option<NaiveDate>,
+    introduction: Option<u32>,
+    recent_start: bool,
     aerial_standard: Samples,
     established: Samples,
     recent: Samples,
@@ -535,6 +539,28 @@ impl RoleAssessment {
 }
 
 impl RoleSamples {
+    /// Keep a coach's practice evidence through a short introduction to
+    /// his senior side. Old matches, a different club and youth games do
+    /// not extend the review, even when their statistical weight decays.
+    fn introduction(&mut self, appearance: &AppearanceEvidence, days: f32) {
+        let context = &appearance.context;
+        if days > 42.0
+            || context.team_type != Some(TeamType::Main)
+            || context
+                .competition
+                .is_none_or(|c| c == AppearanceCompetition::Friendly)
+        {
+            return;
+        }
+        if appearance.starts.is_some_and(|n| n > 0) {
+            self.recent_start = true;
+        } else if appearance.starts == Some(0)
+            && appearance.minutes.is_some_and(|m| (1..=45).contains(&m))
+        {
+            self.introduction = context.club_id;
+        }
+    }
+
     fn played(
         &mut self,
         appearance: &AppearanceEvidence,
@@ -605,6 +631,7 @@ impl RoleSamples {
         let leverage = minutes.sqrt();
         let level = (base + delta * leverage).clamp(1.0, 200.0);
         let weight = weight * detail;
+        self.introduction(appearance, days);
         self.latest_match = self.latest_match.max(Some(date));
         if youth || friendly {
             self.development_weight += weight;
@@ -665,10 +692,16 @@ impl RoleSamples {
         }
         let days = (as_of - session.date).num_days() as f32;
         let matches = *self.match_weight.get_or_insert(self.established.weight);
-        let cap = if matches > 0.0 {
-            (matches * 0.20).min(1.5)
-        } else {
+        let supporting = (matches * 0.20).min(1.5);
+        let cap = if matches == 0.0 {
             2.5
+        } else if !self.recent_start
+            && self.introduction.is_some()
+            && self.introduction == session.place.club
+        {
+            (2.5 * (1.0 - matches)).max(supporting)
+        } else {
+            supporting
         };
         let weight = (0.10 / (1.0 + days / 20.0)).min((cap - self.training_weight).max(0.0));
         if weight <= 0.0 {

@@ -7,8 +7,9 @@ use crate::club::player::mind::access::{Blockage, RoleTrial};
 use crate::club::player::mind::objective::Action;
 use crate::club::tick::squad::SeniorKeeperRoles;
 use crate::transfers::loan::observation::LoanLook;
+use crate::transfers::loan::release::ReleaseGround;
 use crate::transfers::pipeline::LoanOutReason;
-use crate::{Club, Person, Player, PlayerStatusType, Team, TeamType};
+use crate::{Club, Person, Player, PlayerPlanRole, PlayerStatusType, Team, TeamType};
 use chrono::{Duration, NaiveDate};
 use rustc_hash::FxHashSet;
 
@@ -32,7 +33,35 @@ impl NextAction {
 }
 
 impl Player {
-    fn established_home_role(&self, owner: u32, last: NaiveDate, day: NaiveDate) -> bool {
+    fn blocked_signing(&self, owner: u32, day: NaiveDate) -> bool {
+        self.needs_loan_minutes()
+            && self.mind.career.history.owner == owner
+            && self.plan.as_ref().is_some_and(|p| p.owner == Some(owner))
+            && self.protected_acquisition(day)
+    }
+
+    /// An owner can revisit a development signing before his first senior
+    /// appearance. Require actual omissions since joining this first team.
+    pub(super) fn awaiting_debut(&self, team: &Team, day: NaiveDate) -> bool {
+        let h = &self.mind.career.history;
+        team.team_type == TeamType::Main
+            && h.follow_up.is_none()
+            && h.home.minutes == 0
+            && h.home.eligible >= u16::from(MindSituation::TRACKED_APPS)
+            && h.home.cause == Some(Blockage::SeniorOmissions)
+            && self.blocked_signing(team.club_id, day)
+            && (17..=23).contains(&self.age(day))
+            && self.plan.as_ref().is_some_and(|p| {
+                p.role == PlayerPlanRole::Development || p.mandate.prospect_appraisal.is_some()
+            })
+    }
+
+    pub(super) fn established_home_role(
+        &self,
+        owner: u32,
+        last: NaiveDate,
+        day: NaiveDate,
+    ) -> bool {
         let since = last.max(day - Duration::days(42));
         let usage = CampaignUse::read(self, owner, since.succ_opt().unwrap_or(day), day).home;
         usage.starts >= 2 || !self.position().is_goalkeeper() && usage.minutes >= 180
@@ -144,6 +173,30 @@ impl Player {
 }
 
 impl Club {
+    /// Closing a window ends the permission as well as the search. A new
+    /// coach review can ask the owner again. Depth sweeps cannot do so.
+    pub(super) fn stage_reviewed_loan(&mut self, index: usize, id: u32, day: NaiveDate) -> bool {
+        let Some(p) = self.teams.teams[index].players.find(id) else {
+            return false;
+        };
+        let purpose = p
+            .loan_purpose()
+            .unwrap_or(LoanOutReason::NeedsFirstTeamMinutes);
+        if purpose.expects_guaranteed_minutes()
+            && purpose != LoanOutReason::DevelopmentPathway
+            && p.blocked_signing(self.id, day)
+            && p.release_decision(self.id, day).is_none()
+            && !self.decide_release(index, id, day, ReleaseGround::Blocked)
+        {
+            return false;
+        }
+        self.on_pathway_loan_staged(id, purpose, day);
+        self.transfer_plan
+            .loan_out_candidates
+            .iter()
+            .any(|c| c.player_id == id && c.placement.is_some())
+    }
+
     pub(super) fn review_campaigns(&mut self, day: NaiveDate) {
         let close = self.placement_deadline(day);
         let mut booked = self.review_manager_trials(day);
@@ -209,14 +262,7 @@ impl Club {
             let committed = self.placement_committed(p) || p.move_is_agreed();
             let purpose = p.loan_purpose();
             if action == NextAction::SeekLoan {
-                let purpose = purpose.unwrap_or(LoanOutReason::NeedsFirstTeamMinutes);
-                self.on_pathway_loan_staged(id, purpose, day);
-                if self
-                    .transfer_plan
-                    .loan_out_candidates
-                    .iter()
-                    .any(|c| c.player_id == id && c.placement.is_some())
-                {
+                if self.stage_reviewed_loan(index, id, day) {
                     reserved.insert(id);
                 } else {
                     action = NextAction::ReviewChoice;
@@ -278,14 +324,21 @@ impl Club {
         if p.established_home_role(self.id, c.last, day) {
             return Played;
         }
-        self.home_or_loan(team, p, c, roles, reserved, day)
+        self.home_or_loan(
+            team,
+            p,
+            c.usage.other.starts >= 6 && c.usage.other.starts * 2 >= c.fixtures,
+            roles,
+            reserved,
+            day,
+        )
     }
 
-    fn home_or_loan(
+    pub(super) fn home_or_loan(
         &self,
         team: &Team,
         p: &Player,
-        c: CampaignRecord,
+        senior_reserve: bool,
         roles: &SeniorKeeperRoles,
         reserved: &FxHashSet<u32>,
         day: NaiveDate,
@@ -294,8 +347,7 @@ impl Club {
         let h = &p.mind.career.history;
         if team.team_type.is_own_team()
             && team.league_reputation > 0
-            && c.usage.other.starts >= 6
-            && c.usage.other.starts * 2 >= c.fixtures
+            && senior_reserve
             && (h.home.eligible < 3 || h.home.starts * 2 >= h.home.eligible)
             && team.fixture_window.next_after(day).is_some()
             && !p.statuses.has(PlayerStatusType::Bid)
@@ -338,13 +390,14 @@ impl Club {
         // A club can look for a development loan when its own squad has
         // no games. It cannot give the player's consent on his behalf.
         let development = !p.can_seek_football_move(day)
-            && team.team_type != TeamType::Main
-            && !h.home.internal
-            && h.home.minutes == 0
-            && matches!(
-                h.home.cause,
-                Some(Blockage::NoProgramme | Blockage::DevelopmentOmissions)
-            );
+            && (p.awaiting_debut(team, day)
+                || team.team_type != TeamType::Main
+                    && !h.home.internal
+                    && (h.home.minutes == 0 || h.home.cause == Some(Blockage::NoProgramme))
+                    && matches!(
+                        h.home.cause,
+                        Some(Blockage::NoProgramme | Blockage::DevelopmentOmissions)
+                    ));
         let willing = p.can_seek_football_move(day)
             && p.mind.career.objective.is_some_and(|o| {
                 o.club == self.id

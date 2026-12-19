@@ -3833,6 +3833,8 @@ impl NewsStoryKind {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MatchPerformance {
+    /// Competition as it was at kick-off, even after an age-group move.
+    pub youth_league: Option<Box<str>>,
     pub fixture_id: Box<str>,
     pub team_id: u32,
     pub opponent_team_id: u32,

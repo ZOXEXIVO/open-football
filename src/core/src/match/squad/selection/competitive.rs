@@ -589,7 +589,7 @@ impl SelectionScoringContext<'_> {
                     .iter()
                     .copied()
                     .filter(|p| !used_ids.contains(&p.id) && !p.positions.is_goalkeeper())
-                    .filter(|p| self.player_intent(p).development == prospects)
+                    .filter(|p| self.bench_intent(p).development == prospects)
                     .map(|p| (p, self.bench_value(p)))
                     .max_by(|a, b| a.1.total_cmp(&b.1))
             };
@@ -947,7 +947,13 @@ impl SelectionScoringContext<'_> {
         if slot
             == player
                 .accepted_trial(self.date)
-                .map_or_else(|| player.position(), |(s, _)| s)
+                .map(|(shirt, _)| shirt)
+                .or_else(|| {
+                    self.engine
+                        .senior_owner
+                        .and_then(|id| player.follow_up_shirt(id, self.date))
+                })
+                .unwrap_or_else(|| player.position())
             && let Some(&trial) = self.engine.trials.get(&player.id)
         {
             // Spend the same rotation allowance only once. A player already
@@ -1120,13 +1126,11 @@ impl SelectionScoringContext<'_> {
             + self.bench_intent(player).bench_adjustment()
     }
 
-    /// Per-fixture bench scenario coverage bonus. Returns 0 when no
-    /// game model is wired in (legacy callers / tests). Otherwise
-    /// rewards bench candidates whose profile fits the planned match
-    /// scenarios (chase goal, protect lead, fresh legs press, …) by
-    /// rolling [`BenchScenarioPlan`] over [`BenchScenarioScorer`].
     fn bench_intent(&self, player: &Player) -> PlayerMatchIntent {
         let mut intent = self.player_intent(player);
+        if !self.is_friendly {
+            intent = intent.for_bench(player, self.engine.senior_owner, self.date, self.tactics);
+        }
         if let Some(&priority) = self.engine.trials.get(&player.id)
             && let Some((shirt, _)) = player.accepted_trial(self.date)
         {
@@ -1135,6 +1139,11 @@ impl SelectionScoringContext<'_> {
         intent
     }
 
+    /// Per-fixture bench scenario coverage bonus. Returns 0 when no
+    /// game model is wired in (legacy callers / tests). Otherwise
+    /// rewards bench candidates whose profile fits the planned match
+    /// scenarios (chase goal, protect lead, fresh legs press, …) by
+    /// rolling [`BenchScenarioPlan`] over [`BenchScenarioScorer`].
     fn bench_scenario_coverage_score(&self, player: &Player) -> f32 {
         let Some(model) = self.game_model else {
             return 0.0;

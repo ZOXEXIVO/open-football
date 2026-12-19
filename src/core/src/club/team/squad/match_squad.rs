@@ -59,7 +59,7 @@ impl Team {
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
             ctx,
-            false,
+            None,
             self.players.iter().chain(reserve_players.iter().copied()),
         );
         self.assemble_match_squad(
@@ -102,7 +102,8 @@ impl Team {
         let coach_snapshot = MatchCoachSnapshot::for_selection_context(
             head_coach,
             ctx,
-            self.team_type == TeamType::Main && !ctx.is_friendly,
+            (self.team_type == TeamType::Main && !ctx.is_friendly)
+                .then_some((self.club_id, &final_tactics)),
             self.players.iter().chain(reserve_players.iter().copied()),
         );
         self.assemble_match_squad(
@@ -326,7 +327,7 @@ impl MatchCoachSnapshot {
     fn for_selection_context<'a>(
         head_coach: &Staff,
         ctx: &SelectionContext,
-        senior: bool,
+        senior: Option<(u32, &Tactics)>,
         players: impl Iterator<Item = &'a Player>,
     ) -> Option<CoachMatchSnapshot> {
         if head_coach.id == 0 {
@@ -339,7 +340,10 @@ impl MatchCoachSnapshot {
         snapshot.player_intents = players
             .map(|p| {
                 let mut intent = PlayerMatchIntent::assess(p, head_coach, ctx.room());
-                if senior
+                if let Some((owner, tactics)) = senior {
+                    intent = intent.for_bench(p, Some(owner), ctx.date, tactics);
+                }
+                if senior.is_some()
                     && let Some((shirt, _)) = p.accepted_trial(ctx.date)
                     && p.positions.has_position(shirt)
                     && !p.positions.is_goalkeeper()

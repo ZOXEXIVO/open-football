@@ -33,7 +33,6 @@ use crate::transfers::view::player::{ClubGroupRanks, PlayerView};
 use chrono::NaiveDate;
 
 use crate::club::CareerRunway;
-use crate::club::player::PlanReason;
 use crate::club::player::calculators::WageCalculator;
 use crate::club::player::mind::{MindClock, MindSituation};
 use crate::club::player::statistics::MatchExperienceBackground;
@@ -299,17 +298,21 @@ impl LoanAssetGuard {
                 spell.parent_club_id == club.id && Some(spell.ended) == player.last_transfer_date()
             });
         let window = TransferCalendar::for_country(country_code, date).open_on(date);
-        let acquired = (!returned && player.signed_in_window(window))
-            || (player.signing_protection_active(date)
-                && player.plan.as_ref().is_some_and(|p| {
-                    p.acquisition_known && p.intention.reason != PlanReason::Graduation
-                }));
-        acquired
-            && !club
-                .transfer_plan
-                .loan_out_candidates
-                .iter()
-                .any(|c| c.player_id == player.id && c.reason == LoanOutReason::DevelopmentPathway)
+        let acquired =
+            (!returned && player.signed_in_window(window)) || player.protected_acquisition(date);
+        let candidate = club
+            .transfer_plan
+            .loan_out_candidates
+            .iter()
+            .find(|c| c.player_id == player.id);
+        if let Some(reason) = player.release_decision(club.id, date) {
+            if !reason.approved() {
+                return true;
+            }
+            return acquired && candidate.is_none_or(|c| !c.reason.expects_guaranteed_minutes());
+        }
+        // Legacy plans can only rely on the original, explicit acquisition pathway.
+        acquired && candidate.is_none_or(|c| c.reason != LoanOutReason::DevelopmentPathway)
     }
 
     /// The owner may be deciding to open the pathway itself. Check an existing

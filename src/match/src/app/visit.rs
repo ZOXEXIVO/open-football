@@ -72,7 +72,7 @@ impl Visit {
         if now >= self.next {
             self.next = Self::deadline(now, self.next, self.interval);
             self.page.resize(&self.queue);
-            self.session.tick()?;
+            self.session.tick(now)?;
         }
         self.schedule()
     }

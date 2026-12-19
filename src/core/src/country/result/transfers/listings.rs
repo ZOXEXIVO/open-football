@@ -222,8 +222,9 @@ impl ListingPass {
         let market = &mut country.transfer_market;
         for club in &mut country.clubs {
             club.review_public_sales(market, date);
-            let plan = &mut club.transfer_plan;
-            let incompatible: Vec<_> = plan
+            club.renew_releases(date);
+            let incompatible: Vec<_> = club
+                .transfer_plan
                 .loan_out_candidates
                 .iter()
                 .filter_map(|c| {
@@ -232,10 +233,14 @@ impl ListingPass {
                         .find_team_with_player(c.player_id)?
                         .players
                         .find(c.player_id)?;
-                    (!p.placement_term_available(date) && !p.move_is_agreed())
-                        .then_some((p.id, p.placement_held(date)))
+                    ((!p.placement_term_available(date)
+                        || LoanAssetGuard::committed(club, p, date, &country.code))
+                        && !p.move_is_agreed()
+                        && !club.placement_committed(p))
+                    .then_some((p.id, p.placement_held(date)))
                 })
                 .collect();
+            let plan = &mut club.transfer_plan;
             for (id, temporary) in incompatible {
                 if temporary {
                     plan.hold_placement(id);
@@ -755,7 +760,15 @@ impl ListingPass {
         // — every loan arm below consults it, and a sale never does: a
         // club may decide to SELL its starter, and lending him out is a
         // different question with its own price.
-        let parent_holds = !LoanAssetGuard::willingness_for(club, player, date).entertains();
+        let parent_holds = !LoanAssetGuard::willingness_for(club, player, date).entertains()
+            || player
+                .release_decision(club.id, date)
+                .is_some_and(|r| !r.approved())
+            || player.is_transfer_protected(date, current_window)
+                && !player.released_for_minutes(date)
+                && !club.transfer_plan.loan_out_candidates.iter().any(|c| {
+                    c.player_id == player.id && c.reason == LoanOutReason::DevelopmentPathway
+                });
 
         if let Some(decision) =
             Self::decided_elsewhere(player, club, date, flagged_for_sale, parent_holds)
@@ -1378,7 +1391,7 @@ impl ListingPass {
                         .is_none()
                     && p.placement_term_available(scope.date)
                     && !Self::retains_cover(p, scope.date)
-                    && LoanAssetGuard::willingness_for(club, p, scope.date).entertains()
+                    && LoanAssetGuard::for_approach(club, p, scope.date, &country.code).entertains()
                 {
                     pending.push(PendingListing {
                         player_id: p.id,

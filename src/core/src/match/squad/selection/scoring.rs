@@ -288,7 +288,7 @@ pub(crate) struct ScoringEngine {
     pub(crate) owning_roster: Option<rustc_hash::FxHashSet<u32>>,
     pub(crate) profile: CoachProfile,
     /// Only a first team honours a manager's match-selection pin.
-    first_team: bool,
+    pub(super) senior_owner: Option<u32>,
     honor_force_selection: bool,
 }
 
@@ -299,7 +299,7 @@ impl ScoringEngine {
             trials: FxHashMap::default(),
             owning_roster: None,
             profile: CoachProfile::from_staff(staff),
-            first_team: false,
+            senior_owner: None,
             honor_force_selection: true,
         }
     }
@@ -307,7 +307,7 @@ impl ScoringEngine {
     pub(super) fn for_fixture(staff: &Staff, team: &Team, ctx: &SelectionContext) -> Self {
         Self {
             owning_roster: Some(team.players.iter().map(|p| p.id).collect()),
-            first_team: team.team_type == TeamType::Main,
+            senior_owner: (team.team_type == TeamType::Main).then_some(team.club_id),
             honor_force_selection: !ctx.is_friendly,
             ..Self::from_staff(staff)
         }
@@ -317,7 +317,7 @@ impl ScoringEngine {
     /// below it selects him by its ordinary rules, and a friendly honours
     /// no pin at all.
     pub(super) fn forced(&self, player: &Player) -> bool {
-        self.honor_force_selection && self.first_team && player.is_force_match_selection
+        self.honor_force_selection && self.senior_owner.is_some() && player.is_force_match_selection
     }
 
     pub(crate) fn prepare(

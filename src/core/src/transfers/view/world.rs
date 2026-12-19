@@ -69,11 +69,37 @@ impl MarketWorld for SimulatorData {
 /// the pool, so a summary resolves by id from any country.
 pub struct WorldPoolIndex {
     by_id: Vec<(u32, u32)>,
+    pending_loans: Vec<(u32, u32, u32)>,
     development: Option<Arc<DevelopmentMarket>>,
 }
 
 impl WorldPoolIndex {
-    pub(crate) fn with_development(mut self, data: &SimulatorData) -> Self {
+    pub(crate) fn with_market(mut self, data: &SimulatorData) -> Self {
+        // The foreign offer is filed in the buyer's market. The owner
+        // only needs to know which registration is still under discussion
+        // when it reviews the loans left over at its own deadline.
+        for country in data.continents.iter().flat_map(|c| &c.countries) {
+            for n in country.transfer_market.negotiations.values() {
+                if n.is_loan
+                    && n.selling_country_id.is_some()
+                    && (n.status.is_active() || n.delivery_pending())
+                    && let Some(candidate) = n
+                        .current_offer
+                        .personal_terms
+                        .as_ref()
+                        .and_then(|terms| terms.arrival_assessment)
+                    && candidate.id == n.player_id
+                {
+                    self.pending_loans.push((
+                        n.selling_club_id,
+                        n.player_id,
+                        candidate.registration,
+                    ));
+                }
+            }
+        }
+        self.pending_loans.sort_unstable();
+        self.pending_loans.dedup();
         self.development = Some(Arc::new(DevelopmentMarket::world(data)));
         self
     }
@@ -87,6 +113,7 @@ impl WorldPoolIndex {
         by_id.sort_unstable_by_key(|(id, _)| *id);
         WorldPoolIndex {
             by_id,
+            pending_loans: Vec::new(),
             development: None,
         }
     }
@@ -98,6 +125,7 @@ impl WorldPoolIndex {
 pub struct WorldPool<'a> {
     summaries: &'a [PlayerSummary],
     by_id: &'a [(u32, u32)],
+    pending_loans: &'a [(u32, u32, u32)],
     pub(crate) development: Option<&'a Arc<DevelopmentMarket>>,
 }
 
@@ -106,6 +134,7 @@ impl<'a> WorldPool<'a> {
         WorldPool {
             summaries,
             by_id: &index.by_id,
+            pending_loans: &index.pending_loans,
             development: index.development.as_ref(),
         }
     }
@@ -115,8 +144,15 @@ impl<'a> WorldPool<'a> {
         WorldPool {
             summaries: &[],
             by_id: &[],
+            pending_loans: &[],
             development: None,
         }
+    }
+
+    pub(crate) fn negotiating_loan(&self, owner: u32, player: u32, registration: u32) -> bool {
+        self.pending_loans
+            .binary_search(&(owner, player, registration))
+            .is_ok()
     }
 
     pub fn summaries(&self) -> &'a [PlayerSummary] {

@@ -28,7 +28,6 @@ use crate::transfers::deal::negotiation::NegotiationStatus;
 #[cfg(test)]
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::deal::offer::{PersonalTermsOffer, TransferClause};
-use crate::transfers::deal::pitch::PitchClaim;
 use crate::transfers::gate::fit::SquadRegistrationLimits;
 use crate::transfers::loan::observation::{
     LoanCheck, LoanCondition, LoanLook, LoanPhase, LoanReview,
@@ -147,7 +146,11 @@ impl TransferExecution {
         {
             club.teams.teams[index].players.add(player);
         } else {
+            let keeper_loan = player.is_on_loan() && player.positions.is_goalkeeper();
             Self::add_to_main_team(club, player);
+            if keeper_loan {
+                club.review_keeper_loan(date);
+            }
         }
     }
 
@@ -1222,6 +1225,13 @@ impl TransferExecutor {
                     .find_map(|team| team.players.find(transfer.player_id))
             });
         let Some(player) = player else { return false };
+        // A sale with an immediate loan back leaves the player on the
+        // seller's roster. Another market may already have cleared a
+        // medical with that club, which can no longer sell him. An actual
+        // buyout is delivered from the parent via deliver_from_loan.
+        if player.is_on_loan() {
+            return false;
+        }
         let youth = transfer
             .personal_terms
             .as_ref()
@@ -1486,11 +1496,24 @@ impl TransferExecutor {
         let Some(term) = LoanTerm::resolve(league, date, length) else {
             return false;
         };
+        let permission = owner
+            .teams
+            .iter()
+            .find_map(|team| team.players.find(player_id))
+            .and_then(|p| {
+                p.release_decision(owner.id, date)
+                    .map(|r| r.approved() && !owner.transfer_plan.keeps_in_the_side(p, date))
+            });
+        if permission == Some(false) {
+            Self::record_loan_obstacle(transfer, date, LoanCheck::ParentRightsLost);
+            return false;
+        }
         let development =
-            transfer
-                .personal_terms
-                .as_ref()
-                .is_some_and(|t| t.development_loan)
+            permission == Some(true)
+                || transfer
+                    .personal_terms
+                    .as_ref()
+                    .is_some_and(|t| t.development_loan)
                 || owner.transfer_plan.loan_out_candidates.iter().any(|c| {
                     c.player_id == player_id && c.reason == LoanOutReason::DevelopmentPathway
                 });
@@ -2128,6 +2151,8 @@ impl ExecutionLookup {
                 && candidate.level > 0
             {
                 contract.loan_arrival_assessment = Some((offered, candidate.level));
+                contract.loan_drills_confirmed =
+                    candidate.access.private && candidate.access.confirmed;
                 contract.plan_loan_review(signing_date);
             }
             if let Some(role) = terms.squad_status_promise {
@@ -2427,11 +2452,7 @@ impl DevelopmentLoanPathway {
     ) -> Option<(&'a Club, &'a Player)> {
         let club = country.clubs.iter().find(|c| c.id == buyer)?;
         let player = club.teams.main()?.players.iter().find(|p| p.id == player)?;
-        let home_commitment = player.decision_history.recruitment_pledges.iter().any(|p| {
-            p.pitch.club_id == buyer
-                && (p.coaching_review.is_none() && p.pitch.coaching.is_some()
-                    || p.outcome.is_none() && matches!(p.pitch.claim, PitchClaim::Start { .. }))
-        });
+        let home_commitment = player.promised_at_home(buyer);
         let promised_backup = terms
             .and_then(|t| t.squad_status_promise)
             .is_some_and(|role| role.as_squad_status() == PlayerSquadStatus::MainBackupPlayer);
@@ -3592,7 +3613,7 @@ mod development_pathway_tests {
         use crate::transfers::TransferType;
         use crate::transfers::deal::retention::LoanBack;
         use crate::transfers::gate::appraisal::PlayerStance;
-        let (mut data, mut sale) = DevPathwayFixtures::world(8500, 2008, None);
+        let (mut data, mut sale) = DevPathwayFixtures::world_with_foreign_loanees(0);
         let day = DevPathwayFixtures::d(2027, 1, 10);
         let maturity = DevPathwayFixtures::d(2029, 6, 30);
         let country = data.country_mut(1).unwrap();
@@ -3694,8 +3715,33 @@ mod development_pathway_tests {
             .unwrap()
             .finance
             .wage_budget = Some(CurrencyValue::new(100_000.0, Currency::Usd));
+        // A second medical cleared in another market before this sale.
+        // After the loan back, the old seller still fields him but no
+        // longer owns him. The stale sale must not break the new loan.
+        let mut rival = sale.clone();
+        rival.personal_terms = None;
+        rival.buying_country_id = 2;
+        rival.buying_club_id = DevPathwayFixtures::FARM_CLUB_ID;
+        let cash = data
+            .club(rival.buying_club_id)
+            .unwrap()
+            .finance
+            .balance
+            .balance;
+        assert!(TransferExecutor::can_register(
+            &data, &rival, rival.fee, day
+        ));
         assert!(TransferExecutor::one(&mut data, &sale, day));
         assert!(!TransferExecutor::one(&mut data, &sale, day));
+        assert!(!TransferExecutor::one(&mut data, &rival, day));
+        assert_eq!(
+            data.club(rival.buying_club_id)
+                .unwrap()
+                .finance
+                .balance
+                .balance,
+            cash
+        );
         let country = data.country(1).unwrap();
         let player = country.clubs[0].teams.teams[0]
             .players

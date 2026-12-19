@@ -46,14 +46,17 @@ use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::loan::LoanAssetGuard;
 use crate::transfers::loan::agreement::ParentWillingness;
+use crate::transfers::loan::release::ReleaseGround;
 use crate::transfers::pipeline::{LoanOutCandidate, LoanOutReason, LoanOutStatus};
 use crate::transfers::squad::LevelBand;
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
 use crate::transfers::value::PlayerValuationCalculator;
+use crate::transfers::view::world::WorldPool;
 use crate::{
     Club, ClubLevelAnchor, ClubPhilosophy, LoanSpellRecord, LoanSpellVerdict, PathwayStage, Person,
     Player, PlayerFieldPositionGroup, PlayerPlan, PlayerPlanRole, PlayerStatusType, Team, TeamType,
 };
+use std::mem::take;
 
 use super::SeniorKeeperRoles;
 use super::depth::PromotionBar;
@@ -1096,6 +1099,49 @@ impl Club {
         self.stage_loan(player_id, purpose, Some(band_target), date);
     }
 
+    fn can_stage_loan(
+        &mut self,
+        team_idx: usize,
+        player_id: u32,
+        purpose: LoanOutReason,
+        date: NaiveDate,
+    ) -> bool {
+        let club_id = self.id;
+        let renew = self.teams.teams[team_idx]
+            .players
+            .find(player_id)
+            .is_some_and(|p| {
+                purpose.expects_guaranteed_minutes()
+                    && p.needs_loan_minutes()
+                    && p.release_decision(club_id, date) == Some(ReleaseGround::Expired)
+            });
+        if renew && !self.decide_release(team_idx, player_id, date, ReleaseGround::Blocked) {
+            return false;
+        }
+        if purpose == LoanOutReason::DevelopmentPathway
+            && !self.decide_release(team_idx, player_id, date, ReleaseGround::Development)
+        {
+            return false;
+        }
+        // Every route to a loan comes through here, and not all of them
+        // asked: a depth cap and an unsold listing know nothing of who he is,
+        // or of how often the club has sent him out already.
+        if self.teams.teams[team_idx]
+            .players
+            .find(player_id)
+            .is_some_and(|p| {
+                !p.placement_term_available(date)
+                    || self.transfer_plan.keeps_in_the_side(p, date)
+                    || self.release_conflict(p, purpose, date)
+                    || (p.held_for_campaign(date) && p.pathway_stage().is_first_team())
+                    || !LoanAssetGuard::willingness_for(self, p, date).entertains()
+            })
+        {
+            return false;
+        }
+        true
+    }
+
     fn stage_loan(
         &mut self,
         player_id: u32,
@@ -1112,19 +1158,7 @@ impl Club {
         else {
             return;
         };
-        // Every route to a loan comes through here, and not all of them
-        // asked: a depth cap and an unsold listing know nothing of who he is,
-        // or of how often the club has sent him out already.
-        if self.teams.teams[team_idx]
-            .players
-            .find(player_id)
-            .is_some_and(|p| {
-                !p.placement_term_available(date)
-                    || self.transfer_plan.keeps_in_the_side(p, date)
-                    || (p.held_for_campaign(date) && p.pathway_stage().is_first_team())
-                    || !LoanAssetGuard::willingness_for(self, p, date).entertains()
-            })
-        {
+        if !self.can_stage_loan(team_idx, player_id, purpose, date) {
             return;
         }
         self.transfer_plan
@@ -1201,13 +1235,32 @@ impl Club {
     /// Reassess unplaced players at the close, keeping the original quote
     /// and the contacts when the same job still makes sense.
     pub fn on_window_closed(&mut self, date: NaiveDate) {
-        for team in &mut self.teams.teams {
-            team.on_window_closed();
+        self.review_loan_window(date, true, WorldPool::empty());
+    }
+
+    /// The two associations need not close together. Defer the "no borrower"
+    /// decision until the other market has finished with the same registration.
+    /// This does not grant consent, extend a quote or set a transfer status.
+    pub(crate) fn review_loan_window(
+        &mut self,
+        date: NaiveDate,
+        closing: bool,
+        market: WorldPool<'_>,
+    ) {
+        if closing {
+            for team in &mut self.teams.teams {
+                team.on_window_closed();
+            }
+        } else if self.transfer_plan.deferred_loan_reviews.is_empty() {
+            return;
         }
+        let deferred = take(&mut self.transfer_plan.deferred_loan_reviews);
+        let due = |p: &Player| closing || deferred.contains(&(p.id, p.registration));
         let roles = self.senior_keeper_roles(date);
         let mut renew = FxHashSet::default();
         for p in self.teams.iter().flat_map(|t| t.players.iter()) {
-            if p.pathway_stage() == PathwayStage::LoanOut
+            if due(p)
+                && p.pathway_stage() == PathwayStage::LoanOut
                 && !p.is_on_loan()
                 && p.placement_term_available(date)
                 && !roles.contains(p.id)
@@ -1224,10 +1277,17 @@ impl Club {
         }
         for team in &mut self.teams.teams {
             for p in &mut team.players.players {
-                if p.is_on_loan()
+                if !due(p)
+                    || p.is_on_loan()
                     || p.pathway_stage() != PathwayStage::LoanOut
                     || p.move_is_agreed()
                 {
+                    continue;
+                }
+                if market.negotiating_loan(self.id, p.id, p.registration) {
+                    self.transfer_plan
+                        .deferred_loan_reviews
+                        .push((p.id, p.registration));
                     continue;
                 }
                 let candidate = self

@@ -165,7 +165,7 @@ impl KeeperRoom {
             plan.credibility(),
         );
         if let Some(outcome) = GoalkeepingDepartment::review(&room, &plan, authority, date) {
-            plan.commit(outcome, date);
+            plan.update_order(outcome, date);
         } else {
             plan.vacate_room();
         }
@@ -301,23 +301,38 @@ impl Club {
         let mut plan = previous;
         let changes = plan.commit(outcome, date);
 
-        let lead_id = self.teams.teams[main_idx]
-            .staffs
-            .goalkeeping_lead()
-            .map(|s| s.id);
-        if let Some(lead) = self.teams.teams[main_idx].staffs.goalkeeping_lead_mut() {
-            lead.keeper_plan = plan;
+        self.store_keeper_plan(plan);
+        changes
+    }
+
+    /// Record the order the department actually chose on a loan's arrival.
+    /// Otherwise every matchday challenges the pre-transfer incumbent again,
+    /// even after the recruit has won the shirt and played in it.
+    pub(crate) fn review_keeper_loan(&mut self, date: NaiveDate) {
+        let Some(main) = self.teams.main() else {
+            return;
+        };
+        if let Cow::Owned(plan) = KeeperRoom::usable_plan(&self.teams.teams, main, date) {
+            self.store_keeper_plan(plan);
         }
+    }
+
+    fn store_keeper_plan(&mut self, plan: KeeperRoomPlan) {
+        let Some(main) = self.teams.main_mut() else {
+            return;
+        };
+        let Some(lead) = main.staffs.goalkeeping_lead_mut() else {
+            return;
+        };
+        let lead_id = lead.id;
+        lead.keeper_plan = plan;
         // Exactly one live plan. Without this, a plan left on a previous
         // holder would keep answering `keeper_plan()` after the desk moved.
-        if let Some(lead_id) = lead_id {
-            for staff in self.teams.teams[main_idx].staffs.iter_mut() {
-                if staff.id != lead_id && !staff.keeper_plan.is_empty() {
-                    staff.keeper_plan.clear();
-                }
+        for staff in main.staffs.iter_mut() {
+            if staff.id != lead_id && !staff.keeper_plan.is_empty() {
+                staff.keeper_plan.clear();
             }
         }
-        changes
     }
 
     /// The standing order when available, or a fresh reading of the current members.
@@ -575,6 +590,57 @@ mod tests {
             "a strong specialist under an open manager carries real weight: {}",
             plan.authority()
         );
+    }
+
+    #[test]
+    fn a_borrowed_keeper_keeps_the_order_he_won_until_the_next_review() {
+        use crate::country::result::transfers::execution::TransferExecution;
+        use chrono::Duration;
+
+        for (grade, confirmed, first) in [(195, true, 5), (195, false, 1), (102, true, 1)] {
+            let mut club = Gk::club(true);
+            let opening = Gk::date();
+            club.review_goalkeeping_department(opening);
+            let credit = club.keeper_plan().unwrap().credibility();
+            let date = opening + Duration::days(12);
+            let mut recruit = Gk::keeper(5, 19, 110);
+            recruit.statistics = Default::default();
+            let mut loan =
+                PlayerClubContract::new_loan(0, date + Duration::days(120), 200, 20, club.id)
+                    .starting_on(date);
+            loan.loan_arrival_assessment = Some((date, grade));
+            loan.loan_drills_confirmed = confirmed;
+            recruit.contract_loan = Some(loan);
+            TransferExecution::register_signing(&mut club, recruit, None, date);
+            let plan = club.keeper_plan().unwrap();
+            assert_eq!(plan.number_one(), Some(first));
+            assert_eq!(plan.last_reviewed(), Some(opening));
+            assert_eq!(plan.credibility(), credit);
+            let recruit = club.teams.main_mut().unwrap().players.find_mut(5).unwrap();
+            let loan = recruit.contract_loan.as_mut().unwrap();
+            loan.loan_arrival_assessment = None;
+            loan.loan_drills_confirmed = false;
+            let next_week = date + Duration::weeks(1);
+            assert_eq!(
+                club.keeper_selection_brief(next_week).unwrap().number_one,
+                Some(first)
+            );
+
+            let due = opening + Duration::days(KeeperRoomPlan::REVIEW_DAYS);
+            TestDisplay::at_level(
+                club.teams.main_mut().unwrap().players.find_mut(5).unwrap(),
+                next_week,
+                65,
+            );
+            club.review_goalkeeping_department(due);
+            let plan = club.keeper_plan().unwrap();
+            assert_eq!(plan.last_reviewed(), Some(due));
+            assert_eq!(
+                plan.number_one(),
+                Some(1),
+                "stronger incumbent can win the job back"
+            );
+        }
     }
 
     #[test]

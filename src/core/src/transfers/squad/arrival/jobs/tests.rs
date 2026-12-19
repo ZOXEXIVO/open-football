@@ -147,6 +147,133 @@ fn the_forecast_is_not_the_agreement_and_only_drawn_games_can_be_promised() {
 }
 
 #[test]
+fn a_full_order_can_warrant_observation_without_changing_the_coachs_choice() {
+    use crate::StaffStub;
+    let date = TestDate::today();
+    for (level, expected) in [(71, true), (145, false)] {
+        let mut world = Board::world();
+        let prospect = Board::player(71, Shirt::Goalkeeper, 138);
+        let request = Board::request(world.clubs[0].teams.main().unwrap(), &prospect);
+        let club = &mut world.clubs[1];
+        for id in 1..=3 {
+            club.teams
+                .main_mut()
+                .unwrap()
+                .players
+                .add(Board::player(id, Shirt::Goalkeeper, level));
+        }
+        let room = club.keeper_room(date);
+        let mut lead = StaffStub::build();
+        let res = GoalkeepingDepartment::review(
+            &room,
+            &lead.keeper_plan,
+            KeeperCoachAuthority::absent(),
+            date,
+        )
+        .unwrap();
+        lead.keeper_plan.commit(res, date);
+        let first = lead.keeper_plan.number_one();
+        club.teams.main_mut().unwrap().staffs.staffs.push(lead);
+        let club = &world.clubs[1];
+        let team = club.teams.main().unwrap();
+        let board = LoanFootballBoard::new(&world, club, team, date, date + Duration::weeks(32));
+        assert_eq!(board.contestable(request, 105, 0.).is_some(), expected);
+        assert_eq!(team.staffs.keeper_plan().unwrap().number_one(), first);
+    }
+}
+
+#[test]
+fn an_optimistic_scout_cannot_promise_a_start_the_keeper_coach_would_refuse() {
+    use crate::StaffStub;
+    let date = TestDate::today();
+    let mut world = Board::world();
+    let club = &mut world.clubs[1];
+    let team = club.teams.main_mut().unwrap();
+    team.players.add(Board::player(1, Shirt::Goalkeeper, 104));
+    let mut lead = StaffStub::build();
+    let res = GoalkeepingDepartment::review(
+        &club.keeper_room(date),
+        &lead.keeper_plan,
+        KeeperCoachAuthority::absent(),
+        date,
+    )
+    .unwrap();
+    lead.keeper_plan.commit(res, date);
+    club.teams.main_mut().unwrap().staffs.staffs.push(lead);
+    let club = &world.clubs[1];
+    let team = club.teams.main().unwrap();
+    let board = LoanFootballBoard::new(&world, club, team, date, date + Duration::weeks(32));
+    for (record, expected) in [(84, 1), (156, 71)] {
+        let player = Board::player(71, Shirt::Goalkeeper, record);
+        let mut candidate = ArrivalCandidate::observed(&player, date);
+        candidate.level = 156;
+        assert_eq!(
+            board.keeper_order(candidate).unwrap().number_one(),
+            Some(expected)
+        );
+    }
+    assert_eq!(team.staffs.keeper_plan().unwrap().number_one(), Some(1));
+}
+
+#[test]
+fn two_keeper_drills_can_fill_a_clear_gap_only_while_the_evidence_is_current() {
+    use crate::{PlayerClubContract, StaffStub};
+    let date = TestDate::today();
+    let mut world = Board::world();
+    let club = &mut world.clubs[1];
+    club.teams
+        .main_mut()
+        .unwrap()
+        .players
+        .add(Board::player(1, Shirt::Goalkeeper, 90));
+    let mut lead = StaffStub::build();
+    let authority = KeeperCoachAuthority::absent();
+    let res =
+        GoalkeepingDepartment::review(&club.keeper_room(date), &lead.keeper_plan, authority, date)
+            .unwrap();
+    lead.keeper_plan.commit(res, date);
+    club.teams.main_mut().unwrap().staffs.staffs.push(lead);
+
+    let mut player = TestPlayer::new(71)
+        .age(19)
+        .position(Shirt::Goalkeeper)
+        .position_level(20)
+        .fit()
+        .build();
+    let candidate = ArrivalCandidate::observed(&player, date);
+    let team = world.clubs[1].teams.main().unwrap();
+    let board = LoanFootballBoard::new(
+        &world,
+        &world.clubs[1],
+        team,
+        date,
+        date + Duration::weeks(32),
+    );
+    for (grade, confirmed, expected) in [(140, false, 1), (102, true, 1), (140, true, 71)] {
+        let reported = candidate.witnessed(grade, date, confirmed);
+        assert_eq!(
+            board.keeper_order(reported).unwrap().number_one(),
+            Some(expected)
+        );
+    }
+    assert_eq!(team.staffs.keeper_plan().unwrap().number_one(), Some(1));
+    let club = &mut world.clubs[1];
+    let mut loan = PlayerClubContract::new_loan(5000, date + Duration::days(120), 1, 10, club.id)
+        .starting_on(date);
+    loan.loan_arrival_assessment = Some((date, 140));
+    loan.loan_drills_confirmed = true;
+    player.contract_loan = Some(loan);
+    club.teams.main_mut().unwrap().players.add(player);
+    let previous = club.teams.main().unwrap().staffs.keeper_plan().unwrap();
+    for (days, expected) in [(1, 71), (43, 1)] {
+        let day = date + Duration::days(days);
+        let next = GoalkeepingDepartment::review(&club.keeper_room(day), previous, authority, day)
+            .unwrap();
+        assert_eq!(next.number_one, Some(expected));
+    }
+}
+
+#[test]
 fn a_supported_challenger_can_change_the_declared_order_but_a_weak_read_cannot() {
     let date = TestDate::today();
     let mut world = Board::world();
@@ -164,7 +291,7 @@ fn a_supported_challenger_can_change_the_declared_order_but_a_weak_read_cannot()
     previous.commit(result, date);
     assert_eq!(previous.number_one(), Some(1));
     for (confidence, id) in [(0.15, 1), (0.85, 71)] {
-        room.consider(20, 71, 24, 150, confidence);
+        room.consider(20, 71, 24, 150, confidence, false);
         let next = GoalkeepingDepartment::review(&room, &previous, authority, date).unwrap();
         assert_eq!(next.number_one, Some(id));
     }
@@ -415,6 +542,63 @@ impl Board {
             .find_mut(71)
             .unwrap()
     }
+}
+
+#[test]
+fn ordinary_development_quotes_preserve_the_job_and_whole_appearances() {
+    let quote = LoanPromise::ordinary_share;
+    assert_eq!(quote(0.3085, 15., true, 0.), 0.27);
+    assert_eq!(quote(0.3085, 15., true, 0.28), 0.30);
+    assert_eq!(quote(0.3085, 15., false, 0.), 0.30);
+    for (forecast, games) in [(0.25, 15.), (0.50, 35.), (0.60, 16.)] {
+        assert_eq!(quote(forecast, games, true, 0.), forecast);
+    }
+    for forecast in 25..=95 {
+        let share = forecast as f32 / 100.;
+        for games in 1..=48 {
+            let n = games as f32;
+            let promised = quote(share, n, true, 0.);
+            assert!(promised <= share);
+            assert_eq!(
+                (promised * n).floor(),
+                (share * n).floor(),
+                "{share} over {n}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_current_preferred_job_does_not_require_a_second_diagnosis_of_blockage() {
+    let (mut country, terms, day) = Board::approved();
+    let check =
+        |country: &Country| LoanPromise::parent_check(&country.clubs[0], 2, 71, &terms, day);
+    let player = Board::owner_player(&mut country);
+    player.mind.career.history.home.cause = None;
+    player.statistics = Default::default();
+    player.cup_statistics = Default::default();
+    player.plan.as_mut().unwrap().started = day - Duration::days(280);
+    assert!(!player.needs_loan_minutes());
+    assert_eq!(check(&country), Ok(()));
+    Board::owner_player(&mut country)
+        .mind
+        .career
+        .history
+        .home
+        .internal = true;
+    assert_eq!(check(&country), Err(LoanCondition::Requirement));
+    let player = Board::owner_player(&mut country);
+    player.mind.career.history.home.internal = false;
+    player.mind.career.history.home.cover = true;
+    assert_eq!(check(&country), Err(LoanCondition::Cover));
+    Board::owner_player(&mut country)
+        .mind
+        .career
+        .history
+        .home
+        .cover = false;
+    country.clubs[0].transfer_plan.loan_out_candidates.clear();
+    assert_eq!(check(&country), Err(LoanCondition::Requirement));
 }
 
 #[test]

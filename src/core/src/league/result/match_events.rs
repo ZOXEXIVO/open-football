@@ -11,6 +11,7 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::contract::ContractBonusType;
 use crate::club::player::events::discipline::{CompetitionFamily, YELLOW_CARD_BAN_THRESHOLD};
 use crate::club::player::events::{MatchOutcome, MatchParticipation, MatchTeamRef};
+use crate::club::player::mind::access::follow_up::Selection;
 use crate::club::player::model::usage::DevelopmentGame;
 use crate::club::player::personality::adaptation::AdaptationSquadContext;
 use crate::club::player::player::Player;
@@ -43,6 +44,8 @@ use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::squad::selection::model::{EligibilityEvaluator, FixtureEligibility};
 use crate::r#match::{CompetitionKind, FieldSquad, MatchResult};
+#[cfg(feature = "career-census")]
+use crate::transfers::loan::observation::LoanLook;
 use crate::transfers::pipeline::KnownPlayerMemory;
 use crate::transfers::value::scouting::ScoutingFees;
 use crate::{MatchSelectionContext, SelectionOmissionReason};
@@ -2776,12 +2779,13 @@ impl MatchOutcomeDispatcher {
             team.players.players.iter_mut().map(move |p| (id, p))
         }) {
             let invited = player.assigned_side_on(state.today_date);
+            let senior = !ctx.is_friendly && context.team_type == Some(TeamType::Main);
             let considered = development
                 && (invited == Some(side.team_id)
                     || (registered == side.team_id && invited.is_none())
                     || side.main.contains(&player.id)
                     || side.substitutes_used.contains(&player.id));
-            if !considered && !player.is_on_loan() {
+            if !senior && !considered && !player.is_on_loan() {
                 continue;
             }
             let started = side.main.contains(&player.id);
@@ -2805,6 +2809,22 @@ impl MatchOutcomeDispatcher {
                 state.today_date,
                 ctx.is_friendly,
             );
+            if senior {
+                #[cfg(feature = "career-census")]
+                LoanLook::detail(format_args!(
+                    "chance {} {} {} {} {registered} {eligible} {} {} {:?}",
+                    state.today_date,
+                    player.id,
+                    state.player_club_id,
+                    side.team_id,
+                    side.substitutes.contains(&player.id),
+                    context.competition_slug,
+                    EligibilityEvaluator::evaluate(player, &fixture, state.today_date, false)
+                ));
+                if !player.is_on_loan() {
+                    Self::record_selection(player, side, state, eligible, appearance);
+                }
+            }
             if considered
                 && (appearance.is_some()
                     || EligibilityEvaluator::loan_opportunity(
@@ -2827,6 +2847,41 @@ impl MatchOutcomeDispatcher {
                 player.observe_loan_role_fixture(context, eligible, appearance);
             }
         }
+    }
+
+    fn record_selection(
+        p: &mut Player,
+        side: &FieldSquad,
+        state: &SideDispatchState,
+        eligible: bool,
+        appearance: Option<(bool, u16)>,
+    ) {
+        let day = state.today_date;
+        let outcome = match appearance {
+            Some((true, _)) => Selection::Starter,
+            Some(_) => Selection::Substitute,
+            None if !eligible => Selection::Unavailable,
+            None if side.substitutes.contains(&p.id) => Selection::Bench,
+            None if side.overlooked.contains(&p.id)
+                || side.selection_omissions.iter().any(|o| o.player_id == p.id)
+                || p.assigned_side_on(day) == Some(side.team_id) =>
+            {
+                Selection::Omitted
+            }
+            None => Selection::OutsidePool,
+        };
+        let shirt = side
+            .starter_slots
+            .iter()
+            .chain(&side.substitute_slots)
+            .find_map(|&(id, shirt)| (id == p.id).then_some(shirt));
+        p.mind.career.history.senior_selection(
+            state.player_club_id,
+            day,
+            outcome,
+            shirt,
+            appearance.map_or(0, |(_, m)| m),
+        );
     }
 
     /// Dispatch every starter and used substitute through `on_match_played`

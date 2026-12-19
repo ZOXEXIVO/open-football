@@ -435,6 +435,20 @@ impl<'a> MatchdayAssignmentPass<'a> {
         for day in [self.day, self.day + Duration::days(1)] {
             if let Some(family) = main.fixture_window.competes_on(day) {
                 held.extend(self.senior_sheet(main, family, day));
+                // A new loanee can arrive between squad-plan reviews. Keep
+                // him available for the senior duty his borrower signed for.
+                for p in main.players.iter() {
+                    if p.contract_loan.as_ref().is_some_and(|c| {
+                        c.loan_to_club_id == Some(self.club.id)
+                            && c.started.is_none_or(|d| d <= day)
+                            && day <= c.expiration
+                            && c.loan_min_appearances.is_some_and(|n| n > 0)
+                            && c.loan_playing_time.is_some()
+                    }) && Self::can_play(p, Some(family))
+                    {
+                        held.insert(p.id);
+                    }
+                }
             }
         }
         held

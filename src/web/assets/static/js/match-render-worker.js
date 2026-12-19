@@ -1,29 +1,35 @@
-function supportsWebGl() {
+function capabilities() {
     try {
         const probe = new OffscreenCanvas(1, 1);
         const gl = probe.getContext("webgl2", { powerPreference: "high-performance" });
-        if (!gl) {
-            return false;
+        if (!gl) return { rendering: false };
+        let bitmaps = false;
+        try {
+            probe.transferToImageBitmap().close();
+            bitmaps = true;
+        } catch {
+            // Older browsers can still draw directly to a transferred canvas.
         }
         gl.getExtension("WEBGL_lose_context")?.loseContext();
-        return true;
+        return { rendering: true, bitmaps };
     } catch {
-        return false;
+        return { rendering: false };
     }
 }
 
 let stopped = false;
-let request;
+let viewer;
+let output;
 function stop() {
     if (stopped) return;
     stopped = true;
-    if (request !== undefined) self.cancelAnimationFrame(request);
     for (const resolve of portraits.values()) resolve(null);
     portraits.clear();
     try {
         viewer?.free();
     } finally {
         viewer = null;
+        output = null;
         self.postMessage({type: "stopped"});
         self.close();
     }
@@ -35,25 +41,6 @@ function reportError(error) {
     stop();
 }
 
-function run(fpsCap) {
-    const interval = fpsCap > 0 ? 1000 / fpsCap : 0;
-    let next = 0;
-    function frame(now) {
-        try {
-            if (now >= next) {
-                next = next === 0 || now - next >= interval ? now + interval : next + interval;
-                viewer.frame();
-            }
-            if (!stopped) request = self.requestAnimationFrame(frame);
-        } catch (error) {
-            reportError(error);
-        }
-    }
-    request = self.requestAnimationFrame(frame);
-}
-
-let viewer;
-let earlyInput;
 let portraitId = 0;
 const portraits = new Map();
 
@@ -70,9 +57,21 @@ self.decodeMatchPortrait = (blob, width, height) => new Promise((resolve) => {
     self.postMessage({ type: "match-viewer-portrait", id, blob, width, height });
 });
 
-function sendInput(events) {
-    viewer.input(JSON.stringify(events));
-    self.postMessage({ type: "input-accepted" });
+function frame({ now, events }) {
+    if (events.length) viewer.input(JSON.stringify(events));
+    const drawn = viewer.frame(now);
+    if (!drawn || !output) {
+        self.postMessage({ type: "frame" });
+        return;
+    }
+    // Taking the image gives WebGL a fresh back buffer for the next draw.
+    const bitmap = output.transferToImageBitmap();
+    try {
+        self.postMessage({ type: "frame", bitmap }, [bitmap]);
+    } catch (error) {
+        bitmap.close();
+        throw error;
+    }
 }
 
 self.addEventListener("message", async ({ data }) => {
@@ -86,18 +85,9 @@ self.addEventListener("message", async ({ data }) => {
         portraits.delete(data.id);
         return;
     }
-    if (data.type === "input") {
-        // The host waits for acknowledgement before sending the next batch.
-        try {
-            if (viewer) sendInput(data.events);
-            else earlyInput = data.events;
-        } catch (error) {
-            reportError(error);
-        }
-        return;
-    }
-    const { canvas, module, config, glueUrl, width, height, scale, handheld } = data;
     try {
+        if (data.type === "frame") return frame(data);
+        const { canvas, module, config, glueUrl, width, height, scale, handheld } = data;
         canvas.width = width;
         canvas.height = height;
         canvas.addEventListener("webglcontextlost", () => reportError("match viewer lost its graphics context"));
@@ -106,14 +96,11 @@ self.addEventListener("message", async ({ data }) => {
         if (stopped) return;
         self.postMessage({ type: "starting" });
         viewer = new ReplayWorker(canvas, JSON.stringify(config), scale, handheld);
-        if (earlyInput) {
-            sendInput(earlyInput);
-            earlyInput = null;
-        }
-        run(config.fps_cap ?? 120);
+        if (data.bitmaps) output = canvas;
+        self.postMessage({ type: "frame" });
     } catch (error) {
         reportError(error);
     }
 });
 
-self.postMessage({ type: "capabilities", rendering: typeof self.requestAnimationFrame === "function" && supportsWebGl() });
+self.postMessage({ type: "capabilities", ...capabilities() });

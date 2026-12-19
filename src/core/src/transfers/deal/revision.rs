@@ -3,11 +3,11 @@ use super::{
     ArrivalTerm, NegotiationPhase, PersonalTermsOffer, TransferNegotiation, TransferOffer,
 };
 use crate::Country;
-use crate::transfers::loan::observation::{LoanPhase, LoanReview};
+use crate::transfers::loan::observation::{LoanCondition, LoanPhase, LoanReview};
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanPromise};
 use crate::transfers::view::club::{ArrivalObstacle, ArrivalRoom};
 use crate::transfers::view::player::PlayerView;
-use chrono::NaiveDate;
+use chrono::{Duration, NaiveDate};
 
 #[cfg(test)]
 mod tests;
@@ -17,9 +17,27 @@ pub(crate) enum LoanRevision {
     Relief,
     Shorter,
     Duty,
+    Minutes,
 }
 
 impl TransferNegotiation {
+    /// The parent already quoted these terms for a development placement.
+    /// A zero asking price alone says nothing about salary or match fees.
+    pub(crate) fn funded_placement(&self) -> bool {
+        let offer = &self.current_offer;
+        self.is_loan
+            && offer.personal_terms.as_ref().is_some_and(|t| {
+                t.development_loan
+                    && t.full_retention
+                    && t.placement_request.is_some()
+                    && t.playing_time.is_some()
+                    && t.loan_min_appearances.is_some_and(|n| n > 0)
+                    && t.loan_end.is_some()
+            })
+            && offer.loan_future_fee().is_none()
+            && offer.honours_retention()
+    }
+
     pub(crate) fn negotiated_asking(&self, published: Option<f64>) -> f64 {
         if self.is_loan
             && self.current_offer.base_fee.amount == 0.
@@ -73,38 +91,41 @@ impl TransferNegotiation {
         let Some(terms) = &mut counter.personal_terms else {
             return false;
         };
-        let Some(job) = terms.loan_job else {
+        let Some(end) = terms.loan_end else {
             return false;
         };
-        if !terms
-            .placement_request
-            .is_some_and(|r| r.approved(job.duty, job.term))
-            || terms.loan_end != Some(job.term.end)
-            || terms.playing_time.as_ref().is_none_or(|r| {
-                r.share > job.forecast || r.share <= terms.home_share.unwrap_or_default()
-            })
-            || job.term.end <= date
+        if end <= date
             || terms.loan_min_appearances.unwrap_or_default() == 0
             || terms.loan_expected_fixtures < terms.loan_min_appearances
             || counter.offering_club_id != self.buying_club_id
         {
             return false;
         }
-        let material = match reason {
-            LoanRevision::Relief => {
-                terms.full_retention
-                    && (self.current_offer.base_fee.amount > 0.
-                        || old.borrower_wage.unwrap_or_default() > 0)
-            }
-            LoanRevision::Shorter => old.loan_end.is_some_and(|end| job.term.end < end),
-            LoanRevision::Duty => old.loan_job.is_some_and(|j| j.duty != job.duty),
+        let material = if reason == LoanRevision::Minutes {
+            terms.development_loan
+                && old.development_loan
+                && terms.loan_job.is_none()
+                && old.loan_job.is_none()
+                && old.loan_end == Some(end)
+                && old
+                    .playing_time
+                    .as_ref()
+                    .zip(terms.playing_time.as_ref())
+                    .is_some_and(|(a, b)| {
+                        a.position == b.position
+                            && !b.position.is_goalkeeper()
+                            && b.share < a.share
+                            && b.share >= 0.25
+                            && b.share > terms.home_share.unwrap_or_default()
+                    })
+        } else {
+            Self::revised_job(reason, old, terms, self.current_offer.base_fee.amount)
         };
         if !material || !counter.honours_retention() {
             return false;
         }
         counter.offered_date = date;
-        counter.loan_duration_months =
-            Some(TransferOffer::remaining_loan_months(date, job.term.end));
+        counter.loan_duration_months = Some(TransferOffer::remaining_loan_months(date, end));
         // Reopen the clubs' decision before the player sees the changed promise.
         // Leave phase_expiry, expiry_date and the staged player stance untouched.
         self.phase = NegotiationPhase::ClubNegotiation {
@@ -117,6 +138,91 @@ impl TransferNegotiation {
         self.loan_revision = Some(reason);
         self.counter_offer(counter);
         true
+    }
+
+    fn revised_job(
+        reason: LoanRevision,
+        old: &PersonalTermsOffer,
+        terms: &PersonalTermsOffer,
+        fee: f64,
+    ) -> bool {
+        let Some(job) = terms.loan_job else {
+            return false;
+        };
+        if !terms
+            .placement_request
+            .is_some_and(|r| r.approved(job.duty, job.term))
+            || terms.loan_end != Some(job.term.end)
+            || terms.playing_time.as_ref().is_none_or(|r| {
+                r.share > job.forecast || r.share <= terms.home_share.unwrap_or_default()
+            })
+        {
+            return false;
+        }
+        match reason {
+            LoanRevision::Relief => {
+                terms.full_retention && (fee > 0. || old.borrower_wage.unwrap_or_default() > 0)
+            }
+            LoanRevision::Shorter => old.loan_end.is_some_and(|end| job.term.end < end),
+            LoanRevision::Duty => old.loan_job.is_some_and(|j| j.duty != job.duty),
+            LoanRevision::Minutes => false,
+        }
+    }
+
+    /// The actual reply date is known only after the clubs have considered
+    /// the first offer. Reopen this negotiation once if the borrower still
+    /// has meaningful work. A veto by either club on other grounds stands.
+    pub(crate) fn reoffer_minutes(country: &mut Country, review: LoanReview) -> bool {
+        use LoanCondition::*;
+        let day = review.date;
+        let Some(n) = country.transfer_market.negotiations.get(&review.id) else {
+            return false;
+        };
+        if !matches!(review.phase, LoanPhase::Club | LoanPhase::Personal)
+            || review.role != Forecast
+            || review.capacity != Pass
+            || review.charges != Pass
+            || !matches!(review.parent, Pass | Pending)
+            || n.next_loan_round(day).is_none()
+            || !n.is_phase_ready(day)
+        {
+            return false;
+        }
+        let mut counter = n.current_offer.clone();
+        let Some(terms) = counter.personal_terms.as_mut() else {
+            return false;
+        };
+        let Some(candidate) = terms.arrival_assessment else {
+            return false;
+        };
+        if LoanPromise::reconsider_minutes(country, review.buyer, terms, day, n.expiry_date)
+            .is_none()
+            || country.club(review.owner).is_some_and(|owner| {
+                !LoanPromise::matches_parent(owner, review.buyer, n.player_id, terms, day)
+            })
+        {
+            return false;
+        }
+        let term = ArrivalTerm {
+            start: day + Duration::days(3),
+            end: terms.loan_end,
+        };
+        if !ArrivalProjection::prepare_during(
+            country,
+            candidate,
+            &mut counter,
+            true,
+            n.selling_country_id.is_some(),
+            day,
+            term,
+        ) {
+            return false;
+        }
+        country
+            .transfer_market
+            .negotiations
+            .get_mut(&review.id)
+            .is_some_and(|talk| talk.revise_loan(LoanRevision::Minutes, counter, day))
     }
 
     /// The borrower may lose its wage room or an incumbent may return before

@@ -298,7 +298,7 @@ impl NegotiationPass {
                     );
                 }
                 NegotiationPhase::PersonalTerms { round, .. } => {
-                    if Self::loan_withdrawn(
+                    if Self::halt_loan_round(
                         country,
                         &neg_data,
                         neg_id,
@@ -306,7 +306,7 @@ impl NegotiationPass {
                         date,
                         LoanPhase::Personal,
                     ) {
-                        LoanRefusal::remember(country, neg_id, date);
+                        Self::close_loan_round(country, neg_id, date, version);
                         continue;
                     }
                     Self::resolve_personal_terms(
@@ -997,7 +997,10 @@ impl NegotiationPass {
         chance = chance.clamp(2.0, 95.0);
         let roll = FloatUtils::random(0.0, 100.0);
 
-        if roll < chance {
+        if roll < chance
+            || (loan_verdict.is_none_or(|v| v.within_reach())
+                && Self::funded_placement(country, neg_id, neg_data))
+        {
             Self::open_talks(country, neg_id, neg_data, date, outcomes);
         } else {
             Self::refuse_talks(country, neg_id, neg_data, outcomes);
@@ -1119,6 +1122,20 @@ impl NegotiationPass {
         }
     }
 
+    fn funded_placement(country: &Country, id: u32, data: &NegotiationData) -> bool {
+        data.is_loan
+            && country
+                .transfer_market
+                .negotiations
+                .get(&id)
+                .is_some_and(TransferNegotiation::funded_placement)
+            && !Self::seller_views_buyer_as_rival(
+                country,
+                data.selling_club_id,
+                data.buying_club_id,
+            )
+    }
+
     fn seller_acceptance(
         country: &Country,
         neg_data: &NegotiationData,
@@ -1140,6 +1157,12 @@ impl NegotiationPass {
         };
         let auction = Self::auction_state(country, neg_id, neg_data.player_id);
         let deadline = PlanningCadence::deadline_window(country, date);
+        // There is no outstanding price to negotiate on an uncontested,
+        // fully funded placement. The review still checks the work, funding,
+        // roster and parent permission before the player considers it.
+        if !auction.is_contested() && Self::funded_placement(country, neg_id, neg_data) {
+            return (100.0, auction, deadline);
+        }
         if auction.is_contested() {
             if auction.leads_with(neg_data.offer_amount) {
                 chance += AuctionState::LEADER_BONUS * (1.0 + deadline.pressure());
@@ -2234,7 +2257,7 @@ impl NegotiationPass {
             }
         }
         let reply = TransferNegotiation::personal_reply(date);
-        if Self::loan_withdrawn(country, neg_data, neg_id, date, reply, LoanPhase::Club) {
+        if Self::halt_loan_round(country, neg_data, neg_id, date, reply, LoanPhase::Club) {
             return;
         }
         if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
@@ -2583,7 +2606,7 @@ impl NegotiationPass {
             return false;
         }
 
-        if Self::loan_withdrawn(country, neg_data, neg_id, date, date, LoanPhase::Medical) {
+        if Self::halt_loan_round(country, neg_data, neg_id, date, date, LoanPhase::Medical) {
             return false;
         }
         if Self::arrival_no_longer_wanted(country, neg_data, neg_id, date) {
@@ -2658,7 +2681,7 @@ impl NegotiationPass {
 
     /// Personal assent is followed by a one-day medical. Use the actual reply
     /// timer once the clubs agree, without drawing a second time for the audit.
-    fn loan_withdrawn(
+    fn halt_loan_round(
         country: &mut Country,
         data: &NegotiationData,
         id: u32,
@@ -2680,6 +2703,9 @@ impl NegotiationPass {
         let source = n.selling_country_id.is_none().then_some(&*country);
         let review = LoanReview::read(country, n, date, delivery, phase, source);
         review.record();
+        if TransferNegotiation::reoffer_minutes(country, review) {
+            return true;
+        }
         let Some((check, _, _)) = review.veto() else {
             return false;
         };
@@ -2687,9 +2713,9 @@ impl NegotiationPass {
             date,
             country.id,
             id,
-            n.player_id,
-            n.selling_club_id,
-            n.buying_club_id,
+            review.player,
+            review.owner,
+            review.buyer,
             check,
         );
         if let Some(n) = country.transfer_market.negotiations.get_mut(&id) {
@@ -7243,7 +7269,7 @@ mod tournament_contacts {
         use crate::transfers::squad::arrival::ArrivalProjection;
         use crate::utils::random::engine::RandomEngine;
         let _seed = RandomEngine::hold_seed_for_test(18);
-        for filled in [false, true] {
+        let settle = |filled: bool| {
             let (mut country, day) = LoanPipeline::right_back_market(true);
             country.clubs[1].finance.transfer_budget =
                 Some(CurrencyValue::new(1_500.0, Currency::Usd));
@@ -7312,6 +7338,11 @@ mod tournament_contacts {
                     1500.0 - fee as f64
                 );
             }
+        };
+        // Keep the medical outcome the same in both branches, independent
+        // of the thread running this test.
+        for filled in [false, true] {
+            RandomEngine::with_country_stream(1, || settle(filled));
         }
     }
 

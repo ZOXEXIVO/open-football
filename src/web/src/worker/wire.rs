@@ -568,6 +568,7 @@ mod tests {
                 cameo_from: 65,
                 minimum_lead: 1,
                 succeeds: None,
+                trial: None,
             },
         );
         let mut memory = CoachMemory::default();

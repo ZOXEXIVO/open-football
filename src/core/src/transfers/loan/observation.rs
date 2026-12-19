@@ -2,7 +2,6 @@
 //! negotiations and registrations separately by their identities in the market.
 use super::PlacementRequest;
 mod review;
-pub use review::{LoanCondition, LoanPhase, LoanReview};
 #[cfg(feature = "career-census")]
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::player::mind::objective::Action;
@@ -16,6 +15,9 @@ use crate::transfers::pipeline::trace::TransferTrace;
 use crate::{Club, Team};
 use crate::{Player, PlayerPositionType, TeamType};
 use chrono::NaiveDate;
+pub use review::{LoanCondition, LoanPhase, LoanReview};
+#[cfg(feature = "career-census")]
+use std::fmt::Arguments;
 #[cfg(any(feature = "career-census", test))]
 use std::sync::OnceLock;
 
@@ -90,7 +92,38 @@ type CampaignObserver = fn(NaiveDate, &Team, &Player, u32, Option<&Team>);
 #[cfg(feature = "career-census")]
 static CAMPAIGNS: OnceLock<CampaignObserver> = OnceLock::new();
 
+/// One optional trace for joining an actual match to later decisions. Formatting
+/// and output stay with the census subscriber, outside the decision path.
+#[cfg(feature = "career-census")]
+type AccessObserver = fn(Arguments<'_>);
+#[cfg(feature = "career-census")]
+static ACCESS: OnceLock<AccessObserver> = OnceLock::new();
+#[cfg(feature = "career-census")]
+static TRACKED: OnceLock<&'static [u32]> = OnceLock::new();
+
 impl LoanLook {
+    #[cfg(feature = "career-census")]
+    pub fn track(players: &'static [u32]) {
+        let _ = TRACKED.set(players);
+    }
+
+    #[cfg(feature = "career-census")]
+    pub(crate) fn tracked(id: u32) -> bool {
+        TRACKED.get().is_some_and(|ids| ids.contains(&id))
+    }
+
+    #[cfg(feature = "career-census")]
+    pub fn install_access(observer: AccessObserver) -> bool {
+        ACCESS.set(observer).is_ok()
+    }
+
+    #[cfg(feature = "career-census")]
+    pub(crate) fn detail(row: Arguments<'_>) {
+        if let Some(record) = ACCESS.get() {
+            record(row);
+        }
+    }
+
     #[cfg(feature = "career-census")]
     pub fn install_campaigns(observer: CampaignObserver) -> bool {
         CAMPAIGNS.set(observer).is_ok()

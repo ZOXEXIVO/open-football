@@ -1526,6 +1526,7 @@ mod tests {
         let date = Fixture::day();
         let mut facts = WeeklyMatchFacts::empty();
         let deed = MatchPerformance {
+            youth_league: None,
             fixture_id: "draw".into(),
             team_id: Fixture::OUR_SIDE,
             opponent_team_id: 20,

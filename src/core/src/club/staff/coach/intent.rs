@@ -2,7 +2,8 @@
 //! the bench, explanations and live cameo decisions.
 use super::plan::PlannedRole;
 use crate::club::player::PlayerUsage;
-use crate::{Player, PlayerPositionType, Staff};
+use crate::{Player, PlayerPositionType, Staff, Tactics};
+use chrono::NaiveDate;
 
 #[derive(Debug, Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 pub struct PlayerMatchIntent {
@@ -28,6 +29,30 @@ impl PlayerMatchIntent {
             self.owed = self.owed.max(priority);
             self.cameo_from = self.cameo_from.max(65);
             self.minimum_lead = self.minimum_lead.max(2);
+        }
+        self
+    }
+
+    /// Consider a reviewed substitute for the existing development seat.
+    /// One rotation allowance at most, shared with the plan. He still has
+    /// to win a place on the bench and fit a change in the live match.
+    pub(crate) fn for_bench(
+        mut self,
+        player: &Player,
+        senior_owner: Option<u32>,
+        day: NaiveDate,
+        tactics: &Tactics,
+    ) -> Self {
+        if self.room > Self::TIGHT_ROOM
+            && let Some(owner) = senior_owner
+            && let Some(shirt) = player.follow_up_shirt(owner, day)
+            && tactics.positions().contains(&shirt)
+        {
+            self.development = true;
+            if self.owed < 1.0 {
+                self.owed = 1.0;
+                self.minimum_lead = self.minimum_lead.max(1);
+            }
         }
         self
     }

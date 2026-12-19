@@ -16,6 +16,51 @@ $env:LOAN_CHECKS = 'full'
 
 Use `all` for the shipped international market. Use `deals` to skip detailed candidate checks or `off` for a control without observers. Run each seed in its own process with a separate UTF-8 output file. In Windows PowerShell 5 use the executable's standard output redirection through `Start-Process -RedirectStandardOutput` to avoid UTF-16 conversion.
 
+## Juventus and blocked players
+
+The [scouting comparison](scouting.md) follows assessment workload, interrupted visits and playing time. Run `python -B src/tests/loans/playing_time.py first-46.log.gz --visits` with `LOAN_CHECKS=deals` or `full`. The report counts a second assessment separately and counts the player once. It groups scouts by borrower and staff ID. A `relocated` row records an outstanding question after a squad move. The report follows the same player, owner and borrower from that day and counts each pair once per outcome. Older logs have no relocation marker.
+
+In the Juventus replay, `--player` includes private `recheck` rows for the six tracked players. Read the decision date, player, borrower, projected start, position, candidate level and forecast share first. Next come possible rivals with public grades and days to availability, reserved shares, formation and access to fixtures. A missing forecast can explain a cancellation. A rival's public grade is only one part of the coach's assessment.
+
+The [next balance comparison](balance.md) tracks repeat enquiries, lost appointments, goalkeeper selection and the same players through May. Use `python -B src/tests/loans/playing_time.py first-46.log.gz --enquiries` on a run with `LOAN_CHECKS=deals` or `full`. Each `asked` row counts once, even when a borrower returns. A pair identifies the player, parent and borrower. A later assessment or signing for that pair can come through either an invitation or the borrower's own search.
+
+Set `LOAN_KEEPER_REVIEWS=1` for the pre-tick order at each active goalkeeper loan. The `--player` report includes `gloves` rows with the date, player, borrower, arrival grade, confirmation flag, current staff grade, standing first choice, matchday first choice, his grade and the matchday deputy. Zero means no recorded grade or player. The brief is the coach's recommendation. Only a `field` row confirms a senior appearance.
+
+The [playing-time comparison](playing-time.md) follows the same five purchases and a keeper already at Juventus. To reproduce it, use the test executable above in a new process for each of seeds 17 and 29. Set these variables before starting each run.
+
+```powershell
+$env:LOAN_DAYS = '303'
+$env:LOAN_COUNTRIES = '752,761,772,776,791,795,1649,1653'
+$env:LOAN_JUVENTUS = '1'
+$env:LOAN_CHECKS = 'full'
+$log = "target/juve-$env:LOAN_SEED.log"
+$process = Start-Process -FilePath $exe.FullName -ArgumentList '--ignored','--exact','tests::loans::shipped_loan_market','--nocapture' -RedirectStandardOutput $log -WindowStyle Hidden -Wait -PassThru
+if ($process.ExitCode) { throw "Simulation failed with exit code $($process.ExitCode)" }
+python -B src/tests/loans/playing_time.py $log --juventus
+python -B src/tests/loans/playing_time.py $log --player 2000372588
+Remove-Item Env:LOAN_JUVENTUS
+```
+
+The case checks owners and promised roles before play. The daily snapshots distinguish a public listing from public interest. An enquiry is private and a visit can end without an assessment. A projection records the candidate level, public incumbent level if available, keeper order, dated and undated games, provisional evidence and forecast. A hypothetical vacancy is a reason to watch. Only a registration starts a loan.
+
+For matched runs use `python -B src/tests/loans/placement_outcomes.py before.log.gz after.log.gz`. The reader uses the first recorded reserve blockage, including players with no search, then counts later playing time and completed spells. Its fixed comparison uses the baseline date and player in both worlds. Independent cohorts use their own dates. The original database supplies nationalities solely for reporting.
+
+To count every player on an opening club roster by position, use the separate pre-season export described below. The latest export includes the primary position before any player changes clubs. Earlier exports still work for the PA comparison. The position report follows senior play at any club, including existing loans. Only loans registered during the run contribute to `new_loan` and each qualifying loan must reach the playing threshold on its own. Each player counts once per metric, even after multiple loans.
+
+```powershell
+python -B src/tests/loans/placement_outcomes.py before.log.gz after.log.gz --cohort opening.log --by-position positions.tsv
+```
+
+Use `--year 2026` to select the first campaign in a 416-day run. The fixed substitute comparison keeps the same owner, player and complete season in both runs. It requires six later owner fixtures even if every unavailable date in the baseline season came after the first appearance. The arrival comparison follows observed employer changes with 90 days of ownership and at least six senior fixtures. It reports shorter spells and short calendars separately. The Juventus editor case has its own daily monitor.
+
+Add `--cohort opening.log` to compare players with generated PA from 80 through 120. Generate the opening log using `tests::loans::opening_market_cohorts` with the same seed, countries and workers and `LOAN_CHECKS=off`. This export runs in a separate process before the first tick. The report follows each at-home player's first spell with the original club, with a separate breakdown for clubs starting in the top division. Counts with `pre_` require that the event happened before the first observed senior appearance or on the same day. Playing time on those loans includes later games. `unused_twice` requires consecutive complete seasons without a senior appearance. An earlier build without dates for youth appearances has no comparable count of players with no games at any level.
+
+To follow players who had no official game at any level when the loan started, replay the same build and seed to a later date. For example, use the unchanged 46-day and 303-day worlds. The following command checks all opening registrations, senior appearances and first game dates against the longer run before exporting starts, minutes, costs and the final promise for each original spell.
+
+```powershell
+python -B src/tests/loans/placement_outcomes.py first-46.log.gz through-may.log.gz --cohort opening.log --follow-first-loans first-loans.tsv
+```
+
 ## Unused campaigns
 
 The [loan role calibration](loan-calibration.md) links the first proposal and signed job to each borrower registration. The comparison exports offers, spell-level errors and summaries by duty. It also tracks eligibility, admission to the starting group and actual use from the team sheets.

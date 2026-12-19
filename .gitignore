@@ -25,3 +25,7 @@ docs
 
 openspec/changes/
 *.py
+!/src/tests/loans/playing_time.py
+!/src/tests/loans/test_playing_time.py
+!/src/tests/loans/placement_outcomes.py
+*.tsv

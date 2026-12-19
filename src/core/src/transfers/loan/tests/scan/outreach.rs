@@ -3,6 +3,7 @@ use crate::SimulatorData;
 use crate::club::player::statistics::TeamInfo;
 use crate::competitions::global::GlobalCompetitions;
 use crate::continent::Continent;
+use crate::transfers::scouting::visit::LoanVisit;
 use crate::transfers::squad::development::DevelopmentMarket;
 
 struct Outreach;
@@ -93,6 +94,10 @@ impl Outreach {
     }
 
     fn third_division_at(level: u8) -> (SimulatorData, NaiveDate) {
+        Self::listed_keeper(level, false)
+    }
+
+    fn listed_keeper(level: u8, new_signing: bool) -> (SimulatorData, NaiveDate) {
         use crate::club::player::training::SessionReport;
         use crate::club::player::training::observation::TrainingPlace;
         use crate::club::team::fitness::fixture_window::FixtureRun;
@@ -148,8 +153,21 @@ impl Outreach {
                 grade: 9.0,
             });
         }
+        if new_signing {
+            use crate::PlayerSquadStatus;
+            p.last_transfer_date = Some(day);
+            p.contract.as_mut().unwrap().squad_status = PlayerSquadStatus::NotYetSet;
+        }
         *club.teams.teams[1].players.find_mut(200).unwrap() = p;
+        if new_signing {
+            club.on_pathway_loan_staged(200, LoanOutReason::DevelopmentPathway, day);
+        }
         club.on_pathway_loan_staged(200, LoanOutReason::NeedsGameTime, day);
+        if new_signing {
+            let p = club.teams.teams[1].players.find(200).unwrap();
+            assert!(p.released_for_minutes(day), "{:?}", p.plan);
+            assert_eq!(p.loan_purpose(), Some(LoanOutReason::NeedsGameTime));
+        }
         Self::publish(&mut data, day);
         Self::review(&mut data, day);
         let buyer = data.club(2).unwrap();
@@ -172,8 +190,12 @@ impl Outreach {
     }
 
     fn abroad(known: bool, quota: bool, budget: f64) -> (SimulatorData, NaiveDate) {
+        Self::abroad_at(known, quota, budget, 3)
+    }
+
+    fn abroad_at(known: bool, quota: bool, budget: f64, weeks: i64) -> (SimulatorData, NaiveDate) {
         let (mut home, first) = LoanPipeline::right_back_market(false);
-        let day = first + Duration::weeks(3);
+        let day = first + Duration::weeks(weeks);
         let mut borrower = home.clubs.pop().unwrap();
         let mut foreign = TestCountry::new(2)
             .code("ru")
@@ -282,26 +304,661 @@ fn a_foreign_brief_cannot_override_a_players_choice_or_a_filled_role() {
     }
 }
 
+impl Outreach {
+    fn scan_opening(data: &mut SimulatorData, day: NaiveDate) {
+        use crate::transfers::market::knowledge::PlacementReachIndex;
+        use crate::transfers::market::map::CorridorWeight;
+        use crate::transfers::scouting::ScoutingPass;
+        use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
+        use crate::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
+        // The leagues trade with one another, although these two clubs
+        // have never placed a player with one another.
+        let info = data.country_info.get_mut(&2).unwrap();
+        info.code = "be".into();
+        info.transfer_profile.import.push(CorridorWeight {
+            country_id: 1,
+            weight: 0.8,
+            money: false,
+        });
+        data.rebuild_market_map();
+        let map = data.market_map.clone();
+        let world = ScoutingPass::collect_player_pool(data.country(1).unwrap(), day, true);
+        let offer = world.iter().find(|p| p.player_id == 200).unwrap();
+        assert_eq!(offer.observable_level, 0);
+        assert!(offer.placement.is_some() && offer.is_loan_listed);
+        let index = WorldPoolIndex::build(&world);
+        let country = data.country_mut(2).unwrap();
+        let mut scout = StaffStub::build();
+        scout.id = 520;
+        scout.contract = Some(StaffClubContract::new(
+            35_000,
+            day + Duration::days(730),
+            StaffPosition::Scout,
+            StaffStatus::Active,
+        ));
+        scout
+            .staff_attributes
+            .knowledge
+            .known_regions
+            .push(offer.region);
+        country.clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .staffs
+            .staffs
+            .push(scout);
+        for _ in 0..2 {
+            LoanPipeline::scan_foreign_loan_market(
+                country,
+                WorldPool::new(&world, &index).foreign(2),
+                day,
+                &map,
+                &PlacementReachIndex::default(),
+            );
+        }
+    }
+
+    fn delivered(data: &mut SimulatorData, date: NaiveDate) {
+        use crate::club::player::statistics::AppearanceCompetition;
+        use crate::r#match::{PlayerMatchEndStats, SelectionContext};
+        let team = data.club_mut(2).unwrap().teams.main_mut().unwrap();
+        assert!(team.players.contains(200));
+        let ctx = SelectionContext {
+            date,
+            ..Default::default()
+        };
+        let squad = team.get_enhanced_match_squad(&[], &ctx);
+        assert!(
+            squad.main_squad.iter().any(|p| p.id == 200),
+            "{:?}",
+            squad.main_squad.iter().map(|p| p.id).collect::<Vec<_>>()
+        );
+        let p = data.player_mut(200).unwrap();
+        let shirt = p.position();
+        let stats = PlayerMatchEndStats::neutral(shirt.position_group(), 90, 6.8);
+        TestDisplay::record_for_team(p, date, shirt, &stats, TeamType::Main);
+        let mut ctx = (*p.statistics.appearance_evidence().last().unwrap().context).clone();
+        ctx.club_id = Some(2);
+        ctx.team_id = Some(20);
+        ctx.competition = Some(AppearanceCompetition::League);
+        p.observe_loan_role_fixture(&ctx, true, Some((true, 90)));
+        let record = &p.placement().unwrap().opportunities;
+        assert_eq!((record.starts, record.minutes), (1, 90));
+    }
+}
+
+#[test]
+fn an_unfamiliar_borrower_can_request_one_specific_job_without_opening_the_country() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let mut signed = false;
+    for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
+        RandomEngine::with_country_stream(stream, || {
+            let (mut data, day) = Outreach::abroad(false, true, 20_000.);
+            let source = data.club(1).unwrap();
+            assert_eq!(source.loan_placements.knowledge(2, day), 0.);
+            let player = data.player_mut(200).unwrap();
+            player.country_id = 3;
+            player.statistics = Default::default();
+            let country = data.country_mut(2).unwrap();
+            country.code = "be".into();
+            let team = country.clubs[0].teams.main_mut().unwrap();
+            let positions = *team.tactics().positions();
+            let rest = positions
+                .iter()
+                .filter(|&&s| s != PlayerPositionType::DefenderRight);
+            for (p, &position) in team.players.players.iter_mut().zip(rest) {
+                p.positions.positions[0].position = position;
+                p.statistics = Default::default();
+                TestDisplay::at_level(p, day, 85);
+            }
+            country.transfer_market.next_negotiation_id = stream as u32;
+            Outreach::scan_opening(&mut data, day);
+            let country = data.country(2).unwrap();
+            let questions = &country.clubs[0].transfer_plan.loan_enquiries;
+            assert_eq!(questions.len(), 1, "{questions:?}");
+            assert_eq!(questions[0].player, 200);
+            let mut question = questions[0];
+            assert!(country.transfer_market.negotiations.is_empty());
+            // Published evidence arrives between the private question and
+            // the owner's next review. It can save the scout a second trip.
+            TestDisplay::at_level(data.player_mut(200).unwrap(), day, 82);
+            Outreach::review(&mut data, day);
+            let plan = &data.club(2).unwrap().transfer_plan;
+            assert!(plan.loan_enquiries.is_empty());
+            question.day = day + Duration::days(1);
+            assert!(question.repeated(plan));
+            question.request = None;
+            assert!(question.repeated(plan));
+            let original = question.wage;
+            question.wage = 0;
+            assert!(!question.repeated(plan));
+            question.wage = original;
+            question.day = day + Duration::days(7);
+            assert!(!question.repeated(plan));
+            assert_eq!(data.club(1).unwrap().loan_placements.knowledge(2, day), 0.);
+            if data
+                .country(2)
+                .unwrap()
+                .transfer_market
+                .negotiations
+                .values()
+                .any(|t| t.player_id == 200)
+                && LoanPipeline::settle_loan(&mut data, 2, 200, day)
+            {
+                let (p, team) = data.player_with_team(200).unwrap();
+                assert!(p.is_on_loan() && team.club_id == 2);
+                Outreach::delivered(&mut data, day + Duration::days(10));
+                signed = true;
+            }
+        });
+    }
+    assert!(signed);
+}
+
+impl Outreach {
+    fn untried_visit(stream: u64, potential: u8) -> (SimulatorData, NaiveDate, LoanVisit) {
+        use crate::TrainingType;
+        use crate::club::player::training::SessionReport;
+        use crate::club::player::training::observation::TrainingPlace;
+        use crate::club::team::fitness::fixture_window::FixtureRun;
+        use crate::transfers::loan::release::ReleaseGround;
+        let (mut data, day) = Outreach::abroad_at(false, true, 20_000., 0);
+        let p = data.player_mut(200).unwrap();
+        p.birth_date = day - Duration::days(19 * 365);
+        p.player_attributes.current_ability = 78;
+        p.player_attributes.potential_ability = potential;
+        p.plan.as_mut().unwrap().loan_subsidy = Some(1.0);
+        p.country_id = 3;
+        p.statistics = Default::default();
+        p.happiness.appearances_tracked = 0;
+        for days in 1..=12 {
+            p.training_history.record_session(&SessionReport {
+                drill: None,
+                registration: p.registration,
+                date: day - Duration::days(days),
+                place: TrainingPlace {
+                    club: Some(1),
+                    team: Some(11),
+                },
+                session: TrainingType::Defending,
+                ordinal: 0,
+                coach: 12,
+                position: p.position(),
+                grade: 9.0,
+            });
+        }
+        assert!(
+            data.club_mut(1)
+                .unwrap()
+                .decide_release(1, 200, day, ReleaseGround::Blocked)
+        );
+        let country = data.country_mut(2).unwrap();
+        country.code = "be".into();
+        let team = country.clubs[0].teams.main_mut().unwrap();
+        let dates: Vec<_> = (0..30).map(|i| day + Duration::days(24 + 7 * i)).collect();
+        team.fixture_window.domestic = FixtureRun::dated(&dates, &[], 0.6);
+        let positions = *team.tactics().positions();
+        let rest = positions
+            .iter()
+            .filter(|&&s| s != PlayerPositionType::DefenderRight);
+        for (p, &position) in team.players.players.iter_mut().zip(rest) {
+            p.positions.positions[0].position = position;
+            p.statistics = Default::default();
+            TestDisplay::at_level(p, day, 85);
+        }
+        country.transfer_market.next_negotiation_id = stream as u32;
+        Outreach::scan_opening(&mut data, day);
+        assert_eq!(data.club(2).unwrap().transfer_plan.loan_enquiries.len(), 1);
+        Outreach::review(&mut data, day);
+        let first = data.club(2).unwrap().transfer_plan.loan_visits[0].clone();
+        (data, dates[0], first)
+    }
+
+    fn untried_followup(stream: u64, potential: u8) -> (SimulatorData, NaiveDate, LoanVisit) {
+        let (mut data, fixture, first) = Self::untried_visit(stream, potential);
+        first.deliver_for_test(data.player_mut(200).unwrap(), 11.5);
+        Outreach::review(&mut data, first.scheduled + Duration::days(1));
+        let plan = &data.club(2).unwrap().transfer_plan;
+        assert_eq!(plan.loan_visits.len(), 1);
+        let second = plan.loan_visits[0].clone();
+        assert!(second.scheduled > first.scheduled, "{second:?}");
+        assert!(!second.confirmed());
+        assert!(
+            data.country(2)
+                .unwrap()
+                .transfer_market
+                .negotiations
+                .is_empty()
+        );
+        (data, fixture, first)
+    }
+
+    fn untried_bid(stream: u64, potential: u8) -> (SimulatorData, NaiveDate, NaiveDate, String) {
+        use crate::club::staff::perception::AbilityEstimator;
+        let (mut data, fixture, first) = Self::untried_followup(stream, potential);
+        let second = data.club(2).unwrap().transfer_plan.loan_visits[0].clone();
+        second.deliver_for_test(data.player_mut(200).unwrap(), 11.);
+        let next = second.scheduled + Duration::days(1);
+        Outreach::review(&mut data, next);
+        let p = data.player_mut(200).unwrap();
+        assert_eq!(p.statistics.total_games(), 0);
+        assert_eq!(AbilityEstimator::level_on(p, next), 0);
+        assert!(data.club(2).unwrap().transfer_plan.loan_visits[0].confirmed());
+        let market = &data.country(2).unwrap().transfer_market;
+        let offer = &market
+            .negotiations
+            .values()
+            .find(|n| n.player_id == 200)
+            .unwrap()
+            .current_offer;
+        let terms = offer.personal_terms.as_ref().unwrap();
+        assert!(terms.full_retention && offer.honours_retention());
+        assert_eq!(
+            (
+                offer.base_fee.amount,
+                terms.borrower_wage,
+                terms.loan_match_fee
+            ),
+            (0., Some(0), Some(0))
+        );
+        let comparison = format!("{first:?} {second:?} {offer:?}");
+        let reading = terms.arrival_assessment.unwrap();
+        assert!(reading.access.private && reading.access.confirmed);
+        assert_eq!(reading.access.assessed, second.scheduled);
+        (data, next, fixture, comparison)
+    }
+}
+
+#[test]
+fn an_unseen_full_back_can_be_invited_again_after_an_internal_move() {
+    use std::mem::take;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    RandomEngine::with_country_stream(7, || {
+        let (mut data, _, first) = Outreach::untried_visit(7, 100);
+        let day = first.invited + Duration::days(1);
+        let owner = data.club_mut(1).unwrap();
+        let p = owner.teams.teams[1].players.take_player(&200).unwrap();
+        owner
+            .teams
+            .teams
+            .push(Fx::team(12, 1, TeamType::U18, 4100, vec![p]));
+        let mut practice = first.clone();
+        practice.team = 12;
+        practice.scheduled = day;
+        practice.deliver_for_test(owner.teams.teams[2].players.find_mut(200).unwrap(), 11.);
+        // The player is between adverts. A question may wait, but the
+        // old appointment cannot be switched to the new training ground.
+        let candidates = take(&mut owner.transfer_plan.loan_out_candidates);
+        Outreach::review(&mut data, day);
+        let plan = &data.club(2).unwrap().transfer_plan;
+        assert!(plan.loan_visits.is_empty());
+        assert_eq!(plan.recent_enquiries.len(), 1);
+        assert!(plan.recent_enquiries[0].interrupted());
+        let next = day + Duration::days(1);
+        data.club_mut(1).unwrap().transfer_plan.loan_out_candidates = candidates;
+        Outreach::review(&mut data, next);
+        let plan = &data.club(2).unwrap().transfer_plan;
+        assert_eq!(plan.loan_visits.len(), 1);
+        let new = &plan.loan_visits[0];
+        assert_eq!(
+            (new.team, new.invited, new.registration),
+            (12, next, first.registration)
+        );
+        assert!(new.scheduled > next && !new.assessed() && !new.reviewed);
+        assert!(
+            data.country(2)
+                .unwrap()
+                .transfer_market
+                .negotiations
+                .is_empty()
+        );
+    });
+}
+
+#[test]
+fn an_interrupted_visit_cannot_renew_expired_consent_or_cross_a_registration() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    for reason in ["expires", "registration", "observed", "withdrawn", "week"] {
+        RandomEngine::with_country_stream(7, || {
+            let (mut data, _, first) = if reason == "observed" {
+                Outreach::untried_followup(7, 100)
+            } else {
+                Outreach::untried_visit(7, 100)
+            };
+            let mut day = first.scheduled + Duration::days(2);
+            let owner = data.club_mut(1).unwrap();
+            let mut p = owner.teams.teams[1].players.take_player(&200).unwrap();
+            match reason {
+                "expires" => day = first.invited + Duration::days(29),
+                "registration" => p.registration += 1,
+                "withdrawn" => p.mind.career.history.home.cover = true,
+                _ => {}
+            }
+            owner
+                .teams
+                .teams
+                .push(Fx::team(12, 1, TeamType::U18, 4100, vec![p]));
+            owner.transfer_plan.loan_out_candidates.clear();
+            Outreach::review(&mut data, day);
+            if reason == "week" {
+                let plan = &data.club(2).unwrap().transfer_plan;
+                let q = &plan.recent_enquiries[0];
+                assert!(q.same_squad(first.registration, 12));
+                assert!(!q.same_squad(first.registration, 11));
+                assert!(!q.same_squad(first.registration + 1, 12));
+                Outreach::review(&mut data, day + Duration::days(7));
+            }
+            let plan = &data.club(2).unwrap().transfer_plan;
+            assert!(plan.loan_visits.is_empty(), "{reason}");
+            // An independent question about the public listing may still be on file.
+            assert!(
+                plan.recent_enquiries.iter().all(|q| !q.interrupted()),
+                "{reason}"
+            );
+            assert!(
+                data.country(2)
+                    .unwrap()
+                    .transfer_market
+                    .negotiations
+                    .is_empty()
+            );
+        });
+    }
+}
+
+#[test]
+fn a_temporary_signing_blocks_the_offer_but_preserves_the_booked_second_drill() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    RandomEngine::with_country_stream(7, || {
+        let (mut data, _, _) = Outreach::untried_followup(7, 100);
+        let second = data.club(2).unwrap().transfer_plan.loan_visits[0].clone();
+        let day = second.scheduled;
+        let mut rival = TestPlayer::new(409)
+            .age(25)
+            .position(PlayerPositionType::DefenderRight)
+            .on(day)
+            .fit()
+            .build();
+        TestDisplay::at_level(&mut rival, day, 151);
+        data.club_mut(2)
+            .unwrap()
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .add(rival);
+        Outreach::review(&mut data, day);
+        let plan = &data.club(2).unwrap().transfer_plan;
+        assert!(plan.visiting(second.observer, day));
+        assert_eq!(plan.loan_visits.len(), 1);
+        assert!(!plan.loan_visits[0].assessed());
+        second.deliver_for_test(data.player_mut(200).unwrap(), 11.);
+        Outreach::review(&mut data, day + Duration::days(1));
+        let filed = &data.club(2).unwrap().transfer_plan.loan_visits[0];
+        assert!(filed.confirmed() && !filed.answered);
+        assert!(
+            data.country(2)
+                .unwrap()
+                .transfer_market
+                .negotiations
+                .is_empty()
+        );
+        data.club_mut(2)
+            .unwrap()
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .take_player(&409)
+            .unwrap();
+        Outreach::review(&mut data, day + Duration::days(2));
+        assert!(
+            data.country(2)
+                .unwrap()
+                .transfer_market
+                .has_active_negotiation_for(200, 2)
+        );
+    });
+}
+
+#[test]
+fn an_owners_deadline_waits_for_the_foreign_reply_then_reviews_the_same_registration_once() {
+    use crate::PathwayStage;
+    use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    RandomEngine::with_country_stream(7, || {
+        let (mut data, day, _, _) = Outreach::untried_bid(7, 100);
+        let registration = data.player(200).unwrap().registration;
+        let index = WorldPoolIndex::build(&[]).with_market(&data);
+        let market = WorldPool::new(&[], &index);
+        assert!(market.negotiating_loan(1, 200, registration));
+        assert!(!market.negotiating_loan(2, 200, registration));
+        assert!(!market.negotiating_loan(1, 200, registration + 1));
+        let owner = data.club_mut(1).unwrap();
+        owner.review_loan_window(day, true, market);
+        assert_eq!(
+            owner.transfer_plan.deferred_loan_reviews,
+            [(200, registration)]
+        );
+        assert_eq!(
+            data.player(200).unwrap().pathway_stage(),
+            PathwayStage::LoanOut
+        );
+        data.country_mut(2)
+            .unwrap()
+            .transfer_market
+            .negotiations
+            .values_mut()
+            .find(|n| n.player_id == 200)
+            .unwrap()
+            .reject();
+        let index = WorldPoolIndex::build(&[]).with_market(&data);
+        let market = WorldPool::new(&[], &index);
+        assert!(!market.negotiating_loan(1, 200, registration));
+        let owner = data.club_mut(1).unwrap();
+        owner.transfer_plan.loan_out_candidates.clear();
+        owner.review_loan_window(day + Duration::days(1), false, market);
+        assert!(owner.transfer_plan.deferred_loan_reviews.is_empty());
+        assert_eq!(
+            data.player(200).unwrap().pathway_stage(),
+            PathwayStage::Reassess
+        );
+        let p = data.player(200).unwrap();
+        assert!(!p.move_is_agreed() && !p.released_for_minutes(day + Duration::days(1)));
+    });
+}
+
+#[test]
+fn a_foreign_club_can_sign_an_outfielder_before_his_first_official_appearance() {
+    use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let mut signed = false;
+    for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
+        let run = |potential| {
+            RandomEngine::with_country_stream(stream, || {
+                let (mut data, next, fixture, comparison) =
+                    Outreach::untried_bid(stream, potential);
+                let market = &data.country(2).unwrap().transfer_market;
+                let reading = market
+                    .negotiations
+                    .values()
+                    .find(|n| n.player_id == 200)
+                    .unwrap()
+                    .current_offer
+                    .personal_terms
+                    .as_ref()
+                    .unwrap()
+                    .arrival_assessment
+                    .unwrap();
+                let index = WorldPoolIndex::build(&[]).with_market(&data);
+                data.club_mut(1).unwrap().review_loan_window(
+                    next,
+                    true,
+                    WorldPool::new(&[], &index),
+                );
+                let agreed = LoanPipeline::settle_loan(&mut data, 2, 200, next);
+                if agreed {
+                    let (p, team) = data.player_with_team(200).unwrap();
+                    assert!(p.is_on_loan() && team.club_id == 2);
+                    assert_eq!((p.owner_wage(), p.roster_wage()), (40_000, 0));
+                    let loan = p.contract_loan.as_ref().unwrap();
+                    assert_eq!(
+                        loan.loan_arrival_assessment,
+                        Some((next - Duration::days(1), reading.level))
+                    );
+                    assert!(loan.arrival_grade(2, next + Duration::days(43)).is_none());
+                    Outreach::delivered(&mut data, fixture);
+                }
+                (comparison, agreed, RandomEngine::gen_f64())
+            })
+        };
+        let result = run(80);
+        assert_eq!(run(120), result);
+        assert_eq!(run(180), result);
+        signed |= result.1;
+    }
+    assert!(signed);
+}
+
+#[test]
+fn an_unplayed_outfielder_can_get_one_revised_offer_before_signing() {
+    use crate::transfers::deal::{NegotiationPhase, TransferNegotiation};
+    use crate::transfers::loan::observation::{LoanCondition, LoanPhase, LoanReview};
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    RandomEngine::with_country_stream(7, || {
+        let (mut data, day, _, _) = Outreach::untried_bid(7, 100);
+        let country = data.country_mut(2).unwrap();
+        let n = country
+            .transfer_market
+            .negotiations
+            .values_mut()
+            .next()
+            .unwrap();
+        n.phase = NegotiationPhase::ClubNegotiation {
+            started: day,
+            round: 1,
+        };
+        n.phase_expiry = day;
+        let id = n.id;
+        let old = n.current_offer.personal_terms.as_mut().unwrap();
+        old.playing_time.as_mut().unwrap().share = 1.;
+        old.loan_min_appearances = old.loan_expected_fixtures;
+        let expiry = n.expiry_date;
+        let read = |country: &Country| {
+            LoanReview::read(
+                country,
+                &country.transfer_market.negotiations[&id],
+                day,
+                day + Duration::days(3),
+                LoanPhase::Club,
+                None,
+            )
+        };
+        let report = read(country);
+        assert_eq!(report.role, LoanCondition::Forecast, "{report:?}");
+        for veto in [
+            LoanReview {
+                phase: LoanPhase::Medical,
+                ..report
+            },
+            LoanReview {
+                parent: LoanCondition::Cover,
+                ..report
+            },
+            LoanReview {
+                capacity: LoanCondition::Wage,
+                ..report
+            },
+        ] {
+            assert!(!TransferNegotiation::reoffer_minutes(country, veto));
+        }
+        assert!(
+            TransferNegotiation::reoffer_minutes(country, report),
+            "{report:?}"
+        );
+        assert!(!TransferNegotiation::reoffer_minutes(country, report));
+        assert_eq!(read(country).veto(), None);
+        let n = &country.transfer_market.negotiations[&id];
+        assert_eq!(n.expiry_date, expiry);
+        assert!(n.funded_placement());
+        let n = country.transfer_market.negotiations.get_mut(&id).unwrap();
+        n.current_offer.base_fee.amount = 1.;
+        assert!(!n.funded_placement());
+        n.current_offer.base_fee.amount = 0.;
+        n.current_offer
+            .personal_terms
+            .as_mut()
+            .unwrap()
+            .borrower_wage = Some(1);
+        assert!(!n.funded_placement());
+        n.current_offer
+            .personal_terms
+            .as_mut()
+            .unwrap()
+            .borrower_wage = Some(0);
+        n.is_loan = false;
+        assert!(!n.funded_placement());
+        n.is_loan = true;
+        assert_eq!(n.counter_offers.len(), 1);
+        assert!(matches!(
+            n.phase,
+            NegotiationPhase::ClubNegotiation { round: 2, .. }
+        ));
+        let old = n.counter_offers[0].personal_terms.as_ref().unwrap();
+        let new = n.current_offer.personal_terms.as_ref().unwrap();
+        assert_eq!(old.loan_end, new.loan_end);
+        assert_eq!(old.playing_time.as_ref().unwrap().share, 1.);
+        let share = new.playing_time.as_ref().unwrap().share;
+        assert!((0.25..1.).contains(&share));
+        assert!(new.loan_min_appearances.unwrap() > 0);
+        assert_eq!((new.borrower_wage, new.loan_match_fee), (Some(0), Some(0)));
+        assert!(n.current_offer.honours_retention());
+    });
+}
+
 #[test]
 fn a_foreign_borrower_without_wage_room_sees_the_authorised_package() {
     let _seed = RandomEngine::hold_seed_for_test(17);
-    let (mut data, day) = Outreach::abroad(true, true, 0.);
-    let p = data.club_mut(1).unwrap().teams.teams[1]
-        .players
-        .find_mut(200)
-        .unwrap();
-    p.plan.as_mut().unwrap().loan_subsidy = Some(1.);
-    p.contract.as_mut().unwrap().salary = 100_000;
-    Outreach::review(&mut data, day);
-    let market = &data.country(2).unwrap().transfer_market;
-    let offer = &market
-        .negotiations
-        .values()
-        .find(|n| n.player_id == 200)
-        .unwrap()
-        .current_offer;
-    assert!(offer.personal_terms.as_ref().unwrap().full_retention);
-    assert!(offer.honours_retention());
+    let mut signed = false;
+    for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
+        RandomEngine::with_country_stream(stream, || {
+            let (mut data, day) = Outreach::abroad(true, true, 0.);
+            data.country_mut(2)
+                .unwrap()
+                .transfer_market
+                .next_negotiation_id = stream as u32;
+            let p = data.club_mut(1).unwrap().teams.teams[1]
+                .players
+                .find_mut(200)
+                .unwrap();
+            p.plan.as_mut().unwrap().loan_subsidy = Some(1.);
+            p.contract.as_mut().unwrap().salary = 100_000;
+            Outreach::review(&mut data, day);
+            let market = &data.country(2).unwrap().transfer_market;
+            let offer = &market
+                .negotiations
+                .values()
+                .find(|n| n.player_id == 200)
+                .unwrap()
+                .current_offer;
+            assert!(offer.personal_terms.as_ref().unwrap().full_retention);
+            assert!(offer.honours_retention());
+            let terms = offer.personal_terms.as_ref().unwrap();
+            assert_eq!(terms.borrower_wage, Some(0));
+            assert_eq!(terms.loan_match_fee, Some(0));
+            assert_eq!(offer.base_fee.amount, 0.);
+            if LoanPipeline::settle_loan(&mut data, 2, 200, day) {
+                let (p, team) = data.player_with_team(200).unwrap();
+                assert_eq!(team.club_id, 2);
+                let loan = p.contract_loan.as_ref().unwrap();
+                assert_eq!((p.owner_wage(), p.roster_wage()), (100_000, 0));
+                assert_eq!((loan.salary, loan.parent_wage_share_pct()), (0, 100));
+                signed = true;
+            }
+        });
+    }
+    assert!(signed);
 }
 
 #[test]
@@ -417,7 +1074,7 @@ fn an_unrated_u20_keeper_reaches_a_serie_c_job_through_one_private_visit() {
     let mut signed = false;
     for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
         RandomEngine::with_country_stream(stream, || {
-            let (mut data, day) = Outreach::third_division();
+            let (mut data, day) = Outreach::listed_keeper(80, true);
             let visit = data.club(2).unwrap().transfer_plan.loan_visits[0].clone();
             assert!(visit.scheduled > day);
             use crate::club::board::sale::ForcedSaleTarget;
@@ -581,6 +1238,58 @@ fn a_filled_shirt_or_withdrawal_cancels_the_trip() {
         Outreach::review(&mut data, day + Duration::days(1));
         assert!(data.club(2).unwrap().transfer_plan.loan_visits.is_empty());
     }
+}
+
+#[test]
+fn a_vacancy_lost_after_the_session_defers_the_offer_without_erasing_the_report() {
+    let (mut data, _) = Outreach::third_division();
+    let visit = data.club(2).unwrap().transfer_plan.loan_visits[0].clone();
+    visit.deliver_for_test(data.player_mut(200).unwrap(), 12.0);
+    data.club_mut(2)
+        .unwrap()
+        .teams
+        .main_mut()
+        .unwrap()
+        .players
+        .add(Fx::keeper(409, 151, 152, 25, false));
+    for offset in [1, 2] {
+        let day = visit.scheduled + Duration::days(offset);
+        Outreach::review(&mut data, day);
+        let plan = &data.club(2).unwrap().transfer_plan;
+        assert_eq!(plan.loan_visits.len(), 1);
+        let filed = &plan.loan_visits[0];
+        assert!(filed.assessed() && filed.reviewed && !filed.answered);
+        assert_eq!(filed.scheduled, visit.scheduled);
+        assert!(!plan.visiting(visit.observer, day));
+        assert!(
+            data.country(1)
+                .unwrap()
+                .transfer_market
+                .negotiations
+                .is_empty()
+        );
+    }
+    data.club_mut(2)
+        .unwrap()
+        .teams
+        .main_mut()
+        .unwrap()
+        .players
+        .take_player(&409)
+        .unwrap();
+    Outreach::review(&mut data, visit.scheduled + Duration::days(3));
+    assert!(
+        data.country(1)
+            .unwrap()
+            .transfer_market
+            .has_active_negotiation_for(200, 2)
+    );
+    let filed = &data.club(2).unwrap().transfer_plan.loan_visits[0];
+    assert_eq!(
+        (filed.invited, filed.scheduled),
+        (visit.invited, visit.scheduled)
+    );
+    assert!(filed.answered);
 }
 
 #[test]

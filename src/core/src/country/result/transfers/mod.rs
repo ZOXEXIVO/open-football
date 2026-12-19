@@ -181,12 +181,10 @@ impl TransferTick {
         // clock); the just-closed beat below tells unsold listed
         // players their limbo is real until the next window.
         country.transfer_market.check_transfer_window(window_open);
+        for club in &mut country.clubs {
+            club.review_loan_window(current_date, window_just_closed, world_pool);
+        }
         if window_just_closed {
-            // A loan the club staged and nobody took lapses with the
-            // window it was staged in — before the boards stage the next.
-            for club in country.clubs.iter_mut() {
-                club.on_window_closed(current_date);
-            }
             ListingPass::review_stranded_listings(country, current_date);
             ListingPass::emit_window_close_limbo(country, current_date);
         }

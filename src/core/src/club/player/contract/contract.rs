@@ -517,6 +517,8 @@ pub struct PlayerClubContract {
     /// The borrowing department's dated assessment at offer time. A change
     /// of registration can temporarily leave its coach without a local read.
     pub loan_arrival_assessment: Option<(NaiveDate, u8)>,
+    /// Two dated observations support the arrival grade until local review.
+    pub loan_drills_confirmed: bool,
     /// Next attempt to replace the temporary reading with local evidence.
     pub loan_review_due: Option<NaiveDate>,
 
@@ -619,6 +621,7 @@ impl PlayerClubContract {
             loan_expected_fixtures: None,
             loan_playing_time: None,
             loan_arrival_assessment: None,
+            loan_drills_confirmed: false,
             loan_review_due: None,
             bonuses: vec![],
             clauses: vec![],

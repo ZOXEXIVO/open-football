@@ -13,6 +13,39 @@ use std::sync::Arc;
 pub(crate) struct YouthRun;
 
 impl YouthRun {
+    pub(crate) fn four_goals(day: NaiveDate) -> AppearanceEvidence {
+        use crate::r#match::player::statistics::MatchStatisticType;
+        use crate::r#match::{GoalDetail, MatchResultRaw, Score, TeamScore};
+        let mut row = Self::game(day, 0);
+        let ctx = Arc::make_mut(&mut row.context);
+        ctx.date = Some(day);
+        ctx.team_type = Some(TeamType::U18);
+        ctx.fixture_id = Some("2026-10-02_98036632_98045447".into());
+        ctx.side.league_slug = "serie-a-u18".into();
+        ctx.competition_slug = ctx.side.league_slug.clone();
+        let mut raw = MatchResultRaw::with_match_time(90 * 60 * 1000);
+        let mut score = Score::new(29, 44);
+        score.home_team = TeamScore::new_with_score(29, 7);
+        score.details = [14, 17, 21, 46]
+            .into_iter()
+            .map(|minute| GoalDetail {
+                player_id: 71,
+                stat_type: MatchStatisticType::Goal,
+                is_auto_goal: false,
+                time: minute * 60_000,
+                origin: Default::default(),
+            })
+            .collect();
+        raw.score = Some(score);
+        raw.left_team_players.team_id = 29;
+        raw.left_team_players.main.push(71);
+        let mut line =
+            PlayerMatchEndStats::neutral(row.position.unwrap().position_group(), 90, 8.32);
+        line.goals = 4;
+        row.performance = Some(MatchPerformance::from_result(&line, &raw, 71));
+        row
+    }
+
     pub(crate) fn game(date: NaiveDate, n: i64) -> AppearanceEvidence {
         let role = PlayerPositionType::AttackingMidfielderCenter;
         let mut line = PlayerMatchEndStats::neutral(role.position_group(), 90, 0.0);
@@ -82,6 +115,43 @@ impl YouthRun {
         }
         p
     }
+}
+
+#[test]
+fn the_four_goal_performance_is_one_fixture_and_expires_without_a_new_reading() {
+    let day = NaiveDate::from_ymd_opt(2026, 10, 2).unwrap();
+    let mut p = YouthRun::player(day);
+    p.friendly_statistics = Default::default();
+    let mut row = YouthRun::four_goals(day);
+    for _ in 0..2 {
+        p.friendly_statistics.add_appearance_evidence(row.clone());
+    }
+    let campaign = YouthCampaign::read(&p, day + Duration::days(3)).unwrap();
+    let performance = &campaign.standout.as_ref().unwrap().example;
+    assert_eq!(performance.context.team_type, Some(TeamType::U18));
+    assert_eq!(
+        (
+            campaign.goals,
+            campaign.total.appearances,
+            campaign.average_rating
+        ),
+        (4, 1, Some(8.32))
+    );
+    assert_eq!(p.statistics.total_games(), 0);
+    assert!(
+        YouthCampaign::read(&p, day + Duration::days(29))
+            .unwrap()
+            .standout
+            .is_none()
+    );
+    Arc::make_mut(&mut row.context).competition_slug = "exhibition".into();
+    assert!(!row.exceptional_youth_game(day));
+    assert!(
+        YouthCampaign::read(&YouthRun::player(day), day)
+            .unwrap()
+            .standout
+            .is_none()
+    );
 }
 
 #[test]

@@ -82,6 +82,84 @@ impl Fixtures {
 }
 
 #[test]
+fn a_short_debut_does_not_erase_the_coachs_training_evidence() {
+    let day = Fixtures::at(28);
+    let duty = TacticalDuty::Defend;
+    let slot = PlayerPositionType::DefenderLeft;
+    let mut debut = Fixtures::game(slot, day, 6.7, 6200);
+    debut.starts = Some(0);
+    let c = Arc::make_mut(&mut debut.context);
+    c.team_type = Some(TeamType::Main);
+    c.club_id = Some(12);
+    c.competition = Some(AppearanceCompetition::League);
+    let sample = |minutes: u32, sessions: i64| {
+        let mut s = RoleSamples::default();
+        let mut row = debut.clone();
+        row.minutes = Some(minutes);
+        s.played(&row, slot, duty, day);
+        for i in 1..=sessions {
+            let report = Fixtures::session(slot, day - Duration::days(i), 12.0);
+            s.trained(&report, slot, duty, day);
+        }
+        s.established.reading().unwrap().confidence
+    };
+    let training = sample(0, 20);
+    assert!(training > 0.20);
+    assert!(sample(5, 0) < 0.02);
+    for minutes in [1, 5, 35, 45] {
+        assert!(sample(minutes, 20) >= training);
+    }
+}
+
+#[test]
+fn a_youth_game_or_an_old_or_foreign_entry_does_not_change_the_training_limit() {
+    let day = Fixtures::at(28);
+    let duty = TacticalDuty::Defend;
+    let slot = PlayerPositionType::DefenderLeft;
+    for (team, club, days, starts) in [
+        (TeamType::U18, 12, 1, 0),
+        (TeamType::Main, 13, 1, 0),
+        (TeamType::Main, 12, 43, 0),
+        (TeamType::Main, 12, 1, 1),
+    ] {
+        let mut s = RoleSamples::default();
+        let mut entry = Fixtures::game(slot, day - Duration::days(days), 6.7, 6200);
+        let c = Arc::make_mut(&mut entry.context);
+        c.club_id = Some(club);
+        c.team_type = Some(team);
+        c.competition = Some(AppearanceCompetition::League);
+        entry.starts = Some(starts);
+        entry.minutes = Some(15);
+        if starts > 0 {
+            let mut first = entry.clone();
+            first.starts = Some(0);
+            Arc::make_mut(&mut first.context).date = Some(day - Duration::days(7));
+            s.played(&first, slot, duty, day);
+        }
+        s.played(&entry, slot, duty, day);
+        let matches = s.established.weight;
+        s.trained(&Fixtures::session(slot, day, 12.0), slot, duty, day);
+        assert!(matches > 0.0);
+        assert!((s.training_weight - 0.20 * matches).abs() < 0.001);
+    }
+}
+
+#[test]
+fn practice_keeps_its_supporting_share_for_an_established_player() {
+    let day = Fixtures::at(28);
+    let slot = PlayerPositionType::DefenderLeft;
+    for (matches, expected) in [(0.0, 2.5), (0.5, 0.1), (1.0, 0.2), (4.0, 0.8), (20.0, 1.5)] {
+        let mut s = RoleSamples::default();
+        s.established.add(110.0, matches);
+        for i in 1..=60 {
+            let report = Fixtures::session(slot, day - Duration::days(i), 12.0);
+            s.trained(&report, slot, TacticalDuty::Defend, day);
+        }
+        assert!((s.training_weight - expected).abs() < 0.001);
+    }
+}
+
+#[test]
 fn controlled_records_cover_each_role_and_distinct_spells() {
     use PlayerPositionType::{DefenderLeft, Goalkeeper, MidfielderCenter, Striker};
     for slot in [Goalkeeper, DefenderLeft, MidfielderCenter, Striker] {

@@ -322,6 +322,17 @@ impl KeeperRoomPlan {
         outcome: KeeperReviewOutcome,
         today: NaiveDate,
     ) -> Vec<(u32, KeeperTier)> {
+        self.last_reviewed = Some(today);
+        self.update_order(outcome, today)
+    }
+
+    /// A change of personnel can settle the order between monthly reviews.
+    /// Keep the next appraisal (and the coach's credit for it) on schedule.
+    pub(crate) fn update_order(
+        &mut self,
+        outcome: KeeperReviewOutcome,
+        today: NaiveDate,
+    ) -> Vec<(u32, KeeperTier)> {
         let mut changes = Vec::new();
         let mut next: FxHashMap<u32, KeeperAssignment> =
             FxHashMap::with_capacity_and_hasher(outcome.tiers.len(), Default::default());
@@ -399,7 +410,6 @@ impl KeeperRoomPlan {
             (None, _) => None,
         };
 
-        self.last_reviewed = Some(today);
         changes
     }
 

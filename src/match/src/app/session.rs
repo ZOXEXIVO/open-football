@@ -109,9 +109,11 @@ impl Session {
         })
     }
 
-    pub fn tick(&mut self) -> Result<(), JsValue> {
+    /// Only a new presentation can be handed to the page. A paused or
+    /// still-loading tick may leave the canvas drawing buffer empty.
+    pub fn tick(&mut self, frame_ms: f64) -> Result<bool, JsValue> {
         let now = Instant::now();
-        let real = self.cost.begin(now);
+        let real = self.cost.begin(now, frame_ms);
         self.delta = real.min(0.25);
         let elapsed = Elapsed {
             real,
@@ -142,11 +144,12 @@ impl Session {
         let start = Instant::now();
         self.update(elapsed)?;
         self.cost.updated(start);
-        if self.stadium.is_some() && (self.refresh.labels || self.refresh.scene) {
+        let drawn = self.stadium.is_some() && (self.refresh.labels || self.refresh.scene);
+        if drawn {
             self.present()?;
         }
         self.cost.submitted(self.config.instrumented());
-        Ok(())
+        Ok(drawn)
     }
 
     fn resize(&mut self, now: Instant) -> Result<(), JsValue> {

@@ -2690,6 +2690,7 @@ impl<'a> ContractHydrator<'a> {
             loan_expected_fixtures: None,
             loan_playing_time: None,
             loan_arrival_assessment: None,
+            loan_drills_confirmed: false,
             loan_review_due: None,
             bonuses: vec![],
             clauses: vec![],

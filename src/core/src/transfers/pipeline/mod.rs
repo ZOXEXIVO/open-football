@@ -33,7 +33,7 @@ use crate::transfers::gate::{
     TransferPlausibilityReason,
 };
 use crate::transfers::loan::interest::LoanApproachMemory;
-use crate::transfers::loan::{LoanRefusal, PlacementRequest, PlacementSearch};
+use crate::transfers::loan::{LoanEnquiry, LoanRefusal, PlacementRequest, PlacementSearch};
 use crate::transfers::scouting::brief::LoanLead;
 use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::config::ScoutingConfig;
@@ -74,8 +74,8 @@ pub(super) mod processor {
     use crate::club::player::mind::{AnchorView, CareerPlanView};
     use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
     use crate::club::player::transfer::LevelFloor;
-    use crate::club::staff::perception::ability::PublicRoles;
     use crate::club::staff::coach::projection::LoanAccess;
+    use crate::club::staff::perception::ability::PublicRoles;
     use crate::club::team::squad::SquadAssetClass;
     use crate::transfers::ScoutingRegion;
     use crate::transfers::gate::options::PlayerOptions;
@@ -1869,6 +1869,10 @@ pub struct ClubTransferPlan {
     /// Remains with the owner while a window closes and staff reassess the player.
     pub(crate) loan_leads: Vec<LoanLead>,
     pub(crate) loan_visits: Vec<LoanVisit>,
+    pub(crate) loan_enquiries: Vec<LoanEnquiry>,
+    pub(crate) recent_enquiries: Vec<LoanEnquiry>,
+    /// Outgoing loans still in a foreign market at our deadline, by registration.
+    pub(crate) deferred_loan_reviews: Vec<(u32, u32)>,
     pub(crate) placement_searches: FxHashMap<u32, PlacementSearch>,
     pub(crate) placement_close: Option<NaiveDate>,
     /// Last available first-choice standard and active brief for each position group.
@@ -2589,6 +2593,9 @@ impl ClubTransferPlan {
     pub fn forget_players(&mut self, signed: &FxHashSet<u32>) {
         self.loan_leads.retain(|l| !signed.contains(&l.player));
         self.loan_visits.retain(|v| !signed.contains(&v.player));
+        self.loan_enquiries.retain(|q| !signed.contains(&q.player));
+        self.recent_enquiries
+            .retain(|q| !signed.contains(&q.player));
         self.placement_searches.retain(|id, _| !signed.contains(id));
         self.close_player_files(signed, false);
     }
@@ -2965,6 +2972,9 @@ impl ClubTransferPlan {
             loan_vacancies: [None; PlayerFieldPositionGroup::COUNT],
             loan_leads: Vec::new(),
             loan_visits: Vec::new(),
+            loan_enquiries: Vec::new(),
+            recent_enquiries: Vec::new(),
+            deferred_loan_reviews: Vec::new(),
             loan_withdrawals: Vec::new(),
             loan_broadcasts: FxHashMap::default(),
             transfer_broadcasts: FxHashMap::default(),

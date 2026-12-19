@@ -4,13 +4,13 @@ use crate::continent::ContinentBuildOutput;
 use crate::country::result::transfers::NegotiationPass;
 use crate::country::result::transfers::{GlobalFreeAgentPool, GlobalFreeAgentSummary};
 use crate::league::result::WorldSnapshot;
+use crate::transfers::gate::options::JobBoard;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::knowledge::PlacementReachIndex;
 use crate::transfers::pipeline::PlayerSummary;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
 use crate::utils::PerformanceProfiler;
-use crate::transfers::gate::options::JobBoard;
 use crate::world::SimulatorData;
 use crate::world::tick::CountryPhase;
 use crate::world::tick::CountryWorkers;
@@ -101,7 +101,7 @@ impl MatchdayPhase {
             Self::world_player_pool(data, today, window_open_somewhere)
         });
         let world_index = PerformanceProfiler::phase("A0_market_index", 1, || {
-            WorldPoolIndex::build(&world_pool).with_development(data)
+            WorldPoolIndex::build(&world_pool).with_market(data)
         });
         if let Some(market) = WorldPool::new(&world_pool, &world_index).development {
             market.reconcile_incentives(data);

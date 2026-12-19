@@ -507,6 +507,66 @@ fn board_advice_is_dated_and_player_specific() {
 }
 
 #[test]
+fn a_brief_introduction_earns_a_live_option_only_while_the_owner_is_reviewing_it() {
+    use crate::club::player::mind::access::campaign::{Decision, NextAction};
+    use crate::club::player::mind::access::follow_up::Selection;
+    use crate::club::staff::PlayerMatchIntent;
+
+    let mut contest = Contest::new(TeamType::Reserve, 175);
+    let owner = contest.team.club_id;
+    let tactics = contest.team.tactics.as_ref().unwrap();
+    let decision = Decision {
+        action: NextAction::SeekLoan,
+        due: today() + Duration::days(7),
+    };
+    let p = &mut contest.prospect;
+    let first = today() - Duration::days(12);
+    let h = &mut p.mind.career.history;
+    h.senior_selection(owner, first, Selection::Substitute, Some(ROLE), 14);
+    h.home.available = true;
+    h.senior_selection(
+        owner,
+        first + Duration::days(7),
+        Selection::Omitted,
+        None,
+        0,
+    );
+    let r = h.follow_up.as_mut().unwrap();
+    r.reviewed = Some(today() - Duration::days(2));
+    r.decision = Some(decision);
+    let intent = |p: &Player, club, day, room| {
+        PlayerMatchIntent::assess(p, &contest.coach, room).for_bench(p, club, day, tactics)
+    };
+    let bench = intent(p, Some(owner), today(), 0.6);
+    assert!(bench.development && bench.bench_adjustment() > 0.0);
+    assert_eq!(bench.cameo_for(ROLE, 78, 0, 1.0, REGULAR), 0.0);
+    assert!(bench.cameo_for(ROLE, 78, 2, 1.0, REGULAR) > 0.0);
+    assert_eq!(bench.cameo_for(ROLE, 78, 2, 0.3, REGULAR), 0.0);
+    for (club, day, room) in [
+        (None, today(), 0.6),
+        (Some(owner + 1), today(), 0.6),
+        (Some(owner), today(), 0.1),
+        (Some(owner), first + Duration::days(43), 0.6),
+    ] {
+        assert_eq!(intent(p, club, day, room).bench_adjustment(), 0.0);
+    }
+    let h = &mut p.mind.career.history;
+    h.follow_up
+        .as_mut()
+        .unwrap()
+        .decision
+        .as_mut()
+        .unwrap()
+        .action = NextAction::InTalks;
+    assert_eq!(p.follow_up_shirt(owner, today()), None);
+    let h = &mut p.mind.career.history;
+    h.follow_up.as_mut().unwrap().decision = Some(decision);
+    h.senior_selection(owner, today(), Selection::Substitute, Some(ROLE), 31);
+    assert_eq!(p.follow_up_shirt(owner, today() + Duration::days(4)), None);
+    assert_eq!(contest.starter(0.1), REGULAR);
+}
+
+#[test]
 fn a_booked_trial_earns_one_place_subject_to_the_normal_matchday_decision() {
     use crate::club::player::mind::access::RoleTrial;
     for (level, stakes, pinned, unavailable, expected) in [

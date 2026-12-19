@@ -1,6 +1,7 @@
 //! What the player can establish from his fixtures and his own involvement.
 //! Changing squad or signing new terms does not change who owns his contract.
 pub mod campaign;
+pub mod follow_up;
 use super::MindSituation;
 use super::objective::loans::LoanPreference;
 use crate::PlayerPositionType;
@@ -9,6 +10,7 @@ use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::player::transfer::LevelFloor;
 use campaign::{CampaignRecord, Exposure, NextAction};
 use chrono::{Duration, NaiveDate};
+use follow_up::FollowUp;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blockage {
@@ -146,6 +148,8 @@ pub struct CareerHistory {
     pub outreach: Option<OutreachReview>,
     pub preference: Option<LoanPreference>,
     pub campaign: Option<CampaignRecord>,
+    pub follow_up: Option<FollowUp>,
+    pub(crate) youth_review: Option<(NaiveDate, NaiveDate, campaign::Decision)>,
     pub(crate) exposure: Exposure,
     pub owner: u32,
     pub since: Option<NaiveDate>,
@@ -388,6 +392,9 @@ impl CareerHistory {
             self.owner = loan.parent_club_id;
         }
         if self.owner == loan.parent_club_id {
+            if let Some(review) = &mut self.follow_up {
+                review.returned(loan.ended);
+            }
             self.preference = None;
             if !missed && loan.assessment.is_none_or(|a| !a.underused) {
                 self.next_placement = None;

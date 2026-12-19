@@ -679,7 +679,13 @@ impl PressDesk {
         let subject_marked = focus.is_subject(story.player_id);
 
         StoryView {
-            kicker: news.t(story.kind.desk().i18n_key()).to_string(),
+            kicker: if let Some(NewsStoryDetail::Performance(deed)) = story.detail.as_deref()
+                && let Some(label) = &deed.youth_league
+            {
+                format!("{} ? {label}", news.t(story.kind.desk().i18n_key()))
+            } else {
+                news.t(story.kind.desk().i18n_key()).to_string()
+            },
             marked: subject_marked || in_the_headline || in_the_body,
             subject_marked,
             headline,

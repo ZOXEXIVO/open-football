@@ -26,8 +26,18 @@ impl Player {
         let owner = main.club_id;
         let same_role =
             |position| TacticalDuty::for_shirt(position, None).fits_shirt(position, shirt);
-        if same_role(self.position())
-            && DevelopmentFormEvidence::senior_trial(self, owner, day) > 0.0
+        let history = &self.mind.career.history;
+        // A recent debut already justifies comparing this duty. A youth
+        // performance can open that comparison independently. The coach
+        // still has to support the actual shirt and fixture.
+        if history.owner == owner
+            && (history.follow_up.is_some_and(|r| {
+                r.shirt.is_some_and(same_role) && (0..=42).contains(&(day - r.first).num_days())
+            }) || self
+                .unreviewed_goals(day)
+                .is_some_and(|r| r.position.is_some_and(same_role)))
+            || same_role(self.position())
+                && DevelopmentFormEvidence::senior_trial(self, owner, day) > 0.0
         {
             return true;
         }
@@ -256,7 +266,9 @@ impl Club {
             .and_then(|r| r.shirt);
         let agreed = current.map(|t| t.position).or(planned);
         if agreed.is_none() {
-            let attempted = h.failed_windows > 0
+            let attempted = h.follow_up.is_some()
+                || p.unreviewed_goals(day).is_some()
+                || h.failed_windows > 0
                 || h.outreach.is_some_and(|r| r.attempts >= 3)
                 || h.campaign.is_some_and(|c| {
                     self.transfer_plan

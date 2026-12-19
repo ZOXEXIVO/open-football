@@ -8,8 +8,9 @@ use super::{
 use crate::club::player::mind::objective::loans::LoanDuty;
 use crate::club::player::transfer::LevelFloor;
 use crate::club::staff::goalkeeping::{
-    GoalkeepingDepartment, KeeperCoachAuthority, KeeperRoomPlan,
+    GoalkeepingDepartment, KeeperCoachAuthority, KeeperRoom, KeeperRoomPlan,
 };
+use crate::club::staff::perception::{CoachProfile, FootballObserver};
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::loan::LoanTerm;
 use crate::transfers::loan::observation::LoanCondition;
@@ -105,16 +106,110 @@ impl LoanFootballBoard<'_> {
         (jobs.open(LoanDuty::Deputy, r.position) && share > home).then_some((share * 100.) as u8)
     }
 
-    fn keeper_order(&self, candidate: ArrivalCandidate) -> Option<KeeperRoomPlan> {
+    /// A full depth chart can contain a contestable shirt. Compare the
+    /// incumbent to this team's regular standard without inserting a
+    /// fictional player into its keeper order.
+    pub(super) fn contestable(&self, r: PlacementRequest, regular: u8, home: f32) -> Option<u8> {
+        let term = LoanTerm {
+            start: self.term.start,
+            end: self.term.end?,
+        };
+        let position = r.position;
+        let mut jobs = Vacancies::read(self.country, self.team, self.term, self.date);
+        for b in &self.reserved {
+            jobs.reserve(b.role);
+        }
+        if let Some(back) = jobs.relief[position.position_group().index()] {
+            let short = LoanTerm {
+                end: back.min(term.end),
+                ..term
+            };
+            if jobs.open(LoanDuty::InjuryCover, position)
+                && r.approved(LoanDuty::InjuryCover, short)
+                && home < 0.5
+                && self
+                    .programme()
+                    .dates
+                    .iter()
+                    .any(|g| g.day > 0 && g.day < ArrivalProjection::offset(self.date, short.end))
+            {
+                return Some(50);
+            }
+        }
+        if !position.is_goalkeeper()
+            || !jobs.open(LoanDuty::Starter, position)
+            || !r.accepts(position, 0.5, home)
+            || self.programme().dates.len() < 2
+        {
+            return None;
+        }
+        let first = self.team.staffs.keeper_plan()?.number_one()?;
+        let starter = self.team.players.find(first)?;
+        if starter.is_force_match_selection || starter.player_attributes.is_injured {
+            return None;
+        }
+        // A season with no public appearances yet tells the club nothing
+        // new about its own keepers. Use the same staff assessments as the
+        // eventual selection review, cached for this round of invitations.
+        let best = self
+            .reviewed
+            .unwrap_or(&self.local)
+            .keeper_level
+            .get_or_init(|| {
+                self.club
+                    .keeper_room(self.date)
+                    .iter()
+                    .filter(|p| p.team_id == self.team.id && !p.is_injured)
+                    .map(|p| p.level)
+                    .max()
+            });
+        best.is_some_and(|level| level > 0 && level < regular)
+            .then_some(50)
+    }
+
+    /// The selection review interprets the recorded performances through
+    /// the goalkeeping lead. A scout's grade cannot displace an incumbent
+    /// when the same displays would leave the order unchanged on arrival.
+    fn compare_keeper(&self, room: &mut KeeperRoom, candidate: ArrivalCandidate) {
+        let profile = self
+            .team
+            .staffs
+            .goalkeeping_lead()
+            .map(CoachProfile::from_staff);
+        let observer = profile
+            .as_ref()
+            .map_or(FootballObserver::Public, |profile| {
+                FootballObserver::Staff {
+                    profile,
+                    club: Some(self.club.id),
+                    team: None,
+                }
+            });
+        let reading = candidate.evidence.and_then(|roles| {
+            roles[TacticalDuty::Defend.index()]
+                .observed_by(observer, candidate.id)
+                .for_shirt()
+        });
         let scout = ScoutView::for_brief(&self.club.transfer_plan, candidate.id, self.date, None);
-        let confidence = scout
-            .confidence
-            .or_else(|| {
-                candidate.evidence?[TacticalDuty::Defend.index()]
-                    .for_shirt()
-                    .map(|r| r.confidence)
-            })
-            .unwrap_or_default();
+        let (level, confidence) = reading.map_or((candidate.level, 0.), |r| {
+            (
+                candidate.level.min(r.level.round() as u8),
+                scout
+                    .confidence
+                    .map_or(r.confidence, |c| c.min(r.confidence)),
+            )
+        });
+        room.consider(
+            self.team.id,
+            candidate.id,
+            candidate.age,
+            level,
+            confidence,
+            reading.is_none() && candidate.access.private && candidate.access.confirmed,
+        );
+    }
+
+    fn keeper_order(&self, candidate: ArrivalCandidate) -> Option<KeeperRoomPlan> {
         let mut room = self.club.keeper_room(self.date);
         let mut plan = self.team.staffs.keeper_plan().cloned().unwrap_or_default();
         // Another agreed arrival is an attainable alternative. An entry on a
@@ -132,24 +227,10 @@ impl LoanFootballBoard<'_> {
                     .and_then(|t| t.arrival_assessment)
                 && other.position.is_goalkeeper()
             {
-                let view =
-                    ScoutView::for_brief(&self.club.transfer_plan, other.id, self.date, None);
-                room.consider(
-                    self.team.id,
-                    other.id,
-                    other.age,
-                    other.level,
-                    view.confidence.unwrap_or_default(),
-                );
+                self.compare_keeper(&mut room, other);
             }
         }
-        room.consider(
-            self.team.id,
-            candidate.id,
-            candidate.age,
-            candidate.level,
-            confidence,
-        );
+        self.compare_keeper(&mut room, candidate);
         let authority = KeeperCoachAuthority::read(
             self.team.staffs.goalkeeper_coach(),
             self.team.staffs.head_coach(),
@@ -160,6 +241,36 @@ impl LoanFootballBoard<'_> {
             self.date,
         );
         Some(plan)
+    }
+
+    /// A player without a negotiated alternative can compete only for
+    /// the normal first-team job. An incumbent stays in place unless
+    /// the department chooses the recruit on its own evidence.
+    pub(super) fn starting_keeper(
+        &self,
+        candidate: ArrivalCandidate,
+        brief: PlayerSquadStatus,
+        start: u16,
+    ) -> Option<BorrowerPlayingTime> {
+        let previous = self.team.staffs.keeper_plan();
+        let promoted = previous
+            .and_then(|p| p.number_one())
+            .filter(|&id| id != candidate.id)
+            .and_then(|_| self.keeper_order(candidate))
+            .filter(|p| p.number_one() == Some(candidate.id))
+            .and_then(|p| p.glove_share(candidate.id));
+        let mut role = self.shirts().project(
+            candidate,
+            brief,
+            start..self.days,
+            &self.reserved,
+            Some(self.programme()),
+            previous.filter(|_| promoted.is_none()),
+        )?;
+        if let Some(share) = promoted {
+            role.share = role.share.min(share);
+        }
+        Some(role)
     }
 
     fn fixtures_in_term(&self) -> u16 {
@@ -384,7 +495,7 @@ impl LoanPromise {
         home: f32,
     ) -> Option<PersonalTermsOffer> {
         let Some(request) = request.filter(|r| r.preference.is_some()) else {
-            return Self::terms(country, buyer, candidate, development, until, date);
+            return Self::terms(country, buyer, candidate, development, until, date, home);
         };
         let club = country.club(buyer)?;
         let mut board = LoanFootballBoard::new(country, club, club.teams.main()?, date, until);

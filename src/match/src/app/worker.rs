@@ -33,8 +33,8 @@ impl ReplayWorker {
         )?;
         Ok(Self { session, queue })
     }
-    pub fn frame(&mut self) -> Result<(), JsValue> {
-        self.session.tick()
+    pub fn frame(&mut self, frame_ms: f64) -> Result<bool, JsValue> {
+        self.session.tick(frame_ms)
     }
     pub fn input(&mut self, messages: &str) -> Result<(), JsValue> {
         let messages: Vec<InputEvent> =

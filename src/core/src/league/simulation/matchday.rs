@@ -669,7 +669,6 @@ impl League {
             return Vec::new();
         };
         let mut excluded = commitments.spoken_for(club, team_id);
-        excluded.extend(club.protected_for_matchday(date));
         excluded.extend(commitments.assigned_to(club, team_id).map(|p| p.id));
         club.development_guests(
             side,
@@ -746,11 +745,23 @@ impl MatchdayCommitments {
                 .iter()
                 .any(|t| self.plays(t.id) && rank(t) < rank(assembling))
         });
+        let held = sides
+            .find(assembling_team_id)
+            .filter(|t| t.team_type != TeamType::Main)
+            .map_or_else(FxHashSet::default, |_| {
+                club.protected_for_matchday(self.date)
+            });
+        // The age-eligible supplement pool must respect tomorrow's senior
+        // commitments too. The assignment pass has already settled explicit
+        // releases and any competition-specific absences.
         sides
             .players_by_side()
             .filter(|(t, p)| match p.assigned_side_on(self.date) {
                 Some(side) => side != assembling_team_id,
-                None => t.id != assembling_team_id && (outranked || self.plays(t.id)),
+                None => {
+                    t.id != assembling_team_id
+                        && (outranked || self.plays(t.id) || held.contains(&p.id))
+                }
             })
             .map(|(_, p)| p.id)
             .collect()
@@ -951,15 +962,29 @@ impl YouthSeniorCallUp {
             if spoken_for.contains(&p.id) || reserves.iter().any(|r| r.id == p.id) {
                 continue;
             }
-            let evidence = SeniorRole::read(p, p.position(), main, ctx.date);
-            let trial = ctx.room() * policy.priority(p, main, ctx.date);
+            // A transfer back to the academy between senior dates must
+            // not erase a scheduled comparison for the same shirt. It
+            // competes for the same two places as any other call-up.
+            let review = p
+                .follow_up_shirt(main.club_id, ctx.date)
+                .filter(|shirt| ctx.room() > 0. && main.tactics().positions().contains(shirt));
+            let shirt = review.unwrap_or_else(|| p.position());
+            let evidence = SeniorRole::read(p, shirt, main, ctx.date);
+            let priority = policy.priority(p, main, ctx.date);
+            let trial = ctx.room()
+                * if review.is_some() {
+                    priority.max(0.5)
+                } else {
+                    priority
+                };
             let band = if Self::breakout_form(p) {
                 Self::BREAKOUT_LEVEL_BAND
             } else {
                 Self::LEVEL_BAND
             };
-            if standard.admits(main, p, evidence, band) {
-                let level = evidence.level(main, p.position()).unwrap_or_default();
+            if let Some(level) = evidence.level(main, shirt)
+                && SeniorStandard::meets_standard(Some(level), band, standard.at(shirt))
+            {
                 candidates.push((p, f32::from(level) + 5.0 * trial));
             }
         }
@@ -1546,6 +1571,56 @@ mod tests {
     }
 
     #[test]
+    fn a_reviewed_substitute_still_competes_for_a_capped_call_up_after_moving_to_u20() {
+        use super::MatchdayPool;
+        use crate::club::player::mind::access::campaign::{Decision, NextAction};
+        use crate::club::player::mind::access::follow_up::Selection;
+        use crate::r#match::SelectionContext;
+        use chrono::Duration;
+        let role = PlayerPositionType::DefenderLeft;
+        let date = md_date();
+        let main = md_team(1, 12, TeamType::Main, md_full_squad(100, 110));
+        let mut prospect = md_player(43, role, 109);
+        let h = &mut prospect.mind.career.history;
+        h.senior_selection(
+            12,
+            date - Duration::days(10),
+            Selection::Substitute,
+            Some(role),
+            17,
+        );
+        h.home.available = true;
+        let review = h.follow_up.as_mut().unwrap();
+        review.reviewed = Some(date - Duration::days(5));
+        review.decision = Some(Decision {
+            action: NextAction::ReviewChoice,
+            due: date + Duration::days(2),
+        });
+        let youth = md_team(
+            2,
+            12,
+            TeamType::U20,
+            vec![md_player(41, role, 117), md_player(42, role, 110), prospect],
+        );
+        let club = md_club(12, vec![main, youth]);
+        let pool = |importance, commitments: &MatchdayCommitments| {
+            let ctx = SelectionContext {
+                date,
+                match_importance: importance,
+                ..Default::default()
+            };
+            MatchdayPool::offer(&club, club.teams.by_id(1), &ctx, commitments)
+        };
+        let single = md_commitments(&[1]);
+        let routine = pool(0.1, &single);
+        assert_eq!(routine.len(), 2);
+        assert!(reserve_has(&routine, 41));
+        assert!(reserve_has(&routine, 43));
+        assert!(!reserve_has(&pool(1.0, &single), 43));
+        assert!(!reserve_has(&pool(0.1, &md_commitments(&[1, 2])), 43));
+    }
+
+    #[test]
     fn a_run_can_win_a_limited_call_up_without_borrowing_from_a_busy_side() {
         use super::MatchdayPool;
         use crate::r#match::{PlayerMatchEndStats, SelectionContext};
@@ -1948,6 +2023,47 @@ mod tests {
             (40..=50).any(|id| reserve_has(&second, id)),
             "with the first team idle, the second side's shortfall reaches the U20"
         );
+    }
+
+    #[test]
+    fn a_youth_supplement_cannot_take_tomorrows_senior_loan_or_regular() {
+        use crate::club::staff::coach::projection::BorrowerPlayingTime;
+        use crate::club::team::fitness::fixture_window::FixtureRun;
+        use crate::{PlayerClubContract, PlayerSquadStatus};
+        use chrono::Duration;
+        let day = md_date();
+        let position = PlayerPositionType::MidfielderRight;
+        let mut main = md_team(
+            1,
+            100,
+            TeamType::Main,
+            (1..=35).map(|id| md_player(id, position, 110)).collect(),
+        );
+        main.fixture_window.domestic = FixtureRun::dated(&[day + Duration::days(1)], &[], 0.6);
+        let mut contract =
+            PlayerClubContract::new_loan(20_000, day + Duration::days(180), 300, 770, 100)
+                .starting_on(day - Duration::days(7));
+        contract.loan_min_appearances = Some(10);
+        contract.loan_playing_time = Some(BorrowerPlayingTime {
+            position,
+            position_slot: 0,
+            share: 0.77,
+            status: PlayerSquadStatus::FirstTeamRegular,
+        });
+        main.players.find_mut(35).unwrap().contract_loan = Some(contract);
+        let side = md_team(3, 100, TeamType::U18, vec![md_player(42, position, 75)]);
+        let mut clubs = vec![md_club(100, vec![main, side])];
+        let supplements =
+            League::collect_supplementary_players(&clubs, 100, 3, true, &md_commitments(&[3]));
+        assert!(!reserve_has(&supplements, 1));
+        assert!(!reserve_has(&supplements, 35));
+        assert!(reserve_has(&supplements, 34));
+        clubs[0].teams.main_mut().unwrap().fixture_window.domestic =
+            FixtureRun::dated(&[day + Duration::days(7)], &[], 0.6);
+        let later =
+            League::collect_supplementary_players(&clubs, 100, 3, true, &md_commitments(&[3]));
+        assert!(reserve_has(&later, 1));
+        assert!(reserve_has(&later, 35));
     }
 
     #[test]

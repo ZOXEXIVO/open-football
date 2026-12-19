@@ -49,6 +49,7 @@ pub struct RoomKeeper {
     /// Level the department has observed at this standard.
     pub level: u8,
     pub(crate) assessed: Option<u8>,
+    pub(super) confirmed_drills: bool,
     pub(crate) documented: Option<u8>,
     pub(crate) confidence: f32,
     pub(crate) senior_exposure: f32,
@@ -128,6 +129,10 @@ impl RoomKeeper {
         } else {
             assessed
         };
+        let arrival = player.contract_loan.as_ref().and_then(|loan| {
+            let grade = loan.arrival_grade(main?.club_id, today)?;
+            Some((grade, loan.loan_drills_confirmed))
+        });
         let stats = &player.statistics;
         let cup = &player.cup_statistics;
         RoomKeeper {
@@ -136,12 +141,8 @@ impl RoomKeeper {
             team_id,
             team_type,
             age: DateUtils::age(player.birth_date, today),
-            level: level
-                .or_else(|| {
-                    let loan = player.contract_loan.as_ref()?;
-                    loan.arrival_grade(main?.club_id, today)
-                })
-                .unwrap_or_default(),
+            level: level.or_else(|| arrival.map(|a| a.0)).unwrap_or_default(),
+            confirmed_drills: level.is_none() && arrival.is_some_and(|a| a.1),
             assessed,
             documented,
             confidence,
@@ -247,7 +248,15 @@ pub struct KeeperRoom {
 impl KeeperRoom {
     /// Add only the information the recruiting department has about an
     /// outsider. His parent's standing supplies no senior experience.
-    pub(crate) fn consider(&mut self, team: u32, id: u32, age: u8, level: u8, confidence: f32) {
+    pub(crate) fn consider(
+        &mut self,
+        team: u32,
+        id: u32,
+        age: u8,
+        level: u8,
+        confidence: f32,
+        confirmed_drills: bool,
+    ) {
         self.keepers.retain(|p| p.player_id != id);
         self.keepers.push(RoomKeeper {
             player_id: id,
@@ -257,6 +266,7 @@ impl KeeperRoom {
             age,
             level,
             assessed: (confidence >= 0.2).then_some(level),
+            confirmed_drills,
             documented: None,
             confidence,
             senior_exposure: 0.,

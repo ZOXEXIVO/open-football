@@ -17,6 +17,9 @@ pub(crate) struct LoanAccess {
     pub misses_opener: bool,
     pub developmental: bool,
     pub private: bool,
+    /// Two separately witnessed drills can support a longer forecast.
+    /// The recruit still needs a handover to the signing coach.
+    pub confirmed: bool,
 }
 
 impl LoanAccess {
@@ -41,6 +44,7 @@ impl LoanAccess {
             // development. Carry only the gate, never a parent's rating.
             developmental: SeniorRole::developmental(p, date),
             private: false,
+            confirmed: false,
         }
     }
 
@@ -53,6 +57,7 @@ impl LoanAccess {
 
     pub fn supported(self, today: NaiveDate, day: u16) -> bool {
         !self.private
+            || self.confirmed
             || (today - self.assessed).num_days() + i64::from(day)
                 <= PlayerClubContract::ARRIVAL_DAYS
     }

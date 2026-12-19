@@ -45,6 +45,8 @@ use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
 use crate::club::staff::perception::RoleAssessment;
 use crate::r#match::squad::selection::TacticalDuty;
+#[cfg(feature = "career-census")]
+use crate::transfers::loan::observation::LoanLook;
 use crate::transfers::pipeline::ReportBasis;
 use crate::transfers::pipeline::StaffRecommendations;
 use crate::transfers::pipeline::advice::report::AdviceReport;
@@ -105,6 +107,25 @@ struct BreakoutCandidate {
 }
 
 impl WatchAction {
+    #[cfg(feature = "career-census")]
+    fn trace_youth(&self, date: NaiveDate, lead: YouthLead) {
+        if let Some(game) = self
+            .observed
+            .as_ref()
+            .map(|o| &o.example)
+            .filter(|r| r.exceptional_youth_game(date))
+        {
+            LoanLook::detail(format_args!(
+                "standout {date} {} {} {} scouting {} {:?}",
+                self.player_id,
+                lead.owner,
+                game.context.fixture_id.as_deref().unwrap_or("-"),
+                self.club_id,
+                lead.duty
+            ));
+        }
+    }
+
     fn basis(&self) -> Option<(ReportBasis, RoleAssessment)> {
         let lead = self.lead?;
         Some((
@@ -412,6 +433,7 @@ impl DomesticBrowse<'_> {
         let admitted_on_standing = standing >= BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
             && standing > breakout.score.max(selection);
         if !breakout.is_breakout()
+            && youth.as_ref().is_none_or(|y| y.standout.is_none())
             && !admitted_on_standing
             && selection < BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
         {
@@ -751,7 +773,9 @@ impl FormWatch {
                 );
             }
 
-            if breakout.score.max(standing).max(selection) < bar {
+            if breakout.score.max(standing).max(selection) < bar
+                && s.youth.as_ref().is_none_or(|y| y.standout.is_none())
+            {
                 continue;
             }
             let estimated_potential = s.observed_ceiling;
@@ -860,6 +884,8 @@ impl FormWatch {
                     && let Some(row) =
                         plan.find_monitoring_mut(action.recommender_staff_id, action.player_id)
                 {
+                    #[cfg(feature = "career-census")]
+                    action.trace_youth(date, lead);
                     row.youth_lead = Some(lead);
                     row.last_observed = observed;
                 }
@@ -1109,7 +1135,10 @@ impl FormWatch {
             age: s.age,
             appearances: s.appearances,
             observed: if find.lead.is_some() {
-                s.youth.as_ref().and_then(|y| y.sample()).cloned()
+                s.youth
+                    .as_ref()
+                    .and_then(|y| y.standout.as_ref().or_else(|| y.sample()))
+                    .cloned()
             } else {
                 suitor
                     .tournaments

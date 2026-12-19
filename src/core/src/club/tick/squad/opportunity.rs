@@ -1,10 +1,12 @@
 use super::action::{MoveReason, PendingMove};
 mod campaign;
+mod follow_up;
 mod trial;
 use super::depth::SquadSize;
 use crate::club::player::squad::plan::{PlanMilestone, PlanReason};
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::loan::observation::LoanLook;
+use crate::transfers::loan::release::ReleaseGround;
 use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::LoanOutStatus;
 use crate::{Club, Person, Player, PlayerPositionType, RoleLevels, Team, TeamType};
@@ -82,7 +84,7 @@ impl Team {
             && p.happiness.starter_ratio < 0.1
         {
             Some(Blockage::SeniorOmissions)
-        } else if programme == Programme::Inactive && view.minutes == 0 {
+        } else if programme == Programme::Inactive && !view.regular_guests() {
             Some(Blockage::NoProgramme)
         } else if !senior && view.blocked(programme) {
             Some(Blockage::DevelopmentOmissions)
@@ -229,6 +231,7 @@ impl Club {
             }
         }
         self.review_campaigns(date);
+        self.review_follow_ups(date);
         #[cfg(feature = "career-census")]
         LoanLook::campaigns(self, date);
     }
@@ -265,6 +268,8 @@ pub(crate) struct Opportunity {
     pub starts: u16,
     pub minutes: u32,
     pub unused_guests: u16,
+    recent_guest_starts: u16,
+    recent_guest_minutes: u32,
     pub last_guest: Option<NaiveDate>,
     pub share: f32,
 }
@@ -294,11 +299,19 @@ impl Opportunity {
             view.starts += u16::from(game.started);
             view.minutes += u32::from(game.minutes);
             if game.guest {
+                if (date - game.date).num_days() <= 28 {
+                    view.recent_guest_starts += u16::from(game.started);
+                    view.recent_guest_minutes += u32::from(game.minutes);
+                }
                 view.last_guest = view.last_guest.max(Some(game.date));
                 view.unused_guests += u16::from(game.minutes == 0);
             }
         }
         view
+    }
+
+    fn regular_guests(&self) -> bool {
+        self.recent_guest_starts >= 2 || self.recent_guest_minutes >= 180
     }
 
     pub(crate) fn shortfall(&self) -> f32 {
@@ -314,7 +327,7 @@ impl Opportunity {
             || self.eligible >= 3
                 && self.starts == 0
                 && (self.minutes == 0 || self.shortfall() >= 0.5)
-            || (programme == Programme::Inactive && self.minutes == 0)
+            || (programme == Programme::Inactive && !self.regular_guests())
     }
 }
 
@@ -322,7 +335,7 @@ impl Opportunity {
 mod tests;
 
 impl Club {
-    pub(super) fn placement_committed(&self, p: &Player) -> bool {
+    pub(crate) fn placement_committed(&self, p: &Player) -> bool {
         p.statuses.has(PlayerStatusType::Trn)
             || self.transfer_plan.loan_out_candidates.iter().any(|c| {
                 c.player_id == p.id
@@ -434,7 +447,9 @@ impl Club {
             .filter(|p| !moving.contains(&p.id) && !p.player_attributes.is_injured);
         let cover = remaining.clone().filter(|p| p.position() == slot).count();
         if programme == Programme::Inactive {
-            return !matches!(slot, PlayerPositionType::Goalkeeper) || cover > 1;
+            // No match sheet needs a reserve here. The club checks first-team
+            // duties, including its emergency keeper, before releasing anyone.
+            return true;
         }
         cover > 1 && remaining.count() > SquadSize::YOUTH_MATCHDAY
     }
@@ -528,6 +543,16 @@ impl Club {
                 .loan_out_candidates
                 .iter()
                 .any(|c| c.player_id == id);
+            let seek = if blocked {
+                let reason = if seek {
+                    ReleaseGround::Blocked
+                } else {
+                    ReleaseGround::Cover
+                };
+                self.decide_release(i, id, date, reason)
+            } else {
+                false
+            };
             if seek && !renew {
                 self.on_pathway_loan_staged(id, LoanOutReason::NeedsGameTime, date);
             }

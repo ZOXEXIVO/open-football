@@ -255,6 +255,7 @@ impl<'a> FixtureCandidates<'a> {
             .map(|r| r.position);
         let shirt = Self::trial_shirt(player, tactics, ctx)
             .or(agreed)
+            .or_else(|| player.follow_up_shirt(team.club_id, ctx.date))
             .filter(|role| tactics.positions().contains(role))
             .unwrap_or_else(|| player.position());
         if shirt.is_goalkeeper()
@@ -311,7 +312,8 @@ impl<'a> FixtureCandidates<'a> {
         let slots = tactics.positions();
         for &player in &self.ordinary {
             let agreed = Self::trial_shirt(player, tactics, ctx);
-            let shirt = agreed.unwrap_or_else(|| player.position());
+            let reviewed = player.follow_up_shirt(team.club_id, ctx.date);
+            let shirt = agreed.or(reviewed).unwrap_or_else(|| player.position());
             if engine.forced(player) || !slots.contains(&shirt) || shirt.is_goalkeeper() {
                 continue;
             }
@@ -320,6 +322,7 @@ impl<'a> FixtureCandidates<'a> {
             // Reserve football can earn a trial even in a senior league.
             // Eligibility comes from the actual run for this club below.
             if agreed.is_none()
+                && reviewed.is_none()
                 && team.players.contains(player.id)
                 && assessment.development_share <= 0.0
             {
@@ -328,6 +331,10 @@ impl<'a> FixtureCandidates<'a> {
             let mut priority = policy.priority(player, team, ctx.date);
             if agreed.is_some() {
                 priority = priority.max(0.65);
+            } else if reviewed.is_some() {
+                // A close contest can turn into a start. The bench remains
+                // open to a returning substitute further behind the regular.
+                priority = priority.max(0.5);
             }
             if priority <= 0.0
                 || !matches!(

@@ -24,6 +24,8 @@ pub(super) struct Campaigns {
 
 #[derive(Default)]
 struct Career {
+    registered_side: Option<u32>,
+    inactive: Option<bool>,
     spells: Vec<Ownership>,
     unavailable: Vec<Day>,
     away: Option<u32>,
@@ -159,7 +161,9 @@ impl Campaigns {
                             && !p.is_suspended_in(team.fixture_window.next_family(day))
                             && !p.statuses.is_on_international_duty()
                             && !p.is_retired();
-                        let route = if opening {
+                        let route = if self.manual.contains(&(p.id, owner, day)) {
+                            "manual"
+                        } else if opening {
                             "initial"
                         } else if self
                             .manual
@@ -170,6 +174,19 @@ impl Campaigns {
                             "automatic"
                         };
                         let career = self.people.entry(p.id).or_default();
+                        let home = p.mind.career.history.home;
+                        let inactive = (home.team == team.id)
+                            .then_some(home.fixtures)
+                            .flatten()
+                            .map(|n| n == 0);
+                        if career.registered_side != Some(team.id) || career.inactive != inactive {
+                            println!(
+                                "programme {day} {} {owner} {} {:?} {inactive:?} {route}",
+                                p.id, team.id, team.team_type
+                            );
+                            career.registered_side = Some(team.id);
+                            career.inactive = inactive;
+                        }
                         career.away = p.is_on_loan().then_some(club.id);
                         if owner == 0 {
                             career.missing.push(day);
@@ -255,6 +272,12 @@ impl Campaigns {
                 for &player in sheet.main.iter().chain(&sheet.substitutes_used) {
                     let career = self.people.entry(player).or_default();
                     let loan = career.away == Some(club);
+                    if career.registered_side.is_some_and(|id| id != team) {
+                        println!(
+                            "guest {day} {player} {club} {team} {side:?} {}",
+                            game.league_id
+                        );
+                    }
                     if side == TeamType::Main {
                         let starter = sheet.main.contains(&player);
                         let minutes = raw
@@ -284,6 +307,14 @@ impl Campaigns {
         players.sort_unstable();
         for player in players {
             let career = &self.people[&player];
+            // An unused senior can already have played for a reserve or
+            // youth side. Keep the first recorded game at any level too.
+            if let Some(first) = career.games.first() {
+                println!(
+                    "first_game {} {player} {} {:?}",
+                    first.date, first.club, first.side
+                );
+            }
             for &spell in &career.spells {
                 let owner = spell.owner;
                 if owner == 0 {

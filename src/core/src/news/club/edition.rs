@@ -6,6 +6,8 @@ use crate::club::news::{
     TargetsDesk, TownMood, WeeklyMatchFacts, WindowWeek,
 };
 use crate::{Club, Team};
+#[cfg(feature = "career-census")]
+use crate::{club::news::NewsStoryDetail, transfers::loan::observation::LoanLook};
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -43,6 +45,31 @@ pub(super) struct TeamPressRun<'a> {
 }
 
 impl TeamPressRun<'_> {
+    fn edit(&self, candidates: Vec<NewsStory>, _day: NaiveDate) -> Vec<NewsStory> {
+        #[cfg(feature = "career-census")]
+        let youth: Vec<_> = candidates
+            .iter()
+            .filter_map(|s| {
+                let NewsStoryDetail::Performance(d) = s.detail.as_deref()? else {
+                    return None;
+                };
+                d.youth_league.as_ref()?;
+                Some((s.player_id, d.fixture_id.clone()))
+            })
+            .collect();
+        let stories = NewsEditor::compile(candidates, &self.team.newsroom.issues);
+        #[cfg(feature = "career-census")]
+        for (player, fixture) in youth {
+            let published = stories.iter().any(|s| s.player_id == player &&
+                matches!(s.detail.as_deref(), Some(NewsStoryDetail::Performance(d)) if d.fixture_id == fixture));
+            LoanLook::detail(format_args!(
+                "standout {_day} {player} {} {fixture} paper {} {published}",
+                self.club.id, self.team.id
+            ));
+        }
+        stories
+    }
+
     /// Recent matches the press mood is read from — roughly a month of
     /// football, which is how far back a supporter's memory really runs.
     const FORM_WINDOW: usize = 6;
@@ -135,7 +162,7 @@ impl TeamPressRun<'_> {
             );
         }
 
-        let stories = NewsEditor::compile(candidates, &self.team.newsroom.issues);
+        let stories = self.edit(candidates, date);
 
         // A paper with nothing at all to say does not go to print. That
         // keeps dormant sides (no fixtures, no squad churn) from filling

@@ -56,7 +56,7 @@ impl Window {
 /// Always collected for adaptation. The perf option enables the readout.
 #[derive(Default)]
 pub struct FrameCost {
-    opened: Option<Instant>,
+    opened: Option<(Instant, f64)>,
     frame: Window,
     main: Window,
     update: Window,
@@ -84,18 +84,20 @@ impl FrameCost {
     /// a shot change, rare enough not to be why the log scrolls.
     const ANNOUNCE: f32 = 2.0;
 
-    /// Begin a presentation interval and reset the WebGL draw counts.
-    pub(crate) fn begin(&mut self, now: Instant) -> f32 {
+    /// Pace motion by the page's animation clock. The worker can receive
+    /// successive requests with different delays even during a steady pan.
+    /// Keep a local start time for measuring the work inside this frame.
+    pub(crate) fn begin(&mut self, now: Instant, frame_ms: f64) -> f32 {
         Draws::begin();
-        let elapsed = self
+        let milliseconds = self
             .opened
-            .replace(now)
-            .map_or(0., |last| now.saturating_duration_since(last).as_secs_f32());
-        if elapsed > 0. {
-            self.frame.push(elapsed * 1000.);
-            self.spike = self.spike.max(elapsed * 1000.);
+            .replace((now, frame_ms))
+            .map_or(0., |(_, last)| (frame_ms - last).max(0.)) as f32;
+        if milliseconds > 0. {
+            self.frame.push(milliseconds);
+            self.spike = self.spike.max(milliseconds);
         }
-        elapsed
+        milliseconds / 1000.
     }
     pub(crate) fn updated(&mut self, start: Instant) {
         self.update.push(start.elapsed().as_secs_f32() * 1000.);
@@ -106,7 +108,7 @@ impl FrameCost {
         self.drawn = stats.distinct;
         self.calls = stats.calls;
         let now = Instant::now();
-        if let Some(start) = self.opened {
+        if let Some((start, _)) = self.opened {
             self.main.push((now - start).as_secs_f32() * 1000.);
         }
         if instrumented
@@ -230,5 +232,23 @@ impl FrameCost {
             drawn = self.drawn,
             meshes = self.meshes,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn animation_intervals_ignore_worker_delivery_jitter() {
+        let mut cost = FrameCost::default();
+        let start = Instant::now();
+        let received = |ms| start + Duration::from_millis(ms);
+        assert_eq!(cost.begin(start, 1200.), 0.);
+        assert_eq!(cost.begin(received(27), 1216.), 0.016);
+        assert_eq!(cost.begin(received(33), 1232.), 0.016);
+        assert_eq!(cost.typical_frame_ms(), 16.);
+        assert_eq!(cost.begin(received(65), 1264.), 0.032);
     }
 }

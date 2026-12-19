@@ -8,7 +8,9 @@
 pub mod agreement;
 use crate::transfers::gate::options::PlayerOptions;
 mod broadcast;
+mod enquiry;
 mod foreign;
+pub(crate) use enquiry::LoanEnquiry;
 pub mod guard;
 pub mod home;
 mod incentive;
@@ -20,6 +22,7 @@ mod placement;
 pub use placement::PlacementRequest;
 pub(crate) use placement::PlacementSearch;
 mod refusal;
+pub(crate) mod release;
 pub(crate) mod returning;
 pub(crate) use refusal::LoanRefusal;
 mod scan;
@@ -609,6 +612,7 @@ impl LoanPipeline {
             || player.statuses.has(PlayerStatusType::Trn)
             || player.contract.is_none()
             || club.transfer_plan.loan_withdrawals.contains(&player_id)
+            || LoanAssetGuard::committed(club, player, date, &country.code)
             || (existing.is_some()
                 && (!LoanAssetGuard::willingness_for(club, player, date).entertains()
                     || club.transfer_plan.keeps_in_the_side(player, date)))

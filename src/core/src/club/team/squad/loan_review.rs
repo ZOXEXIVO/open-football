@@ -68,6 +68,7 @@ impl Team {
             // Selection reads current evidence itself, never a copied grade.
             let contract = player.contract_loan.as_mut().unwrap();
             contract.loan_arrival_assessment = None;
+            contract.loan_drills_confirmed = false;
             contract.loan_review_due = None;
             changed = true;
         }

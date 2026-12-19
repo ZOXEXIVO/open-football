@@ -85,6 +85,7 @@ impl Talks {
                 terms.loan_expected_fixtures = Some(8);
                 terms.loan_min_appearances = Some(5);
             }
+            LoanRevision::Minutes => unreachable!("dedicated keeper job"),
             LoanRevision::Duty => {
                 job.duty = LoanDuty::Deputy;
                 job.forecast = 0.1;

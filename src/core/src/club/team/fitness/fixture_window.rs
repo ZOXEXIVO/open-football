@@ -157,6 +157,20 @@ impl Default for ClubWeek {
 }
 
 impl TeamFixtureWindow {
+    /// A full run ends at the fourth published date. Later games may be
+    /// outside this cache. Include youth fixtures when planning visits.
+    pub(crate) fn clear_on(&self, date: NaiveDate) -> bool {
+        self.refreshed.is_some_and(|as_of| date > as_of)
+            && [&self.domestic, &self.continental, &self.development]
+                .iter()
+                .all(|run| {
+                    let games = &run.upcoming;
+                    !games.iter().any(|g| g.date == date)
+                        && (games.len() < NearestFixtures::KEPT
+                            || games.last().is_some_and(|g| date < g.date))
+                })
+    }
+
     fn upcoming(&self) -> impl Iterator<Item = &UpcomingFixture> {
         self.domestic
             .upcoming

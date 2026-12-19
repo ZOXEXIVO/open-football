@@ -1,3 +1,4 @@
+use super::LoanAudit;
 use chrono::NaiveDate;
 use simulator_core::club::player::happiness::{CompletedLoanSpell, LoanReturnReason};
 use simulator_core::club::player::model::registration::LoanSpellId;
@@ -13,6 +14,48 @@ use std::sync::Mutex;
 
 type Ending = (LoanSpellId, NaiveDate, &'static str);
 static ENDINGS: Mutex<Vec<Ending>> = Mutex::new(Vec::new());
+
+impl LoanAudit {
+    /// Compare the standing order with the one the selector would hear
+    /// before today's tick. The two can differ after a registration.
+    pub(super) fn keeper_orders(&self, world: &SimulatorData, day: NaiveDate) {
+        let mut keys: Vec<_> = self.active.keys().copied().collect();
+        keys.sort_unstable();
+        for (buyer, id) in keys {
+            let Some(p) = world.player(id).filter(|p| p.position().is_goalkeeper()) else {
+                continue;
+            };
+            let Some(loan) = p
+                .contract_loan
+                .as_ref()
+                .filter(|l| l.loan_to_club_id == Some(buyer))
+            else {
+                continue;
+            };
+            let Some(club) = world.club(buyer) else {
+                continue;
+            };
+            let room = club.keeper_room(day);
+            let plan = club.keeper_plan().and_then(|k| k.number_one());
+            let brief = club.keeper_selection_brief(day).unwrap_or_default();
+            let grade = loan.loan_arrival_assessment.map_or(0, |(_, g)| g);
+            let level = |key| {
+                room.iter()
+                    .find(|k| Some(k.player_id) == key)
+                    .map_or(0, |k| k.level)
+            };
+            println!(
+                "gloves {day} {id} {buyer} {grade} {} {} {} {} {} {}",
+                loan.loan_drills_confirmed,
+                level(Some(id)),
+                plan.unwrap_or_default(),
+                brief.number_one.unwrap_or_default(),
+                level(brief.number_one),
+                brief.deputy.unwrap_or_default()
+            );
+        }
+    }
+}
 
 #[derive(Default)]
 struct Outcome {

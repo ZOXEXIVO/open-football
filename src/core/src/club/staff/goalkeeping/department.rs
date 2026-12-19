@@ -505,9 +505,17 @@ impl GoalkeepingDepartment {
             Self::USURP_MARGIN
         };
 
-        if best
-            .assessment_margin(incumbent)
-            .is_some_and(|gap| gap >= margin)
+        // A corroborated drill grade can fill a clear mismatch before a
+        // competitive debut. Allow a full extra margin for uncertainty.
+        // This is temporary evidence and supplies no match confidence.
+        let training_challenge = best.borrowed
+            && best.confirmed_drills
+            && incumbent.level > 0
+            && i16::from(best.level) - i16::from(incumbent.level) >= 2 * Self::USURP_MARGIN;
+        if training_challenge
+            || best
+                .assessment_margin(incumbent)
+                .is_some_and(|gap| gap >= margin)
         {
             Some(best)
         } else {

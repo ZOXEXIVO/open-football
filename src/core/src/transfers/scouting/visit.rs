@@ -1,20 +1,83 @@
 //! One borrowed scout or manager, one specific question about a loan.
 use crate::club::staff::perception::{CoachProfile, RoleAssessment, RoleReading};
+use crate::club::team::fitness::fixture_window::TeamFixtureWindow;
 use crate::club::team::training::TeamTraining;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::transfers::loan::PlacementRequest;
+use crate::transfers::loan::{LoanEnquiry, PlacementRequest};
 use crate::transfers::pipeline::{ClubTransferPlan, TransferRequest};
-use crate::{Club, Player, PlayerPositionType, Staff, Team, TrainingType};
+use crate::{Club, Country, Player, PlayerPositionType, Staff, Team, TrainingType};
 use chrono::{Duration, NaiveDate};
+use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
+use std::mem::replace;
 
 #[cfg(test)]
 mod tests;
+
+/// One borrowing club's match watches for this review. A standing
+/// assignment reserves the scout on match dates, including youth games.
+#[derive(Default)]
+pub(crate) struct ScoutFixtures {
+    watched: FxHashMap<(u32, u32), TeamFixtureWindow>,
+}
+
+impl ScoutFixtures {
+    pub(crate) fn for_club(country: &Country, borrower: u32, day: NaiveDate) -> Self {
+        let mut fixtures = Self::default();
+        if let Some(club) = country.club(borrower) {
+            for a in &club.transfer_plan.scout_match_assignments {
+                let key = (a.target_club_id, a.target_team_id);
+                if let Some(team) = country.club(key.0).and_then(|c| c.teams.find(key.1))
+                    && team
+                        .fixture_window
+                        .refreshed
+                        .is_some_and(|d| (0..=1).contains(&(day - d).num_days()))
+                {
+                    fixtures
+                        .watched
+                        .entry(key)
+                        .or_insert_with(|| team.fixture_window.clone());
+                }
+            }
+        }
+        fixtures
+    }
+
+    fn free(&self, plan: &ClubTransferPlan, id: u32, day: NaiveDate) -> bool {
+        plan.scout_match_assignments
+            .iter()
+            .filter(|a| a.scout_staff_id == id)
+            .all(|a| {
+                a.last_attended != Some(day)
+                    && self
+                        .watched
+                        .get(&(a.target_club_id, a.target_team_id))
+                        .is_some_and(|window| window.clear_on(day))
+            })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Work {
     Match,
     Drill(usize, TrainingType),
+}
+
+/// A higher-priority booking can take today's choice of date. Return
+/// the other invitation intact so it gets the same chance at a later drill.
+pub(crate) enum VisitBooking {
+    Booked,
+    Displaced(LoanVisit),
+    Deferred(LoanVisit),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct VisitRank {
+    priority: Reverse<u8>,
+    cost: u64,
+    requested: Reverse<bool>,
+    established: Reverse<bool>,
+    preference: (u16, u32),
 }
 
 #[derive(Debug, Clone)]
@@ -28,6 +91,7 @@ pub(crate) struct LoanVisit {
     pub position: PlayerPositionType,
     pub duty: TacticalDuty,
     pub invited: NaiveDate,
+    deadline: NaiveDate,
     pub scheduled: NaiveDate,
     pub reviewed: bool,
     pub answered: bool,
@@ -35,8 +99,10 @@ pub(crate) struct LoanVisit {
     pub fee: u32,
     pub wage: u32,
     work: Work,
+    first: Option<RoleReading>,
     reading: Option<RoleReading>,
     priority: u8,
+    requested: bool,
     established_at_stronger_club: bool,
 }
 
@@ -89,6 +155,7 @@ impl LoanVisit {
             borrower: 0,
             observer: 0,
             invited: day,
+            deadline: day + Duration::days(28),
             scheduled,
             work,
             position: job.position,
@@ -98,30 +165,87 @@ impl LoanVisit {
             reviewed: false,
             answered: false,
             replacement: false,
+            first: None,
             reading: None,
             priority: 0,
+            requested: false,
             established_at_stronger_club: false,
         })
     }
 
+    pub(crate) fn by(mut self, deadline: NaiveDate) -> Option<Self> {
+        self.deadline = self.deadline.min(deadline);
+        (self.scheduled < self.deadline).then_some(self)
+    }
+
     pub(crate) fn live(&self, date: NaiveDate) -> bool {
-        (0..=28).contains(&(date - self.invited).num_days())
+        (0..=28).contains(&(date - self.invited).num_days()) && date <= self.deadline
+    }
+
+    /// A change of squad can interrupt the first trip. The borrower may
+    /// ask again, but an answer or even a provisional grade ends this route.
+    pub(crate) fn interrupted_until(&self, day: NaiveDate) -> Option<NaiveDate> {
+        (self.live(day)
+            && day < self.deadline
+            && !self.reviewed
+            && !self.answered
+            && !self.replacement
+            && self.first.is_none()
+            && self.reading.is_none())
+        .then_some(self.deadline)
     }
 
     /// Keep the original question, registration, observer and permission.
     /// A drill on the last day is too late to read before the window closes.
     pub(crate) fn replace_miss(
         &mut self,
+        fixtures: &ScoutFixtures,
         borrower: &Club,
         p: &Player,
         team: &Team,
         day: NaiveDate,
         close: NaiveDate,
     ) -> bool {
-        let deadline = close.min(self.invited + Duration::days(28));
-        if self.replacement
-            || !self.reviewed
-            || self.assessed()
+        if self.replacement || self.assessed() || self.first.is_some() {
+            return false;
+        }
+        self.replacement = self.next_session(fixtures, borrower, p, team, day, close);
+        self.replacement
+    }
+
+    /// Keep a second appointment only when confirming the initial reading
+    /// would change the job. The first exercise cannot count twice.
+    pub(crate) fn confirm(
+        &mut self,
+        fixtures: &ScoutFixtures,
+        borrower: &Club,
+        p: &Player,
+        team: &Team,
+        day: NaiveDate,
+        close: NaiveDate,
+    ) -> bool {
+        if self.first.is_some()
+            || !self.assessed()
+            || !self.fits(borrower, None)
+            || !self.next_session(fixtures, borrower, p, team, day, close)
+        {
+            return false;
+        }
+        self.first = self.reading.take();
+        true
+    }
+
+    fn next_session(
+        &mut self,
+        fixtures: &ScoutFixtures,
+        borrower: &Club,
+        p: &Player,
+        team: &Team,
+        day: NaiveDate,
+        close: NaiveDate,
+    ) -> bool {
+        let deadline = close.min(self.deadline);
+        if !self.reviewed
             || self.answered
             || day <= self.scheduled
             || day >= deadline
@@ -131,28 +255,22 @@ impl LoanVisit {
                 .teams
                 .main()
                 .is_some_and(|t| t.staffs.find_scouts().iter().any(|s| s.id == self.observer))
-            || borrower
-                .transfer_plan
-                .scout_match_assignments
-                .iter()
-                .any(|a| a.scout_staff_id == self.observer)
-            || borrower
-                .transfer_plan
-                .loan_visits
-                .iter()
-                .any(|v| v.observer == self.observer && !v.reviewed && v.live(day))
         {
             return false;
         }
         for days in 1..(deadline - day).num_days() {
             let date = day + Duration::days(days);
+            if borrower.transfer_plan.visiting(self.observer, date)
+                || !fixtures.free(&borrower.transfer_plan, self.observer, date)
+            {
+                continue;
+            }
             if let Some((ordinal, drill)) = TeamTraining::invited_session(team, p, date, |drill| {
                 Self::relevant(self.position, self.duty, drill)
             }) {
                 self.scheduled = date;
                 self.work = Work::Drill(ordinal, drill);
                 self.reviewed = false;
-                self.replacement = true;
                 return true;
             }
         }
@@ -172,19 +290,109 @@ impl LoanVisit {
         self
     }
 
-    fn rank(&self) -> (Reverse<u8>, u64, Reverse<bool>, u32, u32) {
-        (
-            Reverse(self.priority),
-            u64::from(self.wage) + u64::from(self.fee),
-            Reverse(self.established_at_stronger_club),
-            self.player,
-            self.owner,
-        )
+    fn rank(&self) -> VisitRank {
+        VisitRank {
+            priority: Reverse(self.priority),
+            cost: u64::from(self.wage) + u64::from(self.fee),
+            requested: Reverse(self.requested),
+            established: Reverse(self.established_at_stronger_club),
+            preference: LoanEnquiry::preference(self.borrower, self.player, self.invited),
+        }
     }
 
-    pub(crate) fn book(mut self, club: &mut Club, priority: u8) -> bool {
+    /// Two players can have the same first training date. If an observer
+    /// still has room, try a different session before deferring the second
+    /// case. Keep a match visit tied to the actual fixture.
+    pub(crate) fn later_drill(
+        mut self,
+        fixtures: &ScoutFixtures,
+        club: &Club,
+        p: &Player,
+        team: &Team,
+    ) -> Option<Self> {
+        let plan = &club.transfer_plan;
+        if self.match_visit()
+            || self.reviewed
+            || !self.same_registration(p, team)
+            || plan
+                .loan_visits
+                .iter()
+                .any(|v| v.player == p.id && v.live(self.invited))
+        {
+            return None;
+        }
+        let scouts: Vec<_> = club
+            .teams
+            .main()?
+            .staffs
+            .find_scouts()
+            .into_iter()
+            .map(|s| s.id)
+            .filter(|&id| {
+                (plan.visiting(id, self.scheduled) || !fixtures.free(plan, id, self.scheduled))
+                    && Self::spare_capacity(plan, id, self.invited)
+            })
+            .collect();
+        if scouts.is_empty() {
+            return None;
+        }
+        let last = (self.invited + Duration::days(14)).min(self.deadline.pred_opt()?);
+        for days in 1..=(last - self.scheduled).num_days() {
+            let date = self.scheduled + Duration::days(days);
+            if scouts
+                .iter()
+                .any(|&id| !plan.visiting(id, date) && fixtures.free(plan, id, date))
+                && let Some((ordinal, drill)) =
+                    TeamTraining::invited_session(team, p, date, |drill| {
+                        Self::relevant(self.position, self.duty, drill)
+                    })
+            {
+                self.scheduled = date;
+                self.work = Work::Drill(ordinal, drill);
+                return Some(self);
+            }
+        }
+        None
+    }
+
+    /// An unanswered question still reserves its scout. Keep the assessment on file
+    /// for the whole permission period, but only charge completed work for a week.
+    fn spare_capacity(plan: &ClubTransferPlan, id: u32, day: NaiveDate) -> bool {
+        plan.loan_visits
+            .iter()
+            .filter(|v| {
+                v.observer == id
+                    && (!v.answered || (v.assessed() && day - v.scheduled < Duration::weeks(1)))
+            })
+            .take(4)
+            .count()
+            < 4
+    }
+
+    pub(crate) fn book(
+        mut self,
+        fixtures: &ScoutFixtures,
+        club: &mut Club,
+        priority: u8,
+    ) -> VisitBooking {
+        self.borrower = club.id;
+        self.priority = priority;
+        let plan = &club.transfer_plan;
+        self.requested = plan
+            .recent_enquiries
+            .iter()
+            .any(|q| q.matches_visit(plan, &self));
+        self.reserve(fixtures, club, true)
+    }
+
+    fn reserve(
+        mut self,
+        fixtures: &ScoutFixtures,
+        club: &mut Club,
+        can_displace: bool,
+    ) -> VisitBooking {
         let Some(main) = club.teams.main() else {
-            return false;
+            return VisitBooking::Deferred(self);
         };
         let plan = &mut club.transfer_plan;
         if plan
@@ -192,29 +400,24 @@ impl LoanVisit {
             .iter()
             .any(|v| v.player == self.player && v.live(self.invited))
         {
-            return false;
+            return VisitBooking::Deferred(self);
         }
-        self.borrower = club.id;
-        self.priority = priority;
         let mut scouts = main.staffs.find_scouts();
         scouts.sort_by_key(|s| s.id);
         let mut replacement = None;
         for scout in &scouts {
             let id = scout.id;
-            if plan
-                .scout_match_assignments
-                .iter()
-                .any(|a| a.scout_staff_id == id)
-            {
+            if !fixtures.free(plan, id, self.scheduled) {
                 continue;
             }
-            if let Some((i, other)) = plan
-                .loan_visits
-                .iter()
-                .enumerate()
-                .find(|(_, v)| v.observer == id && !v.reviewed && v.live(self.invited))
-            {
-                if other.invited == self.invited
+            if let Some((i, other)) = plan.loan_visits.iter().enumerate().find(|(_, v)| {
+                v.observer == id
+                    && v.scheduled == self.scheduled
+                    && !v.reviewed
+                    && v.live(self.invited)
+            }) {
+                if can_displace
+                    && other.invited == self.invited
                     && other.rank() > self.rank()
                     && replacement.is_none_or(|(_, rank)| other.rank() > rank)
                 {
@@ -222,24 +425,28 @@ impl LoanVisit {
                 }
                 continue;
             }
-            if plan
-                .loan_visits
-                .iter()
-                .filter(|v| !v.answered || v.assessed())
-                .count()
-                < 4 * scouts.len()
-            {
+            // The scout can attend a different session on another date.
+            // Keep the existing workload limit for open and assessed cases.
+            if Self::spare_capacity(plan, id, self.invited) {
                 self.observer = id;
                 plan.loan_visits.push(self);
-                return true;
+                return VisitBooking::Booked;
             }
         }
         if let Some((i, _)) = replacement {
             self.observer = plan.loan_visits[i].observer;
-            plan.loan_visits[i] = self;
-            return true;
+            return VisitBooking::Displaced(replace(&mut plan.loan_visits[i], self));
         }
-        false
+        VisitBooking::Deferred(self)
+    }
+
+    /// Only a free slot may be used for a rescheduled drill. Do not start
+    /// another round of displacements.
+    pub(crate) fn book_free(self, fixtures: &ScoutFixtures, club: &mut Club) -> bool {
+        self.borrower == club.id
+            && !self.reviewed
+            && !self.match_visit()
+            && matches!(self.reserve(fixtures, club, false), VisitBooking::Booked)
     }
 
     pub(crate) fn same_registration(&self, player: &Player, team: &Team) -> bool {
@@ -300,12 +507,36 @@ impl LoanVisit {
             return false;
         };
         self.reviewed = true;
-        self.reading = self.observed(p, scout);
+        self.reading = self.observed(p, scout).map(|mut grade| {
+            // Promise only the standard seen on both dates. A worse second
+            // session lowers the estimate and a miss confirms nothing.
+            if let Some(first) = self.first {
+                grade.level = grade.level.min(first.level);
+            }
+            grade
+        });
         true
     }
 
     pub(crate) fn assessed(&self) -> bool {
         self.reading.is_some()
+    }
+
+    /// A booked confirmation holds the first grade separately until the
+    /// scout sees the second exercise. A missed return supplies no report.
+    pub(crate) fn keep_without_vacancy(&self) -> bool {
+        self.assessed() || (self.first.is_some() && !self.reviewed)
+    }
+
+    pub(crate) fn confirmed(&self) -> bool {
+        self.first.is_some() && self.assessed()
+    }
+
+    pub(crate) fn initial_level(&self) -> Option<u8> {
+        self.first
+            .is_none()
+            .then_some(self.reading?)
+            .map(|r| r.level.round() as u8)
     }
 
     pub(crate) fn match_visit(&self) -> bool {

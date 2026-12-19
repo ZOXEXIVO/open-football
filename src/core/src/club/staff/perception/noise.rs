@@ -6,6 +6,11 @@ pub struct PerceptionNoise;
 
 impl PerceptionNoise {
     pub fn raw(coach_seed: u32, player_id: u32, salt: u32) -> f32 {
+        f32::from(Self::draw(coach_seed, player_id, salt)) / 32768.0 - 1.0
+    }
+
+    /// The same stable sample as `raw`, usable as an ordered tie-breaker.
+    pub(crate) fn draw(coach_seed: u32, player_id: u32, salt: u32) -> u16 {
         let hash = coach_seed
             .wrapping_mul(2654435761)
             .wrapping_add(player_id.wrapping_mul(2246822519))
@@ -13,7 +18,7 @@ impl PerceptionNoise {
         let hash = hash ^ (hash >> 16);
         let hash = hash.wrapping_mul(0x45d9f3b);
         let hash = hash ^ (hash >> 16);
-        (hash & 0xFFFF) as f32 / 32768.0 - 1.0
+        hash as u16
     }
 
     pub fn seeded_decision(probability: f32, seed: u32) -> bool {

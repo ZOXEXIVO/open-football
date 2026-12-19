@@ -162,6 +162,7 @@ impl PressFixture {
             .about(Self::PLAYER)
             .with_numbers(i32::from(goals + assists), 720)
             .with_detail(NewsStoryDetail::Performance(MatchPerformance {
+                youth_league: None,
                 fixture_id: "selected-fixture".into(),
                 team_id: Self::PUBLISHER,
                 opponent_team_id,
@@ -224,6 +225,35 @@ impl PressFixture {
             .about(Self::PLAYER)
             .against(club)
             .with_detail(NewsStoryDetail::TransferInterest { source, stage })
+    }
+}
+
+#[test]
+fn four_goals_after_a_squad_move_keep_the_u18_competition_in_both_views() {
+    let world = PressFixture::world(PressFixture::CITY);
+    let news = NewsI18nManager::new();
+    let mut story = PressFixture::performance(
+        NewsStoryKind::HatTrick,
+        4,
+        0,
+        (7, 0),
+        PressFixture::NORTH_END,
+    );
+    use std::sync::Arc;
+    let NewsStoryDetail::Performance(deed) = Arc::make_mut(story.detail.as_mut().unwrap()) else {
+        unreachable!()
+    };
+    deed.youth_league = Some("Serie A U18".into());
+    story.a = 4;
+    for lang in ["en", "de", "es", "fr", "ja", "pt", "ru", "tr", "zh"] {
+        let locale = news.for_lang(lang);
+        let view = PressFixture::view(&world, &story, &locale);
+        assert!(view.kicker.contains("Serie A U18"), "{lang}");
+        let prose = format!("{} {}", view.headline.text(), view.body.text());
+        assert!(
+            prose.contains('4') && prose.contains("7‑0"),
+            "{lang} {prose}"
+        );
     }
 }
 

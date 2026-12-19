@@ -8,6 +8,8 @@ mod campaigns;
 mod choices;
 use choices::Choices;
 mod counts;
+mod juventus;
+use juventus::Juventus;
 mod outreach;
 mod report;
 mod talks;
@@ -99,6 +101,7 @@ impl LoanAudit {
                 Counts::stage
             }));
             assert!(LoanLook::install_outreach(Self::outreach));
+            assert!(LoanLook::install_access(|row| println!("{row}")));
             assert!(LoanLook::install_campaigns(Campaigns::review));
             assert!(SelectionObservation::install(sheets));
             assert!(LoanLook::install_returns(ReturnCensus::observe));
@@ -170,7 +173,18 @@ impl LoanAudit {
         let league = self.divisions.get(&dst).copied().unwrap_or_default();
         let mut from_team = row.from_team_id;
         if let TransferType::Loan(end) = row.transfer_type {
-            let team = club.teams.find_team_with_player(player).unwrap();
+            let team = club.teams.find_team_with_player(player).unwrap_or_else(|| {
+                let countries = world.continents.iter().flat_map(|area| &area.countries);
+                let history: Vec<_> = countries.clone()
+                    .flat_map(|country| &country.transfer_market.transfer_history)
+                    .filter(|deal| deal.player_id == player && deal.transfer_date == day)
+                    .collect();
+                let rosters: Vec<_> = countries.flat_map(|country| &country.clubs)
+                    .filter(|club| club.teams.find_team_with_player(player).is_some())
+                    .map(|club| club.id)
+                    .collect();
+                panic!("missing loan {day} {player} {src} -> {dst} in market {market}, rosters {rosters:?}, same-day deals {history:?}");
+            });
             let p = team.players.find(player).unwrap();
             let contract = p.contract_loan.as_ref().unwrap();
             assert!(
@@ -328,8 +342,12 @@ fn opening_market_cohorts() {
             for team in club.teams.iter() {
                 for p in team.players.iter() {
                     println!(
-                        "cohort {} {} {} {}",
-                        p.id, club.id, p.birth_date, p.player_attributes.potential_ability
+                        "cohort {} {} {} {} {:?}",
+                        p.id,
+                        club.id,
+                        p.birth_date,
+                        p.player_attributes.potential_ability,
+                        p.position()
                     );
                 }
             }
@@ -344,19 +362,56 @@ async fn shipped_loan_market() {
     assert!(days > 0);
     let sheets = Arc::new(Sheets::default());
     let mut world = LoanAudit::generation(sheets.clone());
+    let juventus = var("LOAN_JUVENTUS").as_deref() == Ok("1");
+    if juventus {
+        Juventus::prepare(&mut world);
+    }
+    let compare_sheets = var("LOAN_VERIFY_SHEETS").as_deref() == Ok("1");
+    let keeper_reviews = var("LOAN_KEEPER_REVIEWS").as_deref() == Ok("1");
     let mut audit = LoanAudit {
         reviews: (var("LOAN_CHECKS").as_deref() != Ok("off")).then(Reviews::default),
         ..Default::default()
     };
+    if juventus {
+        for row in &world.country(776).unwrap().transfer_market.transfer_history {
+            if row.reason.key == "signing_reason_manual" && row.transfer_date == world.date.date() {
+                audit
+                    .campaigns
+                    .arrival(row.player_id, row.to_club_id, row.transfer_date, true);
+            }
+        }
+    }
     let start = Instant::now();
     for index in 1..=days {
         let day = world.date.date();
         if audit.reviews.is_some() {
             audit.campaigns.snapshot(&world, index == 1);
+            if keeper_reviews {
+                audit.keeper_orders(&world, day);
+            }
         }
         let tick = FootballSimulator::simulate(&mut world).await;
         assert_eq!(tick.panicked_continents, 0, "{day}");
         assert_eq!(world.date.date(), day.succ_opt().unwrap());
+        if juventus {
+            Juventus::observe(&world, day, &tick.match_results);
+        }
+        if compare_sheets {
+            for game in &tick.match_results {
+                if let Some(raw) = &game.details {
+                    for side in [&raw.left_team_players, &raw.right_team_players] {
+                        println!(
+                            "lineup {day} {} {} {:?} {:?} {:?}",
+                            game.id,
+                            side.team_id,
+                            side.main,
+                            side.substitutes_used,
+                            side.substitutes
+                        );
+                    }
+                }
+            }
+        }
         audit.talks.decisions();
         for country in world.continents.iter().flat_map(|area| &area.countries) {
             audit.market(&world, country, day, index == 1);

@@ -8,6 +8,7 @@ use crate::club::player::mind::{ActorRef, EpisodeKind, MindClock};
 use crate::club::player::statistics::StuckCareerScan;
 use crate::transfers::deal::offer::PromisedSquadStatus;
 use crate::transfers::loan::agreement::LoanMoney;
+use crate::transfers::loan::release::LoanRelease;
 use crate::transfers::pipeline::{LoanDestinationPreference, LoanOutReason};
 use crate::{Person, Player, PlayerSquadStatus, PlayerStatusType};
 use chrono::{Duration, NaiveDate};
@@ -165,6 +166,7 @@ pub struct PlayerPlan {
     /// way to the borrower, never collapsed — the purpose decides the
     /// minutes bar, the reach and the subsidy.
     pub loan_purpose: Option<LoanOutReason>,
+    pub(crate) release: Option<LoanRelease>,
     /// Share of his wage the board agreed to keep paying on the loan it
     /// staged to clear him — its own number, in place of the one the
     /// purpose implies. Gone with the staged loan.
@@ -314,6 +316,7 @@ impl PlayerPlan {
                 }),
             loan_purpose: None,
             loan_subsidy: None,
+            release: None,
             loans_used: 0,
             last_loan_reviewed_on: None,
             last_verdict: None,
@@ -368,6 +371,7 @@ impl PlayerPlan {
         if stage != PathwayStage::LoanOut {
             self.loan_purpose = None;
             self.loan_subsidy = None;
+            self.release = None;
         }
         from
     }
@@ -460,6 +464,13 @@ impl Player {
             }
             None => false,
         }
+    }
+
+    pub(crate) fn protected_acquisition(&self, date: NaiveDate) -> bool {
+        self.signing_protection_active(date)
+            && self.plan.as_ref().is_some_and(|p| {
+                p.acquisition_known && p.intention.reason != PlanReason::Graduation
+            })
     }
 
     /// A roster commitment to a recent senior signing. Inherited squad plans and

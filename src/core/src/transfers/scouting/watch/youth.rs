@@ -18,7 +18,8 @@ pub(crate) struct YouthLead {
 impl YouthLead {
     pub(crate) fn qualifies(s: &PlayerSummary) -> bool {
         s.youth.as_ref().is_some_and(|y| {
-            BreakoutPerformanceSignal::youth(y, s.age).is_breakout()
+            y.standout.is_some()
+                || BreakoutPerformanceSignal::youth(y, s.age).is_breakout()
                 || BreakoutPerformanceSignal::duty(y)
                     >= BreakoutPerformanceSignal::BREAKOUT_THRESHOLD
         })
@@ -59,7 +60,12 @@ impl YouthLead {
         }
         let (duty, senior) = Self::opening(club, s, date)?;
         let campaign = s.youth.as_ref()?;
-        if !BreakoutPerformanceSignal::youth(campaign, s.age).is_breakout()
+        let exceptional = campaign
+            .standout
+            .as_ref()
+            .filter(|o| o.example.exceptional_youth_game(date));
+        if exceptional.is_none()
+            && !BreakoutPerformanceSignal::youth(campaign, s.age).is_breakout()
             && campaign.duties[duty.index()]
                 .duty
                 .is_none_or(|d| d.confidence < 0.25 || d.level < 70.0)
@@ -102,7 +108,9 @@ impl YouthLead {
                 owner,
                 duty,
                 loan,
-                observed: campaign.latest,
+                observed: exceptional
+                    .and_then(|o| o.example.context.date)
+                    .unwrap_or(campaign.latest),
             },
             reading,
         ))

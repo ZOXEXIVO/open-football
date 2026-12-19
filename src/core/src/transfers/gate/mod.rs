@@ -608,7 +608,12 @@ impl TransferPlausibilityInputs {
         let (borrower_wage, _) =
             self.loan_support
                 .split(self.current_salary, borrower_score, self.parent_subsidy);
-        if self.parent_may_pay && i64::from(borrower_wage) > wage_headroom {
+        if self.parent_may_pay
+            && (self
+                .loan_support
+                .offers_retention(self.buyer_world_rep.max(0) as u16)
+                || i64::from(borrower_wage) > wage_headroom)
+        {
             return 0.0;
         }
         let ceiling = (wage_headroom.max(0) as f64 * 1.30)

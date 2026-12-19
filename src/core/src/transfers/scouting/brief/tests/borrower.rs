@@ -730,6 +730,36 @@ impl AcademyWatch {
 }
 
 #[test]
+fn a_single_four_goal_game_can_open_an_unconfirmed_file_once() {
+    use crate::club::player::statistics::youth::tests::YouthRun;
+    use crate::utils::random::engine::RandomEngine;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let day = Division::day();
+    let mut c = AcademyWatch::market(false);
+    let p = c
+        .club_mut(2)
+        .unwrap()
+        .teams
+        .main_mut()
+        .unwrap()
+        .players
+        .find_mut(71)
+        .unwrap();
+    p.friendly_statistics = Default::default();
+    p.friendly_statistics
+        .add_appearance_evidence(YouthRun::four_goals(day));
+    for _ in 0..2 {
+        AcademyWatch::review(&mut c, day);
+    }
+    let plan = &c.club(4).unwrap().transfer_plan;
+    assert_eq!(plan.youth_lead(71).unwrap().observed, day);
+    assert_eq!(plan.monitorings_for_player(71).len(), 1);
+    assert!(c.transfer_market.negotiations.is_empty());
+    AcademyWatch::review(&mut c, day + Duration::weeks(4));
+    assert!(c.club(4).unwrap().transfer_plan.youth_lead(71).is_none());
+}
+
+#[test]
 fn the_weekly_review_keeps_the_supported_route_only_while_the_job_exists() {
     use crate::utils::random::engine::RandomEngine;
     let _seed = RandomEngine::hold_seed_for_test(17);

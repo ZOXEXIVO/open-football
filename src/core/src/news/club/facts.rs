@@ -39,16 +39,29 @@ impl WeeklyMatchFacts {
             .map(|country| {
                 let mut country_facts = WeeklyMatchFacts::empty();
 
+                let youth: FxHashMap<_, _> = country
+                    .clubs
+                    .iter()
+                    .flat_map(|club| club.teams.iter())
+                    .filter(|t| t.team_type.is_youth())
+                    .filter_map(|t| Some((t.id, t.league_id?)))
+                    .collect();
                 let playoffs = country.playoffs.iter().map(|playoff| &playoff.league);
 
-                for league in country
-                    .leagues
-                    .leagues
-                    .iter()
-                    .chain(playoffs)
-                    .filter(|league| !league.friendly)
-                {
-                    country_facts.absorb(league.matches.iter_in_range(week_start, week_end), false);
+                for league in country.leagues.leagues.iter().chain(playoffs) {
+                    let games = league.matches.iter_in_range(week_start, week_end);
+                    if league.friendly {
+                        for result in games {
+                            if result.league_id == league.id
+                                && result.league_slug == league.slug
+                                && !league.slug.is_empty()
+                            {
+                                country_facts.absorb_youth(result, &youth, &league.name);
+                            }
+                        }
+                    } else {
+                        country_facts.absorb(games, false);
+                    }
                 }
 
                 // The series behind the games. A playoff's fixtures run
@@ -70,6 +83,43 @@ impl WeeklyMatchFacts {
 
         facts.absorb(data.match_store.iter_in_range(week_start, week_end), false);
         facts
+    }
+
+    /// Only a verified individual feat crosses from the youth schedule.
+    /// No results, cards or mood are imported into the senior edition.
+    fn absorb_youth(&mut self, result: &MatchResult, youth: &FxHashMap<u32, u32>, label: &str) {
+        if result.id.is_empty() || result.score.details.len() < 3 || label.is_empty() {
+            return;
+        }
+        let mut scorers = FxHashMap::default();
+        for goal in &result.score.details {
+            if goal.stat_type == MatchStatisticType::Goal && !goal.is_auto_goal {
+                *scorers.entry(goal.player_id).or_insert(0_u16) += 1;
+            }
+        }
+        for (player, goals) in scorers {
+            if goals < 3 {
+                continue;
+            }
+            let Some(team) = Self::side_of(result, player) else {
+                continue;
+            };
+            if youth.get(&team) != Some(&result.league_id) {
+                continue;
+            }
+            let stats = result
+                .details
+                .as_ref()
+                .and_then(|d| d.player_stats.get(&player));
+            if let Some(mut deed) = MatchPerformance::from_result(result, team, goals, stats)
+                && u16::from(deed.goals_for) >= goals
+            {
+                deed.youth_league = Some(label.into());
+                Self::retain_performance(&mut self.hat_tricks, player, deed, |d| {
+                    u32::from(d.goals)
+                });
+            }
+        }
     }
 
     /// Fold one competition's week of results into the tally.
@@ -775,6 +825,7 @@ impl MatchPerformance {
             return None;
         };
         Some(Self {
+            youth_league: None,
             fixture_id: result.id.as_str().into(),
             team_id,
             opponent_team_id,
@@ -834,6 +885,35 @@ mod tests {
         let mut facts = WeeklyMatchFacts::empty();
         facts.absorb(fixtures.into_iter(), false);
         facts
+    }
+
+    #[test]
+    fn a_youth_scorer_keeps_the_match_and_competition_without_senior_facts() {
+        let mut game = fixture("2026-10-02_98036632_98045447", 44, 4, 0);
+        game.friendly = true;
+        game.score.home_team = TeamScore::new_with_score(44, 0);
+        game.score.away_team = TeamScore::new_with_score(SIDE, 7);
+        let mut facts = WeeklyMatchFacts::empty();
+        let schedule = [(SIDE, game.league_id)].into_iter().collect();
+        for _ in 0..2 {
+            facts.absorb_youth(&game, &schedule, "Serie A U18");
+        }
+        assert_eq!(facts.hat_tricks.len(), 1);
+        let d = &facts.hat_tricks[&(PLAYER, SIDE)];
+        assert_eq!((d.goals, d.goals_for, d.goals_against), (4, 7, 0));
+        assert_eq!(d.youth_league.as_deref(), Some("Serie A U18"));
+        assert!(
+            facts.red_cards.is_empty()
+                && facts
+                    .outfield_of(PLAYER, &[SIDE].into_iter().collect())
+                    .is_none()
+        );
+        let mut rejected = WeeklyMatchFacts::empty();
+        rejected.absorb_youth(&game, &FxHashMap::default(), "Friendly");
+        game.score.details[0].is_auto_goal = true;
+        game.score.details[1].player_id = 999;
+        rejected.absorb_youth(&game, &schedule, "Serie A U18");
+        assert!(rejected.hat_tricks.is_empty());
     }
 
     #[test]

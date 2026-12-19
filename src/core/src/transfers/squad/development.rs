@@ -13,9 +13,9 @@ use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::TransferListingType;
 use crate::transfers::TransferWindowManager;
 use crate::transfers::deal::offer::ArrivalTerm;
-use crate::transfers::loan::LoanTerm;
 use crate::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::transfers::loan::{BorrowerPositionDepth, LoanMoney, LoanPipeline, LoanSupport};
+use crate::transfers::loan::{LoanEnquiry, LoanTerm, PlacementRequest};
 use crate::transfers::market::ClauseTrigger;
 use crate::transfers::pipeline::{LoanOutReason, RecruitmentHorizon};
 use crate::transfers::pipeline::{LoanOutStatus, TransferNeedReason, TransferRequestStatus};
@@ -28,7 +28,7 @@ use crate::transfers::view::{
 use crate::utils::FormattingUtils;
 use crate::world::SimulatorData;
 use crate::{Club, Country, Player, PlayerFieldPositionGroup as Group, PlayerPlanRole};
-use crate::{PathwayStage, PlayerPositionType};
+use crate::{PathwayStage, PlayerPositionType, RoleLevels};
 use chrono::NaiveDate;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -80,6 +80,7 @@ impl BorrowerBookings {
 #[derive(Clone, Copy, Debug)]
 struct Borrower {
     jobs: Vacancies,
+    formation: [PlayerPositionType; 11],
     room: ArrivalRoom,
     term: ArrivalTerm,
     country_id: u32,
@@ -193,6 +194,7 @@ impl Borrower {
         }
         Some(Self {
             id: club.id,
+            formation: *team.tactics().positions(),
             jobs,
             looking,
             requested,
@@ -784,6 +786,41 @@ impl<'a> DevelopmentCapacity<'a> {
         self
     }
 
+    /// One foreign club may volunteer its brief even when the owner has
+    /// no previous business in the association. Add only this borrower.
+    pub(crate) fn with_enquiries(
+        mut self,
+        market: &DevelopmentMarket,
+        enquiries: &[LoanEnquiry],
+    ) -> Self {
+        for q in enquiries {
+            if q.owner != self.owner
+                || market.unavailable.contains(&q.borrower)
+                || self.borrowers.iter().any(|b| b.id == q.borrower)
+            {
+                continue;
+            }
+            if let Some(b) = market.borrowers.get(&q.country).and_then(|list| {
+                list.iter()
+                    .find(|b| b.id == q.borrower && b.term.end == Some(q.through))
+            }) {
+                self.borrowers.push(*b);
+            }
+        }
+        self
+    }
+
+    /// A shortage in the line is only relevant if the formation contains
+    /// a shirt this player can fill under the owner's instructions. Check
+    /// that before spending a contact, including on an incoming enquiry.
+    pub(crate) fn for_duty(mut self, player: &Player, request: PlacementRequest) -> Self {
+        let mut roles = RoleLevels::of(&player.positions);
+        roles.retain(|position| request.fits(position));
+        self.borrowers
+            .retain(|b| b.formation.iter().any(|&p| roles.can_play(p)));
+        self
+    }
+
     pub(crate) fn for_placement(mut self, player: &Player, date: NaiveDate) -> Self {
         let fee = self
             .country
@@ -973,7 +1010,8 @@ impl<'a> DevelopmentCapacity<'a> {
                 } else {
                     (0.50 + advantage).clamp(0.35, 0.85)
                 };
-                if !room.admits(passport, fee, wage)
+                let world = (b.reputation * 10_000.).round() as u16;
+                if (support.funded(b.id, world, fee, through) || !room.admits(passport, fee, wage))
                     && support.available(b.id, fee, through)
                     && support.regular(projected_share, 0.0)
                 {
@@ -1054,6 +1092,53 @@ mod tests {
     use crate::transfers::deal::{TransferNegotiation, TransferOffer};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
     use crate::{PlayerClubContract, PlayerPlan, PlayerPositionType};
+
+    #[test]
+    fn a_midfield_shortage_cannot_consume_the_search_for_a_number_ten() {
+        use crate::r#match::squad::selection::TacticalDuty;
+        use crate::{MatchTacticType, Tactics};
+
+        let day = TestDate::today();
+        let side = |id, tactic| {
+            let mut club = TestClub::new(id).build();
+            club.teams.main_mut().unwrap().tactics = Some(Tactics::new(tactic));
+            club
+        };
+        let mut clubs: Vec<_> = (1..=7).map(|id| side(id, MatchTacticType::T442)).collect();
+        clubs.push(side(8, MatchTacticType::T4231));
+        let country = TestCountry::new(1).clubs(clubs).build();
+        let market = DevelopmentMarket::countries([&country], day);
+        let cap = DevelopmentCapacity::read(&country.clubs[0], Some(&country), &market, None, day);
+        let clubs_for = |position| {
+            let player = TestPlayer::new(91).position(position).build();
+            let request = PlacementRequest {
+                preference: None,
+                owner_allows_alternatives: false,
+                coach: 1,
+                position,
+                duty: TacticalDuty::for_shirt(position, None),
+                level: 0,
+                minimum: 0.25,
+                review_on: day,
+            };
+            DevelopmentCapacity::read(&country.clubs[0], Some(&country), &market, None, day)
+                .for_placement(&player, day)
+                .for_duty(&player, request)
+                .borrowers
+                .into_iter()
+                .map(|b| b.id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(cap.borrowers.len(), 7);
+        assert_eq!(
+            clubs_for(PlayerPositionType::AttackingMidfielderCenter),
+            [8]
+        );
+        assert!(
+            clubs_for(PlayerPositionType::DefenderCenter).contains(&2),
+            "a 4-4-2 has two compatible central defensive roles"
+        );
+    }
 
     #[test]
     fn a_deputy_can_find_another_job_at_the_same_club_without_a_purchase_brief() {

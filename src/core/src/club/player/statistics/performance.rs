@@ -4,7 +4,7 @@ use crate::TeamType;
 use crate::r#match::engine::ball::ball::GoalOrigin;
 use crate::r#match::engine::result::player_stats::AerialDuels;
 use crate::r#match::player::statistics::MatchStatisticType;
-use crate::r#match::{MatchResultRaw, PlayerMatchEndStats};
+use crate::r#match::{FieldSquad, MatchResultRaw, PlayerMatchEndStats};
 #[cfg(test)]
 use std::mem::replace;
 #[cfg(test)]
@@ -40,6 +40,9 @@ pub struct MatchPerformance {
     pub blocks: u16,
     pub errors: u16,
     pub goals: u16,
+    /// Scorer attribution and score from the result feed, independent of ratings.
+    pub(crate) credited_goals: u16,
+    pub(crate) score: Option<(u8, u8)>,
     pub assists: u16,
 }
 
@@ -76,6 +79,8 @@ impl MatchPerformance {
                 .errors_leading_to_shot
                 .saturating_add(s.errors_leading_to_goal),
             goals: s.goals,
+            credited_goals: 0,
+            score: None,
             assists: s.assists,
         }
     }
@@ -91,8 +96,25 @@ impl MatchPerformance {
                 && goal.stat_type == MatchStatisticType::Goal
                 && !goal.is_auto_goal
         }) {
+            performance.credited_goals += 1;
             performance.set_piece_goals += u16::from(goal.origin.is_set_piece());
             performance.penalties[0] += u16::from(goal.origin == GoalOrigin::Penalty);
+        }
+        if let Some(score) = &raw.score {
+            let home = &score.home_team;
+            let away = &score.away_team;
+            let fielded =
+                |s: &FieldSquad| s.main.contains(&player) || s.substitutes_used.contains(&player);
+            if let Some(side) = [&raw.left_team_players, &raw.right_team_players]
+                .into_iter()
+                .find(|s| fielded(s))
+            {
+                if side.team_id == home.team_id {
+                    performance.score = Some((home.get(), away.get()));
+                } else if side.team_id == away.team_id {
+                    performance.score = Some((away.get(), home.get()));
+                }
+            }
         }
         performance.penalties[1] = performance.penalties[0]
             + raw
