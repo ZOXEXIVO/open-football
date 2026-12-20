@@ -170,7 +170,12 @@ impl Captions {
         recording: &mut Recording,
         states: bool,
     ) {
-        for slot in squad.players.iter().filter(|s| s.shown) {
+        let first_person = view.subject.first_person();
+        for slot in squad
+            .players
+            .iter()
+            .filter(|s| s.visible_from(first_person))
+        {
             let base = slot.root.translation;
             if base.z.abs() > Field::HALF_WIDTH + Actors::PLATE_TOUCHLINE {
                 continue;

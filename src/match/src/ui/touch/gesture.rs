@@ -83,12 +83,16 @@ impl Gesture {
         });
     }
     fn drag(&mut self, index: usize, at: Vec2, view: &mut View) {
+        let single = self.fingers.len() == 1;
         let finger = &mut self.fingers[index];
         let last = finger.at;
+        let pending = finger.tap && view.subject.locked();
         finger.at = at;
         finger.tap &= finger.start.distance(at) <= CameraSubject::TAP_SLOP;
-        if self.fingers.len() == 1 {
-            view.orbit.drag(at - last, &mut view.flight);
+        if single {
+            if !pending || !finger.tap {
+                view.drag(at - if pending { finger.start } else { last });
+            }
         } else if index < 2 {
             let other = self.fingers[1 - index].at;
             let (now, before) = (at.distance(other), last.distance(other));

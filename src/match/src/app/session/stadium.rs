@@ -278,7 +278,13 @@ impl Stadium {
         if drawn.is_some() {
             self.ball.draws.draw(surface, Held::Ground, bind)?;
         }
-        let visible = players.draw(surface, light, samples, view.lineup.on())?;
+        let visible = players.draw(
+            surface,
+            light,
+            samples,
+            view.lineup.on(),
+            view.subject.first_person(),
+        )?;
         players.patches.draw(surface, Held::Squad, bind)?;
         if drawn.is_some() {
             self.ball.patch.draw(surface, Held::Ground, bind)?;

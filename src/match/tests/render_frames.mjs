@@ -57,6 +57,35 @@ test("the page waits for a complete frame and presents it on the next refresh", 
     assert.deepEqual(requests[2], { type: "frame", now: 74, events: [] });
 });
 
+test("right drags keep their path and cancellation never releases a click", t => {
+    const { host, canvas, requests, refresh } = replay(t);
+    canvas.getBoundingClientRect = () => ({ left: 10, top: 20 });
+    canvas.focus = canvas.setPointerCapture = host.audio.wake = () => {};
+    const pointer = (phase, x, buttons) => host.pointer({
+        pointerType: "mouse", pointerId: 1, button: phase === "moved" ? -1 : 2,
+        buttons, clientX: x + 10, clientY: 52, preventDefault() {},
+    }, phase);
+    const at = x => ({ type: "cursor", x, y: 32 });
+    const press = { type: "button", button: 2, pressed: true };
+    pointer("started", 60, 2);
+    pointer("moved", 90, 2);
+    pointer("moved", 60, 2);
+    pointer("ended", 60, 0);
+    pointer("moved", 70, 0);
+    pointer("moved", 80, 0);
+    host.schedule(undefined, assert.fail);
+    refresh(10);
+    assert.deepEqual(requests[0].events, [
+        at(60), press, at(90), at(60), at(60), { ...press, pressed: false }, at(80),
+    ]);
+
+    pointer("started", 20, 2);
+    pointer("canceled", 0, 0);
+    host.schedule(undefined, assert.fail);
+    refresh(26);
+    assert.deepEqual(requests[1].events, [at(20), press, { type: "focus", focused: false }]);
+});
+
 test("the loading screen stays up until the ready image is visible", t => {
     const { host, canvas, shown, refresh } = replay(t);
     const phases = [];

@@ -36,19 +36,94 @@ The viewer SHALL let a viewer orbit the camera around the pitch, zoom the lens, 
 - **THEN** the camera returns to its default position, default zoom, ball-following behavior, and any followed player or free flight is released
 
 ### Requirement: Following an individual player
-The viewer SHALL let a viewer pick out one player on the pitch and have the camera track and visually mark that player until released.
+The viewer SHALL offer an external follow shot for one player at a time. A left-click or tap selects the player for this shot and the viewer SHALL visually mark that player until released.
 
 #### Scenario: Clicking a player
-- **WHEN** the viewer clicks or taps a player's on-screen figure
-- **THEN** the camera smoothly tightens and re-centers onto that player over roughly half a second, and a glowing ring marker appears on the ground beneath him
+- **WHEN** the viewer left-clicks or taps a player's on-screen figure
+- **THEN** the camera smoothly tightens and re-centers onto that player over roughly half a second, and a glowing blue ring marker appears on the ground beneath him
 
 #### Scenario: Releasing the followed player
-- **WHEN** the viewer clicks empty grass, presses Escape, or otherwise takes back manual control of the camera
+- **WHEN** the viewer left-clicks or taps empty grass, presses Escape, or otherwise takes back manual control of the camera
 - **THEN** the camera smoothly widens back out to following the ball over the same rough half-second, and the ring marker disappears
 
 #### Scenario: Followed player leaves the pitch
 - **WHEN** the followed player is substituted off, sent off, or otherwise no longer present
 - **THEN** the camera automatically releases the lock and resumes following the ball
+
+### Requirement: Right-clicking a player selects a first-person view
+The viewer SHALL enter first person on a completed right-click on a visible player of either team, including a goalkeeper. It SHALL use the same on-screen hit areas and overlap rules as external follow. The worker and in-page viewers SHALL give the same result and suppress the canvas context menu.
+
+#### Scenario: Pick a moving player
+- **WHEN** the viewer presses the right button over a player and releases it with only small pointer jitter as play moves on
+- **THEN** the camera switches on release to the player under the initial press if that player is still present
+- **AND** the press alone causes no camera change
+
+#### Scenario: Change perspective or player
+- **WHEN** the viewer right-clicks the player already marked in blue, or right-clicks another visible player from any camera
+- **THEN** the selected player's eyes become the viewpoint, replacing any previous follow, first-person view or free flight
+- **AND** the previous subject has no lingering blue ring or effect on the lens
+
+#### Scenario: Drag across a player
+- **WHEN** a right-button drag starts or ends over a player, even if the pointer returns to its starting point before the next frame
+- **THEN** the drag operates the existing orbit or free-camera aiming control and never selects a player on release
+- **AND** middle-button dragging remains available for the same manual controls
+
+#### Scenario: Miss or cancel a click
+- **WHEN** the viewer right-clicks empty grass or a playback or flight control, or a pending click is canceled by leaving the canvas, losing focus or losing the pointer
+- **THEN** the gesture leaves the current camera selection and playback controls unchanged
+- **AND** a later release cannot complete the canceled click
+
+### Requirement: First-person framing follows the player's eyes
+The viewer SHALL place the camera at the selected player's animated eye level, look in the direction the player's head faces, and keep the horizon level. The player's own figure, name, state label and focus ring SHALL stay out of this view. The camera SHALL preserve the replay's player and ball motion, timing and outcome.
+
+#### Scenario: A defender backpedals and turns
+- **WHEN** a defender retreats facing the play and then looks to one side
+- **THEN** the camera travels backward with the defender and turns with the defender's gaze
+- **AND** the ball can pass out of view when the player looks away
+
+#### Scenario: A keeper dives and recovers
+- **WHEN** the selected keeper crouches, dives, lands and stands up
+- **THEN** the viewpoint follows the change in eye height, stays above the grass and keeps the horizon upright throughout
+- **AND** the keeper's own geometry never blocks the picture
+
+#### Scenario: Watch a nearby challenge
+- **WHEN** another player and the ball are in front of the selected player
+- **THEN** both appear from the player's perspective with the usual lighting and shadows
+- **AND** the viewer can still pick that other player and operate the playback controls
+
+#### Scenario: Pause, zoom and resume
+- **WHEN** the viewer enters first person while paused or pauses, waits for data or reaches full time in first person
+- **THEN** the viewpoint holds still with the player until the replay advances or the viewer changes the camera
+- **AND** wheel or pinch zoom adjusts the field of view within limits while keeping the same eye position and direction
+
+#### Scenario: Seek or cross a clip boundary
+- **WHEN** playback jumps to another time where the selected player is present
+- **THEN** the first picture at the destination uses that player's pose at the new time without sweeping across the gap
+- **AND** the existing transition for a jump between clips still plays
+
+#### Scenario: An automatic shot would take the camera
+- **WHEN** the viewer selects a player during the line-up or a celebration or substitution occurs while the selected player remains in play
+- **THEN** the opening line-up yields on selection and automatic shots leave the selected player's view in control
+
+### Requirement: Leaving a first-person view
+The viewer SHALL release first person when the viewer chooses another camera or the selected player is no longer present. Every released player still in play SHALL immediately return to normal drawing, labeling and selection eligibility.
+
+#### Scenario: Return to the broadcast
+- **WHEN** the viewer presses Escape, left-clicks or taps empty grass, or activates camera reset in first person
+- **THEN** the camera returns to the broadcast with no player selected
+- **AND** reset also restores the default orbit and zoom
+
+#### Scenario: Resume external follow
+- **WHEN** the viewer left-clicks or taps another visible player while in first person
+- **THEN** the external camera follows the newly selected player with the blue ring
+
+#### Scenario: Take manual control
+- **WHEN** the viewer starts an orbit drag or uses a flight control while in first person
+- **THEN** the camera releases the player and orbits the pitch or starts free flight from the current viewpoint, respectively
+
+#### Scenario: The selected player goes off
+- **WHEN** a substitution, dismissal or playback jump leaves the selected player absent
+- **THEN** the camera returns to automatic broadcast coverage without inheriting a replacement player's viewpoint or retaining the old selection
 
 ### Requirement: Substitution camera sequence
 The viewer SHALL show a dedicated close-up camera sequence for a substitution: the incoming player(s)' faces, then a swing to view their names on their backs, then their run onto the pitch, before returning to the broadcast shot.

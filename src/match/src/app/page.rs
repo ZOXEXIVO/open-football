@@ -153,11 +153,11 @@ impl PageInput {
                 y,
                 phase,
             });
+        } else if phase == FingerPhase::Canceled {
+            queue.push(InputEvent::Focus { focused: false });
         } else {
             queue.push(InputEvent::Cursor { x, y });
-            if phase == FingerPhase::Canceled {
-                queue.push(InputEvent::Focus { focused: false });
-            } else if phase != FingerPhase::Moved && event.button() >= 0 {
+            if phase != FingerPhase::Moved && event.button() >= 0 {
                 queue.push(InputEvent::Button {
                     button: event.button() as u16,
                     pressed: phase == FingerPhase::Started,

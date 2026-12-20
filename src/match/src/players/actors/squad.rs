@@ -141,6 +141,11 @@ pub struct PlayerSlot {
 }
 
 impl PlayerSlot {
+    /// Camera visibility is independent of participation in play and shadows.
+    pub(crate) fn visible_from(&self, first_person: Option<u32>) -> bool {
+        self.shown && first_person != Some(self.actor.id)
+    }
+
     fn animate(&mut self, context: &Animate<'_>) {
         let player = &mut self.actor;
         if !self.shown
@@ -505,11 +510,12 @@ impl Players {
 
     fn visible(
         &mut self,
+        first_person: Option<u32>,
         mut draw: impl FnMut(&mut Figure) -> Result<(), JsValue>,
     ) -> Result<usize, JsValue> {
         let mut count = 0;
         for (slot, wearing) in self.squad.players.iter().zip(&mut self.wearing) {
-            if !slot.shown {
+            if !slot.visible_from(first_person) {
                 continue;
             }
             let Some(dressed) = wearing else { continue };
@@ -561,7 +567,7 @@ impl Players {
         program: &Program,
         lineup: bool,
     ) -> Result<usize, JsValue> {
-        self.visible(|figure| figure.shadow(surface, program, lineup))
+        self.visible(None, |figure| figure.shadow(surface, program, lineup))
     }
 
     pub fn draw(
@@ -570,8 +576,11 @@ impl Players {
         light: &Lighting,
         samples: u32,
         lineup: bool,
+        first_person: Option<u32>,
     ) -> Result<usize, JsValue> {
-        self.visible(|figure| figure.draw(surface, light, samples, lineup))
+        self.visible(first_person, |figure| {
+            figure.draw(surface, light, samples, lineup)
+        })
     }
 }
 

@@ -27,6 +27,19 @@ struct Refresh {
     scene: bool,
     labels: bool,
     released: bool,
+    first_person: Option<u32>,
+}
+
+impl Refresh {
+    /// Compare across both commands and tracking. Two players can occupy
+    /// the same spot, so their clip matrices alone cannot identify the view.
+    fn viewpoint(&mut self, first_person: Option<u32>) {
+        if self.first_person != first_person {
+            self.first_person = first_person;
+            self.scene = true;
+            self.labels = true;
+        }
+    }
 }
 
 pub(crate) struct Session {
@@ -355,6 +368,7 @@ impl Frame for Session {
         let dip = self.view.dip;
         self.view
             .frame(self.delta, &self.recording, &self.players.squad);
+        self.refresh.viewpoint(self.view.subject.first_person());
         self.refresh.labels |= dip != self.view.dip;
         self.refresh.scene |= clip != self.view.clip || ring != self.view.ring;
         if !self.refresh.scene {
@@ -386,5 +400,69 @@ impl Frame for Session {
 impl Drop for Session {
     fn drop(&mut self) {
         MemoryBill::hold(Held::Recording, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Squad;
+    use glam::Vec3;
+
+    #[test]
+    fn switching_eyes_on_a_paused_frame_refreshes_visibility_once() {
+        let mut squad = Squad::new([(10, false, true), (20, false, true), (30, true, false)]);
+        for slot in &mut squad.players[..2] {
+            slot.shown = true;
+            slot.dress();
+            slot.root.scale = Vec3::ONE;
+            slot.pose();
+        }
+        let mut refresh = Refresh::default();
+        let mut view = View::default();
+        let replay = Recording::new(Playback::new(10000.));
+        let mut previous = None;
+        for (id, expected) in [
+            (Some(10), vec![20]),
+            (Some(20), vec![10]),
+            (None, vec![10, 20]),
+        ] {
+            match id {
+                Some(id) => view.first_person(id, &squad),
+                None => view.reset(),
+            }
+            if id == Some(10) {
+                // Both players overlap in the displayed frame.
+                let at = view.project(Vec3::Y).unwrap();
+                assert_eq!(view.player_at(at, &squad), Some(20));
+            }
+            view.frame(0.04, &replay, &squad);
+            if id == Some(20) {
+                assert_eq!(previous, Some(view.clip));
+            }
+            previous = Some(view.clip);
+            refresh.viewpoint(view.subject.first_person());
+            assert!(refresh.scene && refresh.labels && !refresh.actors);
+            let visible = |from| {
+                squad
+                    .players
+                    .iter()
+                    .filter(|slot| slot.visible_from(from))
+                    .map(|slot| slot.actor.id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(visible(refresh.first_person), expected);
+            assert_eq!(visible(None), [10, 20]);
+            refresh.scene = false;
+            refresh.labels = false;
+            view.frame(0.04, &replay, &squad);
+            refresh.viewpoint(view.subject.first_person());
+            assert!(!refresh.scene && !refresh.labels);
+            assert_eq!(previous, Some(view.clip));
+            assert_eq!(squad.pose(&replay.playback), 0);
+            assert!(squad.players[..2].iter().all(|slot| {
+                slot.shown && slot.dressed && slot.rig.as_ref().unwrap().revision == 1
+            }));
+        }
     }
 }

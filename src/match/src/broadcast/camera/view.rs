@@ -116,8 +116,13 @@ impl View {
         self.rebuild();
     }
     fn rebuild(&mut self) {
+        let near = if self.subject.first_person().is_some() {
+            0.08
+        } else {
+            0.24
+        };
         self.clip =
-            perspective(self.fov, self.aspect, 0.24, 1000.) * self.pose.to_matrix().inverse();
+            perspective(self.fov, self.aspect, near, 1000.) * self.pose.to_matrix().inverse();
     }
     pub fn eye(&self) -> Vec3 {
         self.pose.translation
@@ -133,14 +138,23 @@ impl View {
         let ndc = clip.truncate() / clip.w;
         Some(Vec2::new(1. + ndc.x, 1. - ndc.y) * 0.5 * self.logical)
     }
-    pub fn pick(&mut self, at: Vec2, squad: &Squad) {
+    pub fn player_at(&self, at: Vec2, squad: &Squad) -> Option<u32> {
+        let first_person = self.subject.first_person();
         let players = squad
             .players
             .iter()
-            .filter(|p| p.shown)
+            .filter(|p| p.visible_from(first_person))
             .map(|p| (p.actor.id, p.root.translation, p.root.scale.y));
-        let hit = CameraSubject::nearest(at, self.eye(), players, |point| self.project(point));
+        CameraSubject::nearest(at, self.eye(), players, |point| self.project(point))
+    }
+    pub fn pick(&mut self, at: Vec2, squad: &Squad) {
+        let hit = self.player_at(at, squad);
         self.subject.pick(hit, &mut self.flight);
+    }
+    pub fn first_person(&mut self, id: u32, squad: &Squad) {
+        if squad.players.iter().any(|p| p.shown && p.actor.id == id) {
+            self.subject.enter(id, &mut self.flight);
+        }
     }
     pub fn track(&mut self, delta: f32, squad: &Squad) {
         self.subject.track(delta, |id| {
@@ -152,10 +166,40 @@ impl View {
         });
     }
     pub fn follow(&mut self, delta: f32, seeked: bool, squad: &Squad) {
-        if let Some(pose) = TvCamera::frame(self, &squad.ball, seeked, delta) {
+        let eyes = self.subject.first_person().and_then(|id| {
+            let pose = Self::eyes(squad, id);
+            if pose.is_none() {
+                self.subject.release();
+            }
+            pose
+        });
+        if let Some(pose) = TvCamera::frame(self, &squad.ball, seeked, delta, eyes) {
             self.pose = pose;
         }
         self.rebuild();
+    }
+
+    fn eyes(squad: &Squad, id: u32) -> Option<Transform> {
+        let player = squad.players.iter().find(|p| p.shown && p.actor.id == id)?;
+        let (position, gaze) = player.rig.as_ref()?.gaze()?;
+        let eye = CameraFlight::bounded(position);
+        // A diving keeper can roll onto his side. Rebuild the horizon from
+        // world up and use the body heading when the face points straight down.
+        let direction = if gaze.y.abs() > CameraFlight::TILT.sin() {
+            let facing = player.root.rotation * Vec3::Z;
+            let horizontal = Vec3::new(facing.x, 0., facing.z).normalize_or(Vec3::Z);
+            horizontal * CameraFlight::TILT.cos()
+                + Vec3::Y * CameraFlight::TILT.sin().copysign(gaze.y)
+        } else {
+            gaze
+        };
+        Some(Transform::from_translation(eye).looking_at(eye + direction, Vec3::Y))
+    }
+    pub fn drag(&mut self, delta: Vec2) {
+        if delta != Vec2::ZERO {
+            self.subject.release();
+            self.orbit.drag(delta, &mut self.flight);
+        }
     }
     pub fn steer(&mut self, keys: &BTreeSet<String>, drive: Vec3, boost: bool, delta: f32) {
         let axis = |plus: &[&str], minus: &[&str]| {
@@ -174,6 +218,7 @@ impl View {
             delta,
         );
         if self.flight.airborne() {
+            self.subject.release();
             self.rebuild();
         }
     }

@@ -189,7 +189,7 @@ impl Stadium {
             daylight.material(gl, m, self.sample_count)
         })?;
         if let Some((figure, _)) = &mut self.players {
-            figure.draw(surface, daylight, self.sample_count, false)?;
+            figure.draw(surface, daylight, self.sample_count, false, None)?;
         }
         if let Some((dome, banks)) = &mut self.stands {
             for bank in banks.visible(eye) {

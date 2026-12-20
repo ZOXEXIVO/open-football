@@ -286,14 +286,19 @@ impl CameraFlight {
             // at full pelt from the first millimetre.
             airborne.position += step.clamp_length_max(1.0) * Self::SPEED * boost * delta;
 
-            let along = Field::HALF_LENGTH + Self::RANGE;
-            let across = Field::HALF_WIDTH + Self::RANGE;
-            airborne.position.x = airborne.position.x.clamp(-along, along);
-            airborne.position.y = airborne.position.y.clamp(Self::HEIGHT.0, Self::HEIGHT.1);
-            airborne.position.z = airborne.position.z.clamp(-across, across);
+            airborne.position = Self::bounded(airborne.position);
         }
 
         *camera = Transform::from_translation(airborne.position).with_rotation(facing);
+    }
+
+    fn bounded(position: Vec3) -> Vec3 {
+        let along = Field::HALF_LENGTH + Self::RANGE;
+        let across = Field::HALF_WIDTH + Self::RANGE;
+        position.clamp(
+            Vec3::new(-along, Self::HEIGHT.0, -across),
+            Vec3::new(along, Self::HEIGHT.1, across),
+        )
     }
 }
 
@@ -505,7 +510,13 @@ impl TvCamera {
         Self::HEIGHT.hypot(Self::rest_reach())
     }
 
-    fn frame(view: &mut View, ball: &BallState, seeked: bool, delta: f32) -> Option<Transform> {
+    fn frame(
+        view: &mut View,
+        ball: &BallState,
+        seeked: bool,
+        delta: f32,
+        eyes: Option<Transform>,
+    ) -> Option<Transform> {
         let View {
             zoom,
             orbit,
@@ -524,7 +535,9 @@ impl TvCamera {
         // The lens. `FOV` is the framing at 1.0; zooming in narrows it. The
         // follow multiplies the wheel rather than moving it — see
         // [`CameraSubject::magnification`].
-        {
+        if eyes.is_some() {
+            *fov = 65_f32.to_radians() / zoom.factor.sqrt();
+        } else {
             let wanted = Self::FOV
                 / (zoom.factor
                     * subject.magnification()
@@ -568,8 +581,8 @@ impl TvCamera {
         // working in the air, and a focus kept warm means landing picks the
         // play up where it is rather than swinging across the ground to find
         // it.
-        if flight.airborne() {
-            return None;
+        if flight.airborne() || eyes.is_some() {
+            return eyes;
         }
 
         // Where the gantry stands for this bearing and height. At rest the

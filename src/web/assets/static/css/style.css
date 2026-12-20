@@ -8164,6 +8164,10 @@ a.fm-seasonstep-arrow:hover {
     line-height: 20px;
 }
 
+.match-hints--mouse {
+    column-gap: 14px;
+}
+
 .match-hint {
     display: inline-flex;
     align-items: center;

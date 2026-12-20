@@ -89,11 +89,19 @@ export class MatchRenderHost {
             }
             return;
         }
-        this.sample("cursor", { type: "cursor", x, y });
+        if (phase === "canceled") {
+            this.queue({ type: "focus", focused: false });
+            return;
+        }
+        const cursor = { type: "cursor", x, y };
+        // A right drag can cross the click threshold and return between frames.
+        if (phase === "moved" && (event.buttons & 2)) {
+            this.queue(cursor);
+        } else {
+            this.sample("cursor", cursor);
+        }
         if (phase !== "moved" && event.button >= 0) {
             this.queue({ type: "button", button: event.button, pressed: phase === "started" });
-        } else if (phase === "canceled") {
-            this.queue({ type: "focus", focused: false });
         }
     }
 

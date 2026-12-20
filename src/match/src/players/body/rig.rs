@@ -113,6 +113,19 @@ impl Rig {
         self.keeper
     }
 
+    /// Midpoint of the eye sockets and the direction the face points in world space.
+    pub(crate) fn gaze(&self) -> Option<(Vec3, Vec3)> {
+        self.previous.as_ref()?;
+        let head = self
+            .bones
+            .iter()
+            .find(|bone| bone.limb() == Limb::Head)?
+            .world;
+        let eye = head.transform_point3(Vec3::new(0., BodyParts::EYES, 0.085));
+        let forward = head.z_axis.truncate().try_normalize()?;
+        eye.is_finite().then_some((eye, forward))
+    }
+
     /// One palette per garment. Each matrix maps from the shared rest mesh
     /// into this player's world space, including build and height.
     pub fn garments(&self) -> [[[f32; 16]; 3]; 2] {
@@ -153,5 +166,48 @@ impl Rig {
             self.revision = self.revision.wrapping_add(1);
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::players::body::Carriage;
+
+    #[test]
+    fn gaze_uses_the_current_head_through_a_retreat_and_a_diving_save() {
+        let mut rig = Rig::new(false);
+        assert!(rig.gaze().is_none());
+        let mut gait = Gait::resting();
+        let mut root = Mat4::from_scale(Vec3::new(0.9, 1.08, 0.9));
+        rig.place(root, &gait);
+        let (standing, ahead) = rig.gaze().unwrap();
+        gait.look = 0.7;
+        root.w_axis.z -= 2.;
+        rig.place(root, &gait);
+        let (retreat, turned) = rig.gaze().unwrap();
+        assert!(retreat.z < standing.z - 1.9);
+        assert!(turned.z > 0. && turned.dot(ahead) < 0.95);
+
+        rig = Rig::new(true);
+        assert!(rig.gaze().is_none());
+        gait.keeper = 1.;
+        gait.set = 1.;
+        rig.place(root, &gait);
+        let (crouch, _) = rig.gaze().unwrap();
+        assert!(crouch.y < standing.y);
+        gait.dive = 1.;
+        for scale in [0.93, 1.05] {
+            let dive =
+                Mat4::from_scale(Vec3::splat(scale)) * Carriage::placed(0.2, 1.3, 0.1).to_matrix();
+            rig.place(dive, &gait);
+            let head = dive * Physique::head(&gait, &Posture::of(&gait)).to_matrix();
+            let (eye, forward) = rig.gaze().unwrap();
+            assert!(eye.y < crouch.y);
+            assert!(eye.distance(head.transform_point3(Vec3::new(0., 0.13, 0.085))) < 1e-5);
+            assert!(forward.dot(head.transform_vector3(Vec3::Z).normalize()) > 0.99999);
+        }
+        rig.place(Mat4::from_translation(Vec3::NAN), &gait);
+        assert!(rig.gaze().is_none());
     }
 }

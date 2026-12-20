@@ -113,11 +113,17 @@ impl Bar {
     }
 }
 
+struct RightPress {
+    start: Vec2,
+    player: Option<u32>,
+}
+
 pub struct Controls {
     bar: Bar,
     cursor: Option<Vec2>,
     captured: Option<(Action, Option<u64>)>,
     clicked: Option<Action>,
+    right: Option<RightPress>,
     drag: u8,
     shifts: u8,
     pub states: bool,
@@ -133,6 +139,7 @@ impl Default for Controls {
             cursor: None,
             captured: None,
             clicked: None,
+            right: None,
             drag: 0,
             shifts: 0,
             states: true,
@@ -145,6 +152,8 @@ impl Default for Controls {
 }
 
 impl Controls {
+    const CLICK_SLOP: f32 = 5.;
+
     pub fn layout(&mut self, canvas: &mut Overlay, config: &ViewerConfig, captions: &Captions) {
         self.bar.fit(canvas, config, &captions.clock);
     }
@@ -175,6 +184,7 @@ impl Controls {
             match *event {
                 InputEvent::Focus { focused: false } => {
                     self.cursor = None;
+                    self.right = None;
                     self.captured = None;
                     self.drag = 0;
                     self.shifts = 0;
@@ -182,15 +192,13 @@ impl Controls {
                 }
                 InputEvent::Cursor { x, y } => {
                     let at = Vec2::new(x, y);
-                    if let Some(last) = self.cursor
-                        && self.drag != 0
-                    {
-                        view.orbit.drag(at - last, &mut view.flight);
-                    }
-                    self.cursor = Some(at);
+                    self.motion(at, view);
                     self.scrub(None, at, recording);
                 }
-                InputEvent::Leave => self.cursor = None,
+                InputEvent::Leave => {
+                    self.cursor = None;
+                    self.right = None;
+                }
                 InputEvent::Button { button: 0, pressed } => {
                     if pressed {
                         if let Some(at) = self.cursor {
@@ -203,14 +211,7 @@ impl Controls {
                 InputEvent::Button {
                     button: button @ (1 | 2),
                     pressed,
-                } => {
-                    if pressed {
-                        self.drag |= 1 << button;
-                    } else {
-                        self.drag &= !(1 << button);
-                        view.orbit.settle(&view.flight);
-                    }
-                }
+                } => self.camera_button(button, pressed, view, squad),
                 InputEvent::Wheel { y, pixels, .. } => view.wheel(y, pixels),
                 InputEvent::Key {
                     ref code, pressed, ..
@@ -234,7 +235,64 @@ impl Controls {
         let drive = self.gesture.drive(view.logical);
         view.steer(&input.keys, drive.push, drive.boost, delta);
     }
+
+    fn motion(&mut self, at: Vec2, view: &mut View) {
+        let last = self.cursor.replace(at);
+        if let Some(press) = &self.right {
+            let delta = at - press.start;
+            if delta.length() <= Self::CLICK_SLOP {
+                if !Self::inside(at, view.logical) {
+                    self.right = None;
+                }
+                return;
+            }
+            // Commit the whole drag once, including movement within the tolerance.
+            self.right = None;
+            self.drag |= 1 << 2;
+            view.drag(delta);
+        } else if let Some(last) = last
+            && self.drag != 0
+        {
+            view.drag(at - last);
+        }
+    }
+
+    fn inside(at: Vec2, size: Vec2) -> bool {
+        at.cmpge(Vec2::ZERO).all() && at.cmplt(size).all()
+    }
+
+    fn camera_button(&mut self, button: u16, pressed: bool, view: &mut View, squad: &Squad) {
+        if pressed {
+            if button == 2 && self.drag == 0 {
+                if let Some(at) = self.cursor
+                    && Self::inside(at, view.logical)
+                    && self.captured.is_none()
+                    && self.bar.hit(at).is_none()
+                    && !self.gesture.furniture(view.logical, at)
+                {
+                    self.right = Some(RightPress {
+                        start: at,
+                        player: view.player_at(at, squad),
+                    });
+                }
+            } else {
+                self.right = None;
+                self.drag |= 1 << button;
+            }
+        } else if button == 2 && self.right.is_some() {
+            if let Some(id) = self.right.take().and_then(|press| press.player) {
+                view.first_person(id, squad);
+            }
+        } else if self.drag & (1 << button) != 0 {
+            self.drag &= !(1 << button);
+            view.orbit.settle(&view.flight);
+        }
+    }
+
     fn key(&mut self, code: &str, pressed: bool, view: &mut View, recording: &mut Recording) {
+        if pressed {
+            self.right = None;
+        }
         match code {
             "ShiftLeft" | "ShiftRight" => {
                 let key = if code == "ShiftLeft" { 1 } else { 2 };
@@ -259,6 +317,7 @@ impl Controls {
         squad: &Squad,
         recording: &mut Recording,
     ) {
+        self.right = None;
         let Some(action) = self.bar.hit(at) else {
             if id.is_none() && !self.gesture.furniture(view.logical, at) {
                 view.pick(at, squad);

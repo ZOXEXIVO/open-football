@@ -15,14 +15,20 @@ use crate::players::body::Physique;
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, TAU};
 
+#[derive(Clone, Copy)]
+enum Selection {
+    Follow(u32),
+    FirstPerson(u32),
+}
+
 /// The player the camera has been asked to follow.
 ///
 /// The roster id stays fixed through substitutions and detail changes.
 #[derive(Default)]
 pub struct CameraSubject {
     /// Who — or `None` when the shot belongs to the ball again.
-    locked: Option<u32>,
-    /// Where he is standing, refreshed by [`Self::settle`] once the bodies
+    locked: Option<Selection>,
+    /// Where he is standing, refreshed by [`Self::track`] once the bodies
     /// have been placed.
     at: Vec3,
     /// How far the shot has tightened onto him, 0..1.
@@ -65,7 +71,7 @@ impl CameraSubject {
 
     /// Where the camera should be pointed, or `None` while the ball has it.
     pub fn target(&self) -> Option<Vec3> {
-        self.locked.map(|_| self.at)
+        matches!(self.locked, Some(Selection::Follow(_))).then_some(self.at)
     }
 
     /// How far the shot has closed, 0..1. Every framing constant the locked
@@ -146,24 +152,39 @@ impl CameraSubject {
     }
 
     pub(super) fn pick(&mut self, hit: Option<u32>, flight: &mut CameraFlight) {
-        self.locked = hit;
+        self.locked = hit.map(Selection::Follow);
         if hit.is_some() {
             flight.land();
         }
     }
 
+    pub(super) fn enter(&mut self, id: u32, flight: &mut CameraFlight) {
+        flight.land();
+        self.locked = Some(Selection::FirstPerson(id));
+        self.grip = 0.;
+    }
+
+    pub fn first_person(&self) -> Option<u32> {
+        match self.locked {
+            Some(Selection::FirstPerson(id)) => Some(id),
+            _ => None,
+        }
+    }
+
     pub fn id(&self) -> Option<u32> {
-        self.locked
+        self.locked.map(|selection| match selection {
+            Selection::Follow(id) | Selection::FirstPerson(id) => id,
+        })
     }
 
     pub(super) fn track(&mut self, delta: f32, position: impl FnOnce(u32) -> Option<Vec3>) {
-        if let Some(id) = self.locked {
+        if let Some(id) = self.id() {
             match position(id) {
                 Some(at) => self.at = at,
                 None => self.release(),
             }
         }
-        let wanted = f32::from(self.locked());
+        let wanted = f32::from(self.target().is_some());
         self.grip = Grip::toward(self.grip, wanted, Self::CLOSE_TIME, delta);
     }
 }

@@ -1,6 +1,7 @@
 use super::*;
 use crate::app::input::InputQueue;
 use crate::recording::playback::Playback;
+use glam::Vec3;
 
 struct Pointer {
     controls: Controls,
@@ -22,6 +23,40 @@ impl Pointer {
             squad: Squad::default(),
             recording: Recording::new(Playback::new(10000.)),
         }
+    }
+    fn pitch() -> (Self, Vec2) {
+        let mut p = Self::new();
+        p.squad = Squad::new([(10, false, true), (20, true, false)]);
+        p.squad.players[1].root.translation = Vec3::new(8., 0., 10.);
+        for player in &mut p.squad.players {
+            player.shown = true;
+            player.dress();
+            player.pose();
+        }
+        p.view.resize(Vec2::new(800., 450.), 1600, 900);
+        p.view.follow(0., true, &p.squad);
+        let at = p.view.project(Vec3::Y).unwrap();
+        (p, at)
+    }
+    fn cursor(at: Vec2) -> InputEvent {
+        InputEvent::Cursor { x: at.x, y: at.y }
+    }
+    fn button(button: u16, pressed: bool) -> InputEvent {
+        InputEvent::Button { button, pressed }
+    }
+    fn click(&mut self, button: u16, at: Vec2) {
+        self.run([
+            Self::cursor(at),
+            Self::button(button, true),
+            Self::button(button, false),
+        ]);
+    }
+    fn through_eyes() -> Self {
+        let (mut p, at) = Self::pitch();
+        p.click(2, at);
+        p.view.frame(0.04, &p.recording, &p.squad);
+        assert_eq!(p.view.subject.first_person(), Some(10));
+        p
     }
     fn run(&mut self, events: impl IntoIterator<Item = InputEvent>) {
         let queue = InputQueue::default();
@@ -147,7 +182,6 @@ fn key(code: &str, pressed: bool) -> InputEvent {
 #[test]
 fn the_drawn_bounds_and_gestures_survive_resize_and_fullscreen() {
     use FingerPhase::{Canceled, Ended, Moved, Started};
-    use glam::Vec3;
     let mut p = Pointer::new();
     p.squad = Squad::new([(10, false, true)]);
     p.squad.players[0].shown = true;
@@ -252,4 +286,176 @@ fn transport_actions_and_keyboard_edges_are_consumed_once() {
     assert!(p.controls.muted);
     assert_eq!(p.recording.playback.playing, before);
     assert_eq!(p.recording.playback.speed, 1.);
+}
+
+#[test]
+fn right_click_remembers_the_player_under_the_press() {
+    let (mut p, at) = Pointer::pitch();
+    p.run([Pointer::cursor(at), Pointer::button(2, true)]);
+    assert!(!p.view.moved());
+    p.squad.players[0].root.translation.x += 8.;
+    p.squad.players[1].root.translation = Vec3::ZERO;
+    p.run([
+        Pointer::cursor(at + Vec2::new(3., 4.)),
+        Pointer::button(2, false),
+    ]);
+    assert_eq!(p.view.subject.first_person(), Some(10));
+    assert_eq!(p.view.orbit.bearing, 0.);
+    p.click(2, Vec2::new(25., 250.));
+    assert_eq!(p.view.subject.first_person(), Some(10));
+    p.click(2, at);
+    assert_eq!(p.view.subject.first_person(), Some(20));
+}
+
+#[test]
+fn right_drag_uses_the_whole_displacement_and_cannot_turn_back_into_a_click() {
+    let (mut p, at) = Pointer::pitch();
+    p.run([
+        Pointer::cursor(at),
+        Pointer::button(2, true),
+        Pointer::cursor(at + Vec2::X * 4.),
+    ]);
+    assert!(!p.view.moved());
+    p.run([Pointer::cursor(at + Vec2::X * 6.)]);
+    assert!((p.view.orbit.bearing - 0.036).abs() < 1e-5);
+    p.run([Pointer::cursor(at), Pointer::button(2, false)]);
+    assert!(!p.view.moved());
+    p.run([
+        Pointer::cursor(at),
+        Pointer::button(1, true),
+        Pointer::cursor(at + Vec2::X),
+    ]);
+    assert!((p.view.orbit.bearing - 0.006).abs() < 1e-5);
+    p.run([Pointer::button(1, false)]);
+    assert!(!p.view.subject.locked());
+}
+
+#[test]
+fn canceled_and_obscured_right_clicks_do_not_select_or_activate_controls() {
+    let (mut p, at) = Pointer::pitch();
+    for cancel in [
+        InputEvent::Leave,
+        InputEvent::Focus { focused: false },
+        key("Escape", true),
+    ] {
+        p.run([
+            Pointer::cursor(at),
+            Pointer::button(2, true),
+            cancel,
+            Pointer::cursor(at),
+            Pointer::button(2, false),
+        ]);
+        assert!(!p.view.moved());
+    }
+    p.run([Pointer::cursor(at), Pointer::button(2, true)]);
+    p.squad.players[0].shown = false;
+    p.run([Pointer::button(2, false)]);
+    assert!(!p.view.moved());
+    p.squad.players[0].shown = true;
+    p.controls.bar.boxes[0] = Bounds::centered(at, 40., 20.);
+    let playing = p.recording.playback.playing;
+    p.click(2, at);
+    assert_eq!(p.recording.playback.playing, playing);
+    assert!(!p.view.moved());
+    p.controls.bar.boxes[0] = Bounds::default();
+    p.view.logical.y = at.y + 10.;
+    p.click(2, at);
+    assert!(!p.view.moved());
+}
+
+#[test]
+fn right_click_replaces_external_follow_or_flight() {
+    let (mut p, at) = Pointer::pitch();
+    p.click(0, at);
+    p.view.frame(0.6, &p.recording, &p.squad);
+    assert_eq!(p.view.subject.id(), Some(10));
+    assert!(p.view.ring.is_some());
+    assert_eq!(p.view.subject.grip(), 1.);
+    let player = p.view.project(Vec3::Y).unwrap();
+    p.click(2, player);
+    p.view.frame(0.04, &p.recording, &p.squad);
+    assert_eq!(p.view.subject.first_person(), Some(10));
+    assert!(p.view.ring.is_none());
+    assert_eq!(p.view.subject.grip(), 0.);
+    p.view.reset();
+    p.view.frame(0.04, &p.recording, &p.squad);
+    p.run([key("KeyW", true)]);
+    p.run([key("KeyW", false)]);
+    assert!(p.view.flight.airborne());
+    p.click(2, p.view.project(Vec3::Y).unwrap());
+    assert_eq!(p.view.subject.first_person(), Some(10));
+    assert!(!p.view.flight.airborne());
+}
+
+#[test]
+fn primary_picks_escape_and_reset_leave_first_person() {
+    let mut p = Pointer::through_eyes();
+    let at = p
+        .view
+        .project(p.squad.players[1].root.translation + Vec3::Y)
+        .unwrap();
+    p.click(0, at);
+    p.view.frame(0.04, &p.recording, &p.squad);
+    assert_eq!(p.view.subject.id(), Some(20));
+    assert!(p.view.subject.first_person().is_none() && p.view.ring.is_some());
+
+    for action in 0..3 {
+        let mut p = Pointer::through_eyes();
+        p.view.wheel(4., false);
+        match action {
+            0 => p.run([key("Escape", true)]),
+            1 => p.click(0, Vec2::new(32., 320.)),
+            _ => {
+                p.controls.bar.boxes[Action::Camera as usize] =
+                    Bounds::centered(Pointer::OFF, 40., 20.);
+                p.click(0, Pointer::OFF);
+                assert_eq!(p.view.zoom.factor, 1.);
+            }
+        }
+        p.view.frame(0.04, &p.recording, &p.squad);
+        assert!(!p.view.subject.locked() && p.view.ring.is_none());
+        assert!(p.view.eye().distance(View::default().eye()) < 1e-4);
+    }
+}
+
+#[test]
+fn orbit_and_flight_take_control_while_pinch_keeps_the_same_eyes() {
+    use FingerPhase::{Ended, Moved, Started};
+    let at = Pointer::OFF;
+    for button in [1, 2] {
+        let mut p = Pointer::through_eyes();
+        p.run([
+            Pointer::cursor(at),
+            Pointer::button(button, true),
+            Pointer::cursor(at + Vec2::X * 50.),
+            Pointer::button(button, false),
+        ]);
+        assert!(!p.view.subject.locked() && p.view.orbit.bearing > 0.2);
+    }
+    let mut p = Pointer::through_eyes();
+    let from = p.view.pose;
+    p.run([
+        touch(1, at, Started),
+        touch(1, at + Vec2::X, Moved),
+        touch(2, at + Vec2::X * 40., Started),
+        touch(2, at + Vec2::X * 100., Moved),
+        touch(2, at, Ended),
+        touch(1, at, Ended),
+    ]);
+    p.view.frame(0.04, &p.recording, &p.squad);
+    assert!(p.view.zoom.factor > 2. && p.view.fov < 65_f32.to_radians());
+    assert_eq!(p.view.pose, from);
+    p.run([
+        touch(1, at, Started),
+        touch(1, at + Vec2::X * 50., Moved),
+        touch(1, at, Ended),
+    ]);
+    assert!(!p.view.subject.locked() && p.view.orbit.bearing > 0.2);
+
+    let mut p = Pointer::through_eyes();
+    let next = p.view.eye() + p.view.forward() * (26. * 0.04);
+    p.run([key("KeyW", true)]);
+    p.view.frame(0.04, &p.recording, &p.squad);
+    assert!(p.view.flight.airborne() && !p.view.subject.locked());
+    assert!(p.view.eye().distance(next) < 1e-5);
 }
