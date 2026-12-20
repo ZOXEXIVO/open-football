@@ -221,3 +221,48 @@ The opt-in report SHALL distinguish the alternatives known at the decision from 
 - **WHEN** two runs produce different proportions of cover and starting roles
 - **THEN** the comparison reports decisions and actual football by role gain, alternative and move type with denominators for each stage
 - **AND** a missing cause remains unknown and cannot establish a refusal based on level
+
+### Requirement: A standout can be traced from the field to the next decision
+
+The opt-in report SHALL distinguish the verified youth performance, senior staff review, editorial decision, covered scouts with relevant openings, private follow-ups, independent observations and subsequent minutes. It SHALL keep the original fixture identity through changes of squad and distinguish a pass from missing information.
+
+#### Scenario: A visible result yields no public pursuit
+
+- **WHEN** one exceptional match triggers an internal review and a private scouting enquiry but no offer
+- **THEN** the report shows which decisions occurred, their evidence and the next step or reason for stopping, even with zero publicly interested clubs
+
+### Requirement: The census follows isolated appearances and players with no regular fixtures
+
+The opt-in report SHALL follow players from arrival, first senior appearance or loss of a viable playing programme, including those who receive no review, listing or offer. It SHALL retain the existing complete zero-appearance cohort and separately identify a sole substitute appearance, subsequent brief entries, repeated starts and sustained minutes. It SHALL distinguish actual play at the owner, borrower and later clubs from youth and other senior football. It SHALL show opportunities remaining, eligible omissions, reasons for holds, time to the next appearance and start, review decisions and missing observations.
+
+#### Scenario: An entry near the final whistle
+
+- **WHEN** a substitute enters once for zero completed minutes and never starts
+- **THEN** the report shows one appearance, zero positive minutes and zero starts, and keeps him visible in the isolated-appearance follow-up
+- **AND** a player observed only until the day of his debut remains distinguishable from one who missed ten subsequent eligible fixtures
+
+#### Scenario: The regular squad has no matches
+
+- **WHEN** a goalkeeper plays one youth match as a guest while his regular squad has no programme
+- **THEN** the report identifies both facts, separates real absences and preserves his case even if no loan search began
+
+### Requirement: The census explains where a domestic or foreign opportunity ended
+
+For each owner, player and registration period the report SHALL distinguish the grounds for authority or protection, advertised and authorised costs, reachable markets, actual enquiries, scouting decisions, visits, assessed duties, offers, responses, registrations and delivered minutes. It SHALL separate independent borrower searches from invitations, distinguish previous market contacts from new ones, identify the first observed obstacle and report subsequent progress. Distinct participants, jobs, negotiations and spells SHALL be countable separately from repeated checks. An unobserved step SHALL remain unknown.
+
+#### Scenario: A player is visible abroad and has no public interest
+
+- **WHEN** three foreign clubs each evaluate him five times, one books a private visit and none advances to a public pursuit
+- **THEN** the report shows three distinct evaluating clubs, fifteen evaluations, one booking and no public interest
+- **AND** a missing assessment is distinguishable from a poor assessment, a genuine lack of fixtures, a parent hold and a financial refusal
+
+#### Scenario: Two paths lead to one deal
+
+- **WHEN** a private enquiry and a parent recommendation lead to the same registration after a fee revision
+- **THEN** the report preserves both origins and the change in terms, counts the deal and subsequent starts once and distinguishes waived fees from full salary support
+
+#### Scenario: A higher transfer count hides worse access to football
+
+- **WHEN** a candidate build registers more loans but fewer previously blocked keepers play, or removes credible opportunities for other players
+- **THEN** the matched report exposes those losses alongside gains, with counts and denominators by seed, position, arrival route, market and funding
+- **AND** a change in observers or worker count leaves decisions, finances, team sheets and random draws unchanged

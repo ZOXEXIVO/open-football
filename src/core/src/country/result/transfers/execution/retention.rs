@@ -122,10 +122,10 @@ impl TransferExecutor {
         };
         let purchase = sale.personal_terms.as_ref()?;
         let available_share = LoanBack::available_share(seller_country, seller, player, day);
-        let windows_open = [seller_country, owner_country].iter().all(|c| {
-            TransferWindowManager::for_country(c.id, &c.code, day).is_window_open(c.id, day)
-        });
-        if !windows_open
+        // Only the permanent purchase needs a registration window.
+        let calendar =
+            TransferWindowManager::for_country(owner_country.id, &owner_country.code, day);
+        if !calendar.is_window_open(owner_country.id, day)
             || back.agreed_on.is_none_or(|agreed| agreed > day)
             || day >= back.until
             || back.country != seller_country.id

@@ -127,7 +127,7 @@ impl LoanPromise {
         }
         if let Some(job) = terms.loan_job {
             let request = terms.placement_request.ok_or(Consent)?;
-            let permission = request.preference.ok_or(Consent)?;
+            request.preference.ok_or(Consent)?;
             if p.plan()
                 .and_then(|v| v.owner)
                 .is_some_and(|id| id != parent.id)
@@ -152,7 +152,7 @@ impl LoanPromise {
                 return Err(Requirement);
             }
             let preference = p.mind.career.history.preference.ok_or(Consent)?;
-            if permission.expires < date || preference.expires < date || date >= job.term.end {
+            if date >= job.term.end {
                 return Err(Expired);
             }
             PlacementRequest::check(Some(request), terms).ok_or(Requirement)?;
@@ -160,7 +160,9 @@ impl LoanPromise {
             // lengthen the permission attached to this version.
             let live = request.continuing(parent.id, p, date).ok_or(Consent)?;
             let remaining = LoanTerm {
-                start: date,
+                // New preferences can still rule out the duty. The earlier
+                // search deadline does not set a second registration date.
+                start: job.term.start.max(preference.offered),
                 end: job.term.end,
             };
             return live
@@ -969,7 +971,7 @@ impl<'a> LoanFootballBoard<'a> {
         }
         let room = self
             .room
-            .get_or_init(|| ArrivalRoom::read(self.country, self.club, 0, self.term));
+            .get_or_init(|| ArrivalRoom::read(self.country, self.club, 0, self.term).for_loan());
         let (wage, per_start) = support.split(
             salary,
             f32::from(self.team.reputation.world) / 10000.0,
@@ -1748,12 +1750,12 @@ impl ArrivalProjection {
         term: ArrivalTerm,
     ) -> bool {
         let (fee, wage) = Self::arrival_cost(offer, is_loan, foreign);
-        (!is_loan || offer.honours_retention())
-            && ArrivalRoom::for_team(country, club, candidate.id, term, offer.youth_team()).admits(
-                candidate.nationality,
-                fee,
-                wage,
-            )
+        let room = ArrivalRoom::for_team(country, club, candidate.id, term, offer.youth_team());
+        if is_loan {
+            offer.honours_retention() && room.for_loan().admits(candidate.nationality, fee, wage)
+        } else {
+            room.admits(candidate.nationality, fee, wage)
+        }
     }
 
     pub(crate) fn prepare_during(
@@ -2821,7 +2823,7 @@ mod tests {
     }
 
     #[test]
-    fn a_second_offer_cannot_promise_the_first_keepers_minutes_money_or_registration() {
+    fn a_loan_reserves_minutes_and_money_but_leaves_the_foreign_slot_free() {
         let date = TestDate::today();
         let keepers = (11..=12)
             .map(|id| {
@@ -2897,13 +2899,7 @@ mod tests {
             )
             .map(|offer| offer.role);
             assert!(share + second.map_or(0.0, |r| r.share) <= 1.0);
-            assert!(!ClubView::can_reserve_arrival(
-                &country,
-                2,
-                12,
-                Some(9),
-                0.0
-            ));
+            assert!(ClubView::can_reserve_arrival(&country, 2, 12, Some(9), 0.0));
             assert!(!ClubView::can_reserve_arrival(
                 &country,
                 2,

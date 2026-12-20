@@ -35,7 +35,6 @@ use crate::club::team::squad::SquadAssetContext;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
 use crate::transfers::deal::reason::TransferReason;
-use crate::transfers::gate::fit::{ForeignSlotCount, SquadRegistrationLimits};
 use crate::transfers::loan::interest::{
     BorrowerTaste, GroupPressure, InterestDraw, LoanCandidateProfile,
 };
@@ -69,7 +68,6 @@ struct LoanListing {
     placement: Option<PlacementRequest>,
     player_id: u32,
     club_id: u32,
-    /// His passport — what the borrower's registration quota counts.
     nationality_country_id: u32,
     asking_price: f64,
     ability: u8,
@@ -516,7 +514,6 @@ impl LoanBoard {
 /// the pass: the scan only stages actions, so the negotiation set is frozen.
 struct LoanScanLoad {
     pending_loans: FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>>,
-    pending_foreign: FxHashMap<u32, u32>,
     active_counts: FxHashMap<u32, u32>,
     active_pairs: FxHashSet<(u32, u32)>,
 }
@@ -550,10 +547,6 @@ struct BorrowerScan<'a> {
     borrower_league_rep: u16,
     borrower_profile: Option<LoanBorrowerProfile>,
     taste: BorrowerTaste,
-    /// The club's position under its league's foreigner quota, and the
-    /// slots its in-flight loan approaches have already spent.
-    foreign_slots: ForeignSlotCount,
-    pending_foreign: u32,
     /// What the club has actually asked for — the band, not just the
     /// shirt, so a request for a first-team defender does not read as an
     /// invitation for anybody who plays there.
@@ -660,9 +653,6 @@ impl<'a> BorrowerScan<'a> {
             })
             .cloned()
             .collect();
-        let foreign_slots =
-            SquadRegistrationLimits::new(country.id, &country.regulations).count(club);
-        let pending_foreign = load.pending_foreign.get(&club.id).copied().unwrap_or(0);
 
         Some(BorrowerScan {
             country,
@@ -686,8 +676,6 @@ impl<'a> BorrowerScan<'a> {
             borrower_league_rep,
             borrower_profile,
             taste,
-            foreign_slots,
-            pending_foreign,
             open_requests,
             active_pairs: &load.active_pairs,
         })
@@ -788,9 +776,6 @@ impl<'a> BorrowerScan<'a> {
             best_here: self.borrower_depth.best_in_group(group),
             clearly_better_ahead: self.borrower_depth.clearly_better_ahead(group, level),
             need: pay.interest(self.need_for(l, group, level, request), minutes.away),
-            slot_room: self
-                .foreign_slots
-                .room_after(l.nationality_country_id, self.pending_foreign),
             mid_season_window: self.mid_season_window,
             candidate: level,
             is_development: development,
@@ -1248,12 +1233,16 @@ impl LoanScanCommit {
                 offer.personal_terms.is_some()
                     && LoanRefusal::permits(country, look.parent, look.player, &offer, date),
                 || {
-                    ClubView::can_reserve_arrival_during(
+                    ClubView::can_fund_loan(
                         country,
                         action.club_id,
                         action.player_id,
-                        None,
                         action.offer_amount,
+                        offer
+                            .personal_terms
+                            .as_ref()
+                            .and_then(|terms| terms.borrower_wage)
+                            .unwrap_or(0),
                         ArrivalTerm::offer(&offer, true, date),
                     )
                 },
@@ -1453,7 +1442,6 @@ impl LoanMarketScan {
 
         let load = LoanScanLoad {
             pending_loans: LoanPipeline::pending_incoming_loans_by_club(country, date),
-            pending_foreign: LoanPipeline::pending_foreign_registrations_by_club(country),
             active_counts: country.transfer_market.active_negotiation_counts(),
             active_pairs: country.transfer_market.active_negotiation_pairs(),
         };

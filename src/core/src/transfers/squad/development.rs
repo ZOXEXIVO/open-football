@@ -11,7 +11,6 @@ use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
 use crate::club::staff::coach::projection::BorrowerPlayingTime;
 use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::TransferListingType;
-use crate::transfers::TransferWindowManager;
 use crate::transfers::deal::offer::ArrivalTerm;
 use crate::transfers::loan::observation::{LoanCheck, LoanLook, LoanRoute};
 use crate::transfers::loan::{BorrowerPositionDepth, LoanMoney, LoanPipeline, LoanSupport};
@@ -141,22 +140,19 @@ impl Borrower {
         bookings: Option<&BorrowerBookings>,
         market: &DevelopmentMarket,
         date: NaiveDate,
-        registration_from: NaiveDate,
     ) -> Option<Self> {
         let team = club.teams.main()?;
         let league = team.league_id?;
         let end = LoanPipeline::league_season_end(Some(league), country, date);
-        if end <= registration_from {
+        if end <= date {
             return None;
         }
         let term = ArrivalTerm {
-            start: registration_from,
+            start: date,
             end: Some(end),
         };
-        let room = ArrivalRoom::with_loans(country, club, 0, term, market.loans_at(club.id), None);
-        if !room.admits(0, 0.0, 0) {
-            return None;
-        }
+        let room = ArrivalRoom::with_loans(country, club, 0, term, market.loans_at(club.id), None)
+            .for_loan();
         let mut levels: [Vec<u8>; Group::COUNT] = Default::default();
         let mut jobs = Vacancies::read(country, team, term, date);
         if let Some(bookings) = bookings {
@@ -413,22 +409,12 @@ impl DevelopmentMarket {
         // club can read its own remaining room from the same commitments.
         let readings: Vec<_> = countries
             .into_par_iter()
-            .filter_map(|country| {
-                let registration_from =
-                    TransferWindowManager::for_country(country.id, &country.code, date)
-                        .next_registration_open_date(country.id, date)?;
+            .map(|country| {
                 let borrowers: Vec<_> = country
                     .clubs
                     .par_iter()
                     .filter_map(|club| {
-                        Borrower::read(
-                            country,
-                            club,
-                            bookings.get(&club.id),
-                            &market,
-                            date,
-                            registration_from,
-                        )
+                        Borrower::read(country, club, bookings.get(&club.id), &market, date)
                     })
                     .collect();
                 let active = country.transfer_market.active_negotiation_counts();
@@ -441,7 +427,7 @@ impl DevelopmentMarket {
                     })
                     .map(|club| club.id)
                     .collect();
-                Some((country.id, borrowers, unavailable))
+                (country.id, borrowers, unavailable)
             })
             .collect();
         for (country_id, borrowers, unavailable) in readings {
@@ -1033,7 +1019,7 @@ impl<'a> DevelopmentCapacity<'a> {
                         c.clubs
                             .iter()
                             .find(|club| club.id == b.id)
-                            .map(|club| ArrivalRoom::read(c, club, 0, b.term))
+                            .map(|club| ArrivalRoom::read(c, club, 0, b.term).for_loan())
                     })
                     .unwrap_or(b.room);
                 let mut through = b.term.end?;
@@ -1310,7 +1296,7 @@ mod tests {
     }
 
     #[test]
-    fn a_development_place_requires_room_for_this_players_passport_and_loan_wage() {
+    fn a_loan_needs_wage_room_even_though_passport_limits_do_not_apply() {
         use crate::shared::{Currency, CurrencyValue};
         let date = TestDate::today();
         let incumbent = TestPlayer::new(9).country_id(7).build();
@@ -1326,12 +1312,12 @@ mod tests {
             capacity.external_place(Group::Goalkeeper, 100, passport, wage, 0.0)
         };
         assert!(can_place(&country, 1, 10_000));
-        assert!(!can_place(&country, 7, 10_000));
+        assert!(can_place(&country, 7, 10_000));
         assert!(!can_place(&country, 1, 2_000_000));
     }
 
     #[test]
-    fn an_open_registration_window_precedes_a_borrower_that_must_wait() {
+    fn borrowers_with_different_windows_can_register_on_the_same_day() {
         let date = NaiveDate::from_ymd_opt(2026, 8, 21).unwrap();
         let home = TestCountry::new(1)
             .code("es")
@@ -1359,10 +1345,9 @@ mod tests {
         let choices =
             capacity.likely_destinations(Group::Goalkeeper, 100, home.id, 0, 0.0, &original);
         let first = choices[0].unwrap();
-        assert_eq!((first.club, first.available_from), (50, date));
         let next = choices[1].unwrap();
-        assert_eq!(next.club, 2);
-        assert!(next.available_from > date && next.available_from < next.through);
+        assert!(matches!((first.club, next.club), (2, 50) | (50, 2)));
+        assert_eq!((first.available_from, next.available_from), (date, date));
     }
 
     #[test]

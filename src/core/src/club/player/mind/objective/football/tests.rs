@@ -433,7 +433,7 @@ fn a_failed_round_opens_a_lower_level_before_short_cover() {
 }
 
 #[test]
-fn a_bid_and_medical_do_not_revoke_or_extend_the_dated_player_choice() {
+fn a_pending_bid_keeps_its_choice_without_extending_the_search() {
     use crate::PlayerStatusType;
     let (mut p, s) = Review::blocked();
     Review::at(&mut p, &s, 0);
@@ -445,8 +445,10 @@ fn a_bid_and_medical_do_not_revoke_or_extend_the_dated_player_choice() {
         p.review_objective(&s, day, 9);
         assert_eq!(p.mind.career.history.preference, Some(choice));
     }
-    p.review_objective(&s, choice.expires + Duration::days(1), 9);
-    assert!(p.mind.career.history.preference.is_none());
+    let delivery = choice.expires + Duration::days(1);
+    p.review_objective(&s, delivery, 9);
+    assert_eq!(p.mind.career.history.preference, Some(choice));
+    assert!(choice.expires < delivery);
 }
 
 #[test]

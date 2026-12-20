@@ -555,7 +555,7 @@ fn private_attributes_cannot_change_the_search_or_the_contract_decision() {
 }
 
 #[test]
-fn a_keeper_can_insist_on_starts_and_an_expired_permission_cannot_lower_the_floor() {
+fn an_approved_job_keeps_its_terms_for_a_late_reply_but_a_new_job_needs_permission() {
     use crate::club::player::mind::objective::loans::{LoanDuty, LoanPreference};
     use crate::r#match::squad::selection::TacticalDuty;
     use crate::transfers::loan::LoanTerm;
@@ -620,7 +620,11 @@ fn a_keeper_can_insist_on_starts_and_an_expired_permission_cannot_lower_the_floo
     );
     proposal.job = Some(starter);
     assert!(!proposal.expired(preference.expires));
-    assert!(proposal.expired(preference.expires + Duration::days(1)));
+    let reply = preference.expires + Duration::days(1);
+    assert!(!proposal.expired(reply));
+    assert!(proposal.authorised(reply));
+    assert!(proposal.expired(term.end));
+    assert!(!proposal.authorised(term.end));
     assert!(proposal.secure(stance.options, day));
     assert_eq!(
         stance
@@ -629,7 +633,13 @@ fn a_keeper_can_insist_on_starts_and_an_expired_permission_cannot_lower_the_floo
             .floor(),
         4000.
     );
-    assert_eq!(proposal.work(day + Duration::days(15)), 0.);
+    assert!(proposal.work(reply) > 0.);
+    let mut late = starter;
+    late.term.start = reply;
+    proposal.job = Some(late);
+    assert!(!proposal.authorised(reply));
+    assert_eq!(proposal.work(reply), 0.);
+    assert_eq!(stance.options.loan_floor(floor, late, Some(request)), floor);
     let mut unpaid = stance.options;
     unpaid.paid = false;
     assert_eq!(unpaid.loan_floor(floor, starter, Some(request)), floor);

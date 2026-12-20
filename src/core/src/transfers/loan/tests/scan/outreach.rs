@@ -1135,7 +1135,7 @@ fn a_players_home_or_previous_club_can_introduce_a_third_tier_borrower() {
         (1, None, true, false),
         (2, None, true, true),
         (1, Some(2), true, true),
-        (1, Some(2), false, false),
+        (1, Some(2), false, true),
     ] {
         RandomEngine::with_country_stream(17, || {
             let (mut data, day) = Outreach::abroad(false, quota, 20_000.);
@@ -1161,11 +1161,7 @@ fn a_players_home_or_previous_club_can_introduce_a_third_tier_borrower() {
 fn a_foreign_full_back_can_take_a_covered_third_tier_vacancy_on_loan_only() {
     use crate::transfers::view::club::ClubView;
     let _seed = RandomEngine::hold_seed_for_test(17);
-    for (known, quota, budget) in [
-        (false, true, 20_000.0),
-        (true, false, 20_000.0),
-        (true, true, 100.0),
-    ] {
+    for (known, quota, budget) in [(false, true, 20_000.0), (true, true, 100.0)] {
         let (mut data, day) = Outreach::abroad(known, quota, budget);
         Outreach::review(&mut data, day);
         assert!(
@@ -1180,7 +1176,7 @@ fn a_foreign_full_back_can_take_a_covered_third_tier_vacancy_on_loan_only() {
     let mut signed = false;
     for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
         RandomEngine::with_country_stream(stream, || {
-            let (mut data, day) = Outreach::abroad(true, true, 20_000.0);
+            let (mut data, day) = Outreach::abroad(true, false, 20_000.0);
             let country = data.country_mut(2).unwrap();
             country.transfer_market.next_negotiation_id = stream as u32;
             assert!(!ClubView::can_reserve_wage(country, 2, 200, 40_000));

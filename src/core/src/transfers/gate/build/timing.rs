@@ -113,6 +113,13 @@ impl LoanMarket {
         {
             return Err(Reason::ProtectedByOwner);
         }
+        if terms.is_loan {
+            let start = self.spell.expires.max(suitor.date);
+            let rights = self.employer_until.ok_or(Reason::MissingSeller)?;
+            return (start < rights)
+                .then_some(start)
+                .ok_or(Reason::RightsExpire);
+        }
         self.delivery(suitor.country, suitor.date)
             .map(|(start, _)| start)
     }
@@ -149,6 +156,11 @@ impl TransferMoveAssessment {
         if self.stage <= Stage::CanScoutQuietly {
             return self;
         }
+        // A later loan can be discussed while the current spell runs.
+        // Only a purchase has to wait for a place on the permanent list.
+        if terms.is_loan {
+            return self.cap(Stage::CanShortlistInternally, Some(Reason::FutureEnquiry));
+        }
         let room = ArrivalRoom::read(
             suitor.country,
             suitor.club,
@@ -161,9 +173,6 @@ impl TransferMoveAssessment {
                 Stage::CanScoutQuietly,
                 Some(Reason::RegistrationUnavailable),
             );
-        }
-        if terms.is_loan {
-            return self.cap(Stage::CanShortlistInternally, Some(Reason::FutureEnquiry));
         }
         let wage = target.asking_wage.max(f64::from(target.salary));
         if !room.admits(nationality, 0.0, wage as u32) {

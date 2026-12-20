@@ -367,6 +367,7 @@ fn injury_cover_ends_at_recovery_and_needs_both_permissions() {
     let mut candidate = ArrivalCandidate::observed(&p, day);
     candidate.roles.retain(|r| r == shirt);
     let mut request = Board::request(world.clubs[0].teams.main().unwrap(), &p);
+    request.preference.as_mut().unwrap().expires = day;
     let offer =
         |request| LoanPromise::plan(&world, 2, candidate, true, end, day, Some(request), 0.);
     let terms = offer(request).expect("five confirmed dates before the regular returns");
@@ -375,6 +376,10 @@ fn injury_cover_ends_at_recovery_and_needs_both_permissions() {
     assert_eq!(job.term.end, day + Duration::days(39));
     assert_eq!(terms.loan_expected_fixtures, Some(5));
     assert!((1..=5).contains(&terms.loan_min_appearances.unwrap()));
+    assert_eq!(
+        ArrivalProjection::role_check(&world, 2, &terms, day, day + Duration::days(1)),
+        Ok(())
+    );
     request.owner_allows_alternatives = false;
     assert!(offer(request).is_none());
     request.owner_allows_alternatives = true;
@@ -602,7 +607,7 @@ fn a_current_preferred_job_does_not_require_a_second_diagnosis_of_blockage() {
 }
 
 #[test]
-fn the_owners_first_disagreement_separates_a_search_refresh_from_a_lapsed_permission() {
+fn an_agreed_role_survives_the_end_of_the_search() {
     let (mut country, terms, day) = Board::approved();
     let check =
         |country: &Country, on| LoanPromise::parent_check(&country.clubs[0], 2, 71, &terms, on);
@@ -640,10 +645,7 @@ fn the_owners_first_disagreement_separates_a_search_refresh_from_a_lapsed_permis
         .unwrap()
         .expires = tomorrow;
     assert_eq!(check(&country, tomorrow), Ok(()));
-    assert_eq!(
-        check(&country, tomorrow.succ_opt().unwrap()),
-        Err(LoanCondition::Expired)
-    );
+    assert_eq!(check(&country, tomorrow.succ_opt().unwrap()), Ok(()));
 }
 
 #[test]
@@ -668,7 +670,7 @@ fn distinguish_the_same_job_in_a_reordered_lineup_from_a_lost_fixture() {
 }
 
 #[test]
-fn the_scheduled_medical_must_fit_the_permission_and_the_negotiation_clock() {
+fn a_live_loan_can_register_after_the_search_deadline() {
     use crate::transfers::loan::observation::{LoanPhase, LoanReview};
     let (mut country, terms, day) = Board::approved();
     let offer = TransferOffer::default().with_personal_terms(terms);
@@ -690,7 +692,7 @@ fn the_scheduled_medical_must_fit_the_permission_and_the_negotiation_clock() {
     assert_eq!(review(&country, &talk, last).veto(), None);
     assert_eq!(
         review(&country, &talk, last.succ_opt().unwrap()).parent,
-        LoanCondition::Expired
+        LoanCondition::Pass
     );
     talk.expiry_date = last;
     assert_eq!(
@@ -704,6 +706,53 @@ fn the_scheduled_medical_must_fit_the_permission_and_the_negotiation_clock() {
     let team = country.clubs[1].teams.main_mut().unwrap();
     team.fixture_window.domestic.upcoming.clear();
     assert!(review(&country, &talk, last).veto().is_some());
+}
+
+#[test]
+fn an_offer_filed_on_the_last_day_can_complete_in_a_closed_window() {
+    use crate::transfers::loan::observation::{LoanPhase, LoanReview};
+    let (mut country, mut terms, day) = Board::approved();
+    country.transfer_market.transfer_window_open = false;
+    country.regulations.foreign_player_limit = Some(0);
+    let preference = terms
+        .placement_request
+        .as_mut()
+        .unwrap()
+        .preference
+        .as_mut()
+        .unwrap();
+    preference.expires = day;
+    let p = Board::owner_player(&mut country);
+    p.mind.career.history.preference = Some(*preference);
+    p.mind.career.objective.as_mut().unwrap().review = day;
+    p.statuses.add(day, PlayerStatusType::Trn);
+    let offer = TransferOffer::default().with_personal_terms(terms);
+    let mut talk = TransferNegotiation::new(1, 71, 0, 1, 2, offer, day, 0.4, 0.4, 24, 0.5);
+    talk.is_loan = true;
+    let after = day + Duration::days(1);
+    let result = LoanReview::read(&country, &talk, day, after, LoanPhase::Club, Some(&country));
+    assert_eq!(result.veto(), None);
+    talk.accept();
+    talk.expiry_date = after;
+    let registered = LoanReview::read(
+        &country,
+        &talk,
+        after,
+        after,
+        LoanPhase::Registration,
+        Some(&country),
+    );
+    assert_eq!(registered.veto(), None);
+    talk.created_date = after;
+    let stale = LoanReview::read(
+        &country,
+        &talk,
+        after,
+        after,
+        LoanPhase::Registration,
+        Some(&country),
+    );
+    assert_eq!(stale.parent, LoanCondition::Expired);
 }
 
 #[test]

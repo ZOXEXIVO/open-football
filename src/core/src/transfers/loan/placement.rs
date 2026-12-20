@@ -16,6 +16,7 @@ use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::{AbilityEstimator, FootballObserver, RoleAssessment};
 use crate::league::LeagueLadder;
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::TransferListingType;
 use crate::transfers::pipeline::trace::MarketSwitches;
 use crate::transfers::pipeline::{
     ClubTransferPlan, LoanDestinationPreference, LoanOutCandidate, LoanOutReason, LoanOutStatus,
@@ -24,7 +25,6 @@ use crate::transfers::scouting::brief::LoanLead;
 use crate::transfers::scouting::visit::LoanVisit;
 use crate::transfers::squad::arrival::{ArrivalProjection, LoanFootballBoard};
 use crate::transfers::squad::development::{DevelopmentCapacity, DevelopmentMarket};
-use crate::transfers::{TransferListingType, TransferWindowManager};
 use crate::utils::PerformanceProfiler;
 use crate::{
     Club, ClubLevelAnchor, Country, Player, PlayerFieldPositionGroup, PlayerPositionType,
@@ -91,7 +91,7 @@ impl Player {
     }
 
     /// The owner needs enough control to offer a meaningful spell.
-    /// The borrower checks the exact season and registration dates.
+    /// The borrower checks the season and the length of the spell.
     pub(crate) fn placement_term_available(&self, date: NaiveDate) -> bool {
         self.open_to_placement(date)
             && self
@@ -186,9 +186,11 @@ impl PlacementRequest {
     pub(crate) fn continuing(mut self, owner: u32, p: &Player, day: NaiveDate) -> Option<Self> {
         let history = &p.mind.career.history;
         if !p.placement_authorised(day)
-            || !p.mind.career.objective.is_some_and(|o| {
-                o.club == owner && o.chosen <= day && day <= o.review && o.accepts_placement()
-            })
+            || !p
+                .mind
+                .career
+                .objective
+                .is_some_and(|o| o.club == owner && o.chosen <= day && o.accepts_placement())
             || p.loan_purpose().is_some_and(|reason| {
                 !reason.expects_guaranteed_minutes()
                     && !(reason == LoanOutReason::Surplus
@@ -464,7 +466,7 @@ struct Invitations {
 impl Invitations {
     /// Let a smaller club put one player on its agenda for a specific duty,
     /// even when the parent's first round would only reach peers. Reuse the
-    /// normal contacts, budget, scout capacity and registration checks.
+    /// normal contacts, budget and scout capacity checks.
     fn match_requests(batch: &mut [Self], data: &SimulatorData, day: NaiveDate) {
         let mut picks = FxHashMap::default();
         for (index, row) in batch.iter().enumerate() {
@@ -1207,8 +1209,6 @@ impl LoanVisit {
         }
         let mut job = PlacementRequest::of(parent, p.id)?;
         job.support = p.loan_support(day);
-        let (_, close) = TransferWindowManager::for_country(market, &country.code, day)
-            .current_window_dates(market, day)?;
         let club = country.club(self.borrower)?;
         if !self.same_registration(p, team)
             || !p.statuses.has(PlayerStatusType::Loa)
@@ -1264,7 +1264,7 @@ impl LoanVisit {
             return Some(true);
         }
         if report_due || self.initial_level().is_some() {
-            let until = job.preference.map_or(close, |v| v.expires.min(close));
+            let until = job.preference.map_or(end, |v| v.expires.min(end));
             let confirm = self
                 .initial_level()
                 .is_some_and(|level| board.needs_confirmation(candidate, level, job, home));

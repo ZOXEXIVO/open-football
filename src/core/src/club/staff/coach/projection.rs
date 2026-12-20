@@ -1009,7 +1009,6 @@ mod tests {
                         day,
                         pressure,
                         opponent: None,
-                        registration_closed: false,
                     })
                     .to_vec(),
                 ..Default::default()
@@ -1114,7 +1113,6 @@ mod tests {
                     day,
                     pressure: 0.5,
                     opponent: None,
-                    registration_closed: false,
                 })
                 .to_vec(),
             ..Default::default()
@@ -1188,7 +1186,6 @@ mod tests {
                     day,
                     pressure: 0.7,
                     opponent: None,
-                    registration_closed: false,
                 })
                 .collect(),
             published: true,
@@ -1214,10 +1211,9 @@ mod tests {
         candidate.access.misses_opener = false;
         candidate.access.fit = date + Days::new(9);
         assert_eq!(read(&shirt, candidate, &congested), 0.6);
-        congested.dates[2].registration_closed = true;
         congested.dates[3].opponent = Some(42);
         candidate.access.parent_team = Some(42);
-        assert_eq!(read(&shirt, candidate, &congested), 0.2);
+        assert_eq!(read(&shirt, candidate, &congested), 0.4);
         shirt.competition[0].available = 0..31;
         assert_eq!(read(&shirt, candidate, &after_break), 1.0);
         assert_eq!(read(&shirt, candidate, &games(&[])), 0.0);
@@ -1285,7 +1281,6 @@ mod tests {
                     day,
                     pressure: 0.7,
                     opponent: None,
-                    registration_closed: false,
                 })
                 .collect(),
             ..Default::default()

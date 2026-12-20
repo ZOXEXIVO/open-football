@@ -252,15 +252,26 @@ impl ContinentalSquad {
     }
 
     pub(crate) fn admits(&self, player: &Player) -> bool {
+        self.registered(player) || self.covers(player)
+    }
+
+    fn registered(&self, player: &Player) -> bool {
+        // A loan joins the borrower's list on arrival, including between
+        // submission dates. It never uses a permanent member's place.
+        if let Some(loan) = &player.contract_loan {
+            return loan.loan_to_club_id == Some(self.club)
+                && loan.started.is_none_or(|day| day <= self.matchday)
+                && self.matchday <= loan.expiration;
+        }
         let place = Place::of(player);
-        self.senior.contains(&place) || self.youth.contains(&place) || self.cover.contains(&place)
+        self.senior.contains(&place) || self.youth.contains(&place)
     }
 
     fn select(club: &Club, main: &Team, review: Review, day: NaiveDate) -> Self {
         let mut youth = Vec::new();
         let mut candidates = Vec::new();
         for (side, p) in club.teams.players_by_side() {
-            if !review.eligible(p, club.id, &main.slug, day) {
+            if p.is_on_loan() || !review.eligible(p, club.id, &main.slug, day) {
                 continue;
             }
             if p.age(day) <= 21
@@ -307,9 +318,10 @@ impl ContinentalSquad {
                 .review
                 .eligible(player, club.id, &main.slug, self.matchday)
             {
-                let on_list = self.senior.contains(&Place::of(player))
-                    || self.youth.contains(&Place::of(player));
-                player.mind.career.continental_review(on_list);
+                player
+                    .mind
+                    .career
+                    .continental_review(self.registered(player));
             }
         }
     }
@@ -353,7 +365,7 @@ impl ContinentalSquad {
                 } else {
                     outfield += 1;
                 }
-            } else {
+            } else if !p.is_on_loan() {
                 spare.push((side, p));
             }
         }

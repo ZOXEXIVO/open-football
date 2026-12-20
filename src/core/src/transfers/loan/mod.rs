@@ -158,33 +158,6 @@ impl LoanPipeline {
         map
     }
 
-    /// Incoming loan approaches in flight that would each take one of the
-    /// borrower's foreign registration slots, per borrowing club.
-    ///
-    /// The quota is a SQUAD fact and the squad does not change until the
-    /// deal executes, so without this a club with one slot free opens four
-    /// approaches on the same slot in one window. Same shape as
-    /// [`Self::pending_incoming_loans_by_club`], which does the identical
-    /// job for position depth.
-    fn pending_foreign_registrations_by_club(country: &Country) -> FxHashMap<u32, u32> {
-        let mut map: FxHashMap<u32, u32> = FxHashMap::default();
-        for negotiation in country.transfer_market.negotiations.values() {
-            if !negotiation.reserves_arrival() {
-                continue;
-            }
-            // Stamped first for the same reason the depth count stamps: a
-            // cross-border target cannot be resolved by the in-country walk.
-            let passport = negotiation.target_nationality.or_else(|| {
-                PlayerView::find_player_in_country(country, negotiation.player_id)
-                    .map(|player| player.country_id)
-            });
-            if matches!(passport, Some(id) if id != 0 && id != country.id) {
-                *map.entry(negotiation.buying_club_id).or_insert(0) += 1;
-            }
-        }
-        map
-    }
-
     /// The date the borrower offers for a rest-of-season loan.
     pub(crate) fn season_end(
         country: &Country,

@@ -1,5 +1,7 @@
 # Squad depth, free loans and the next season
 
+For the current rules and the latest replays, see [automatic loan registration](#automatic-loan-registration). The earlier runs below document the separate changes to scouting, selection and follow-up after a return.
+
 ## What the public histories show
 
 The reference save was at 14 August 2027 when these pages were read. Only the permanent moves on 1 August 2026 are inputs to the replay. The simulator chooses every loan, lineup, sale and return decision.
@@ -24,8 +26,8 @@ The replay also includes three same-day transactions which affect the squads and
 
 - **Staff and board.** A plan to develop an asset for sale used to prevent loans as well as sales. A settled reserve who has no viable programme or is repeatedly omitted can now be released for minutes while the owner retains his rights. The decision still checks contract control, cover, the player's intentions, home promises, and the board's willingness and ability to pay.
 - **Discovery.** Smaller clubs previously skipped the normal foreign search. A public salary-backed placement from a stronger club on the same continent can reach a club without a scout based there. A position on the shopping list is optional. The borrower can look at improving its second choice even with a full complement of starters. A deferred visit uses a screening slot and leaves the limited calls available for clubs able to respond.
-- **Evidence and offers.** An average newcomer failing to displace an incumbent used to prevent a scout seeing a possible upgrade. The new route pays for a look with scout time. A report, tactical compatibility, projected competitive minutes, a permitted term, financial and registration checks and consent still govern an offer. A striker's observed duty can transfer to the compatible central forward role. Private PA is used only by the separate analysis.
-- **Return.** Previous release authority was tied to the old registration. The owner now takes a fresh decision before staging another loan. The previous borrower can be approached when its market opens after a useful completed spell, even when both windows were closed at expiry. A declined buyout, missed promise or poor use disqualifies that lead. Club staff revisit missing entries on a live return plan, respecting a new home role or withdrawal.
+- **Evidence and offers.** An average newcomer failing to displace an incumbent used to prevent a scout seeing a possible upgrade. The new route pays for a look with scout time. A report, tactical compatibility, projected competitive minutes, a permitted term, funding and consent still govern an offer. A striker's observed duty can transfer to the compatible central forward role. Private PA is used only by the separate analysis.
+- **Return.** Previous release authority was tied to the old registration. The owner now takes a fresh decision before staging another loan. After a useful spell the owner can approach the previous borrower again, even if both windows are closed. A declined buyout, missed promise or poor use disqualifies that lead. Club staff revisit missing entries on a live return plan, respecting a new home role or withdrawal.
 
 ### Why enquiries used to disappear
 
@@ -203,12 +205,90 @@ In the next two runs (`5A7ACCE5`), Bari assessed Nava and Spezia assessed Radu i
 Two separate decisions could also prevent registration.
 
 - A nominal rotation or backup role could veto publication for a player who never made his debut or stopped getting picked. After the plan review, staff now check the player's recent selection record, repeated omissions and willingness to move. A regular starter, a negotiated promise, emergency cover and a real trial still take priority.
-- In seed 29 of `DBE2CFD1`, Legion asked for Radu on 29 January 2027, offering 76% of starts with no fee or wages. Personal terms began on 2 February, the last day of Spartak's permission. On 3 and 4 February the owner recorded an expired release but could not renew it because of that very bid. The medical went ahead and delivery failed on 5 February with `ParentRightsLost`. On the last valid day, a live loan bid for the same registration now triggers an owner review. The board reassesses the home role, promises, consent, contract and funding. The original terms and the buyer's deadlines remain in force. A test follows an outfield player through this review to a fully funded international registration. Another covers a withdrawn bid, expired offer, changed registration, transfer for sale, new promise, short contract, emergency cover and a late review.
+- In seed 29 of `DBE2CFD1`, Legion asked for Radu on 29 January 2027, offering 76% of starts with no fee or wages. Personal terms began on 2 February, the last day of Spartak's permission. On 3 and 4 February the owner recorded an expired release but could not renew it because of that very bid. The medical went ahead and delivery failed on 5 February with `ParentRightsLost`. On the last valid day, a live loan bid for the same registration now triggers an owner review. The board reassesses the home role, promises, consent, contract and funding. The original terms remain in force and live negotiations retain their deadline. A test follows an outfield player through this review to a fully funded international registration. Another covers a withdrawn bid, expired offer, changed registration, transfer for sale, new promise, short contract, emergency cover and a late review.
 
 In August 2027 of `5A7ACCE5` the two players ran into different obstacles.
 
 - Vis Pesaro in Serie C made a free offer for Nava on 25 August. It was a deputy job with one projected start in 30. Dobrudzha had also made an offer. Spartak then needed emergency goalkeeping cover. By 30 August the owner had withdrawn the listing and the deputy option was gone. Both medicals ended in a failed registration. The emergency still takes priority.
-- In seed 29 Torpedo Miass offered Radu a starting place on 22 August, revised on 25 August. His permission lasted through 30 August. On 28 August the clubs scheduled delivery for 31 August and rejected the offer as expired. Angusht also missed the same deadline. For a job with explicit player permission, the clubs now schedule replies with enough time left for personal terms and the medical where possible. Each remaining stage needs at least one day. The change leaves the player's expiry date, offer, role and right to refuse intact.
+- In seed 29 Torpedo Miass offered Radu a starting place on 22 August, revised on 25 August. His permission lasted through 30 August. On 28 August the clubs scheduled delivery for 31 August and rejected the offer as expired. Angusht also missed the same deadline. For a job with explicit player permission, the clubs now schedule replies with enough time left for personal terms and the medical where possible. Each remaining stage needs at least one day. This earlier scheduling change alone still left some bids too late for the player to reply.
+
+## Automatic loan registration
+
+A valid loan registers when the parties finish the deal. Both clubs can be outside a transfer window. The borrower can already have a full squad, no free foreign places and a submitted continental list. The loanee keeps an automatic place for that spell, including after a change of round. He still competes for the shirt. Injuries, suspensions, cup ties and the rule about playing against his parent still affect individual fixtures. A permanent purchase has its own registration rules.
+
+The original search deadline determines whether the player authorised a new approach. The same offer can reach personal terms, a medical and registration after that date. Its role and original permission travel with it. An expired spell, a changed owner, an unfunded wage, a withdrawn offer or a genuine change to the job can still stop the deal.
+
+An intermediate run (`E349AB75`, nine countries, seed 17) showed why changing only the list checks was insufficient. Of 59 offers filed before 10 September 2026 with zero to three days of search permission left, 24 passed the clubs' checks and then expired at personal terms. Eleven more lost consent. None registered by 1 October. The personal decision, comparison with other offers, role review and owner checks now distinguish the filing date from the reply date.
+
+### What happened to late bids
+
+The comparator is the last build with accelerated replies and ordinary registration rules (`93B4B73F`). The updated build (`EB8E124A`) also keeps authorised searches and scout visits active between windows. The simulations can generate different offers. These counts describe the effect of the combined changes.
+
+The full database replay followed 95,310 players for 106 days, from 1 August through 14 November 2026, with seed 17 and the same twelve permanent transfers. The timing check follows the first concrete job in each negotiation filed before 1 October with zero to three days of search permission left. The market, negotiation and player identify a bid. A counteroffer counts once.
+
+| Full database | Earlier | Automatic registration |
+| --- | ---: | ---: |
+| Late bids | 134 | 296 |
+| Registered after the search closed | 0 | 88 |
+| Fully funded by the parent among those 88 | 0 | 84 |
+| Senior minutes at the borrower by 14 November among those 88 | 0 | 87 |
+| All loan registrations, including repeat spells | 1,039 | 4,038 |
+| Fully funded registrations | 579 | 2,776 |
+| Loan spells with senior minutes by 14 November | 1,012 | 3,620 |
+| October registrations | 0 | 982 |
+
+The earlier run recorded 11 squad capacity objections at review. The new one recorded no objections for squad capacity or foreign quotas. The changed timing leaves more spells starting near the observation cutoff. In the new run 413 registrations came in November alone. A player with no minutes by that cutoff may still play later.
+
+Massalyga joined Pohronie in the Slovak second division on 14 August and played 1,021 senior minutes on a fully funded loan. Dell went to FC Villefranche on 3 September with a fee and a wage contribution. The same run illustrates a remaining gap between enquiries and actual bids. By the cutoff 527 clubs had asked about Pichienko and 545 about Sokolic. Only six and one respectively had recorded an assessment. Neither had entered negotiations.
+
+### Senior football and returns with automatic registration
+
+Each column compares the earlier build with automatic registration for the same starting population. The unedited run covers 518 days. The two regional runs cover 426 days each. Late bids count the entire run here, including unresolved offers at the cutoff. The other rows count players. Sustained use means at least two starts or, for outfield players, 180 senior minutes on the first loan.
+
+| Measure | Unedited 41 | Regional 17 | Regional 29 |
+| --- | ---: | ---: | ---: |
+| Opening players | 10,384 | 27,974 | 27,979 |
+| Players with senior minutes at any club | 6,544 → 7,006 | 18,470 → 19,752 | 18,475 → 19,732 |
+| Players attracting interest | 1,949 → 2,969 | 6,187 → 8,836 | 6,192 → 8,947 |
+| First loans | 656 → 1,570 | 1,937 → 4,588 | 1,938 → 4,580 |
+| First loans fully funded by the owner | 463 → 1,131 | 1,320 → 3,377 | 1,325 → 3,332 |
+| First loans abroad | 254 → 720 | 906 → 2,007 | 874 → 2,011 |
+| First loan before any competitive appearance | 160 → 375 | 358 → 1,132 | 318 → 1,153 |
+| Sustained use on those early loans | 154 → 357 | 323 → 1,059 | 292 → 1,078 |
+| Unused / closed first loans | 5/221 → 19/892 | 18/398 → 64/2,111 | 14/405 → 53/2,115 |
+| Goalkeepers with sustained use | 54 → 151 | 105 → 349 | 101 → 352 |
+| Outfield players with sustained use | 561 → 1,272 | 1,638 → 3,703 | 1,654 → 3,735 |
+| PA 80–120 with a loan | 442 → 1,096 | 1,304 → 3,130 | 1,294 → 3,121 |
+| PA 80–120 with sustained use | 407 → 999 | 1,160 → 2,765 | 1,178 → 2,790 |
+| Late bids registered / filed | 0/214 → 96/579 | 2/658 → 311/1,699 | 1/759 → 324/1,762 |
+| Same returnees with another loan / players | 30/139 → 37/139 | 41/243 → 46/243 | 42/228 → 44/228 |
+| Same returnees with senior minutes in 90 days | 36 → 31 | 96 → 95 | 101 → 88 |
+| Same returnees with senior minutes by the sixth parent fixture / observed | 77/139 → 76/139 | 89/191 → 94/196 | 96/188 → 87/190 |
+
+In the unedited simulations, 1,669 players with PA 80–120 had the same top-division owner and a search with destinations in both builds. Of these, 245 → 534 went on loan, 204 → 458 joined a lower division and 235 → 517 played senior minutes for the borrower. PA is a reporting attribute only.
+
+Among players who returned and could be followed for 90 days in both builds, repeat loans increased in all three runs. Fewer played senior minutes in those 90 days in all three. Counting through six subsequent fixtures at the parent gives mixed results. Immediate registration improves access to a first loan more consistently than it improves the period after a return.
+
+### The nine careers with automatic registration
+
+Each cell gives the borrowers in order and senior minutes on loan / outside a loan. The simulator chose all destinations. A zero covers the observed period only.
+
+| Player | Seed 17 | Seed 29 |
+| --- | --- | --- |
+| Lukin | No loan · 0 / 0 | No loan · 0 / 0 |
+| Huli | Pobeda · 0 / 90 | No loan · 0 / 270 |
+| Nava | No loan · 0 / 0 | Kvant, Cherepovets · 1,080 / 0 |
+| Pichienko | Nosta · 1,641 / 0 | No loan · 0 / 0 |
+| Sokolic | Ceahlăul Piatra Neamț · 270 / 0 | Chacarita Juniors, AlbinoLeffe · 900 / 0 |
+| Radu | Nart · 1,260 / 0 | No loan · 0 / 0 |
+| Massalyga | Cherepovets, Volna · 1,005 / 0 | Etar, Arzignano · 2,486 / 0 |
+| Elimoghale | No loan · 0 / 0 | No loan · 0 / 93 |
+| Dell | No loan · 0 / 1,769 | Druzhba · 739 / 4 |
+
+- Massalyga registered with Cherepovets on 28 October 2026 and with Volna on 24 August 2027. In the other run he played 2,204 minutes at Etar, then 282 at Arzignano in Serie C. All four were fully funded.
+- Sokolic reached Ceahlăul in Romania's second division on 12 September 2027 in seed 17. In seed 29 he followed Chacarita Juniors with AlbinoLeffe in Serie C on 11 May.
+- Nava and Radu each drew enquiries from Serie C and Romania. In seed 29 Nava registered with Kvant on 26 December 2026 and Cherepovets on 5 September 2027. In seed 17 Tver and Dinamo Vladivostok lost consent before Nava's search deadline. Nart withdrew when its forecast changed. Radu joined Nart on 17 January 2027 in that run.
+- Lukin had no loan negotiation. Of 27 clubs with a recorded assessment in seed 17, the last invitation replies from 12 cited insufficient minutes and ten found no role. In seed 29 the same reasons accounted for 14 and 13 of 38 clubs. Registration was never reached. Huli's September 2027 loan in seed 17 had produced no senior minutes by 30 September.
 
 ## Reproduction
 
@@ -229,6 +309,6 @@ python -B src/tests/loans/playing_time.py target/after.log --juventus
 python -B src/tests/loans/placement_outcomes.py target/before.log target/after.log --cohort target/opening.log --opportunities
 ```
 
-Use UTF-8 logs. The comparisons accept gzip-compressed match logs too. For the unedited control remove `LOAN_JUVENTUS` and use `752,761,772,776,795`. The world uses `all` for 426 days. Use `LOAN_CHECKS=deals` on these two runs. For the Italy and Romania comparison use `760,776,790,791,800,1649,1651,1652,1653`, 426 days, seeds 17 and 29, `LOAN_JUVENTUS=returns` and `LOAN_CHECKS=full`. Keep opening exports separate by country selection and seed.
+Use UTF-8 logs. The comparisons accept gzip-compressed match logs too. In `--opportunities`, `late_search_bids` uses the first recorded job with explicit permission in each negotiation. For the unedited control remove `LOAN_JUVENTUS` and use `752,761,772,776,795`. The world uses `all` for 426 days. Use `LOAN_CHECKS=deals` on these two runs. For the automatic registration check on the full database use 106 days and follow August and September filings through 14 November. For the Italy and Romania comparison use `760,776,790,791,800,1649,1651,1652,1653`, 426 days, seeds 17 and 29, `LOAN_JUVENTUS=returns` and `LOAN_CHECKS=full`. Keep opening exports separate by country selection and seed.
 
 Each interested club counts once per player if it sent an enquiry or went straight to loan negotiations. A screening alone does not count. Enquiries, completed assessments, negotiations and registered loans are separate events. The opening cohort includes all registered ages. The first competitive appearance refers to the observed period, including scheduled youth leagues. Senior minutes come from first-team match sheets. A sustained loan means two starts or, for an outfielder, 180 minutes. A return needs a completed first loan and 90 further observed days. A repeat is a new registration by the same owner within those 90 days. The two sets of returnees may differ. The match stub cannot establish what would happen in the full match engine.

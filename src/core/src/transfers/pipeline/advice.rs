@@ -419,9 +419,10 @@ impl ListedTargetScreen {
         // player it cannot register — and the sim must not either, because the
         // registration pass would omit him and the surplus maths would then list
         // a signing the club had just paid for.
-        if ctx
-            .fit
-            .would_be_unregistrable(target.nationality_country_id)
+        if !target.is_loan_listed
+            && ctx
+                .fit
+                .would_be_unregistrable(target.nationality_country_id)
         {
             return Err(WouldBeUnregistrable);
         }

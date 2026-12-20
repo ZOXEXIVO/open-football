@@ -999,3 +999,13 @@ The player's Transfers page SHALL keep the agreed end on the original loan and s
 
 - **WHEN** either page is viewed in any supported language after the player changes clubs
 - **THEN** the decision names the original clubs with localized wording and dates, without untranslated keys, unfilled placeholders or a newly inferred reason
+
+### Requirement: Published youth performances retain their level on the player News tab
+
+When an edition publishes an exceptional youth performance, the player's News tab SHALL present the original goal count, age group, competition, opponent and score consistently with that edition in each supported press language. The report SHALL retain the fielding side after a later squad change. A fact absent from an older story SHALL remain unspecified.
+
+#### Scenario: The player has since left the U18s
+
+- **WHEN** a reader opens a U20 player's published report about his four goals against Sassuolo U18 in a 7–0 Serie A U18 win
+- **THEN** the headline and body together identify the four goals and U18 match, including its competition, opponent and score
+- **AND** the report neither credits those goals to the first team nor presents speculation about interest as a confirmed approach

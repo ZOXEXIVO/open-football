@@ -157,6 +157,25 @@ mod tests {
     }
 
     #[test]
+    fn a_foreign_loan_does_not_need_or_consume_a_domestic_registration() {
+        use crate::PlayerClubContract;
+        let mut regs = CountryRegulations::new();
+        let mut borrowed = make_player(2, 99, 150);
+        borrowed.contract_loan = Some(PlayerClubContract::new_loan(0, d(2027, 5, 1), 2, 20, 1));
+        let permanent = make_player(3, 99, 70);
+        regs.foreign_player_limit = Some(0);
+        assert_eq!(
+            regs.omitted_for_foreign_limit(&[&permanent, &borrowed], 1),
+            vec![3]
+        );
+        regs.foreign_player_limit = Some(1);
+        assert!(
+            regs.omitted_for_foreign_limit(&[&permanent, &borrowed], 1)
+                .is_empty()
+        );
+    }
+
+    #[test]
     fn omitted_for_foreign_limit_picks_weakest_excess() {
         let mut regs = CountryRegulations::new();
         regs.foreign_player_limit = Some(1);

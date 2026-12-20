@@ -105,9 +105,9 @@ impl MatchdayPhase {
         });
         if let Some(market) = WorldPool::new(&world_pool, &world_index).development {
             market.reconcile_incentives(data);
-            if window_open_somewhere {
-                LoanPipeline::review_placements(data, market, today);
-            }
+            // Scout appointments and agreed loan searches continue even
+            // when the last permanent transfer window has closed.
+            LoanPipeline::review_placements(data, market, today);
         }
         let free_agents = GlobalFreeAgentPool::snapshot(data, today);
         let placement_reach = if window_open_somewhere {

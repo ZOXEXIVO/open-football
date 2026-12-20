@@ -270,3 +270,62 @@ Before a trial can postpone a search for first-team minutes, the owner SHALL ide
 #### Scenario: A blocked young keeper
 - **WHEN** an academy keeper has no active programme and the senior first choice and deputy still have real duties
 - **THEN** staff may consider eligible development football with his consent without manufacturing an adult grievance, a transfer request or a promised senior start
+
+### Requirement: An outstanding youth performance reaches the senior coach
+
+The next weekly squad review SHALL bring a verified hat-trick or better in a competitive youth fixture to the senior coach, including for a guest or a player who has since moved to another squad within the club. The coach SHALL weigh the actual duty, opposition, age group, minutes and other evidence and record a follow-up or a reason to maintain the current plan. One such match SHALL be sufficient to trigger consideration before a season of form exists.
+
+#### Scenario: An age limit moves a four-goal scorer to a squad without games
+
+- **WHEN** a right midfielder has one senior substitute appearance, scores four in his only U18 league start, and moves to an inactive U20 team three days later
+- **THEN** the coach sees the four goals and U18 level when deciding on a senior assessment, a regular playing side or a placement at the next review
+- **AND** the goals remain in the youth record, the senior follow-up stays open and the age restriction still applies
+
+#### Scenario: The coach has evidence against immediate promotion
+
+- **WHEN** the player dominated much younger opposition but has yet to perform his intended duty in first-team training
+- **THEN** the coach can arrange a further assessment or record why another playing route is preferable without making a selection promise
+
+### Requirement: The owner follows up an isolated first-team appearance
+
+At the next weekly review after a player's first competitive first-team appearance for this owner, the club SHALL identify his next realistic opportunity, the evidence for it and when to review it. The review SHALL cover manual and automatic arrivals, academy players and guests from other squads. It SHALL retain the first appearance in the record even when it lasted less than a minute. It SHALL distinguish a continuing senior role from a single appearance, including one outside a formal trial.
+
+When the player has no continuing role, the club SHALL reconsider his route by the next review after three further eligible first-team fixtures without a start or meaningful use, earlier if his opportunity disappears or waiting would cost a viable window. Another brief substitute appearance alone SHALL NOT restart the wait. The club SHALL compare actual minutes, duties and upcoming fixtures with a credible trial, regular development football and a permitted placement. It SHALL retain a decision and a due date across squad changes and season boundaries.
+
+#### Scenario: An emergency substitute returns to the reserves
+
+- **WHEN** a new winger plays five minutes as cover, returns to the U20s and misses the next three eligible senior fixtures while the regular winger is fit
+- **THEN** the club records one appearance and five minutes, and decides whether he can compete for a particular upcoming fixture or needs another route
+- **AND** if there is no suitable home role and he and the owner agree to seek a loan, staff pursue it in time for the next viable registration opportunity, even though he had an appearance this season
+
+#### Scenario: A second brief entry and a change of season
+
+- **WHEN** a player without an established role makes another stoppage-time appearance and a season ends before his follow-up is resolved
+- **THEN** both appearances count, the player remains outside the zero-appearance cohort and his outstanding review survives the reset
+- **AND** the same result processed twice adds no appearance or second review
+
+#### Scenario: The player has earned a role
+
+- **WHEN** a player follows his debut with the agreed starts in his position and the club can continue to field him
+- **THEN** the coach updates his role from that evidence and closes the outstanding follow-up without staging an unnecessary loan
+
+#### Scenario: Some dates were unavailable
+
+- **WHEN** injury, suspension, international duty or a binding registration restriction prevents participation
+- **THEN** the affected fixtures do not consume eligible chances and the club reviews the route on recovery or a change in eligibility
+- **AND** leaving a fit, eligible player off the matchday list counts as a missed opportunity
+
+### Requirement: An occasional guest game leaves a missing programme visible
+
+A club SHALL distinguish its player's regular programme from occasional guest use. At each due review it SHALL test whether the next available competitive fixtures actually offer the player a sustainable role. A lone guest appearance SHALL NOT defer action for an otherwise idle player until that appearance expires from recent history. A confirmed absence of fixtures SHALL prompt a decision even without an eligible omission. The owner SHALL consider the player's age, development, permission, actual cover needs and available matches across all squads.
+
+#### Scenario: Four goalkeepers share a squad without fixtures
+
+- **WHEN** one keeper played once as a guest, another is required for senior cover, the regular squad has no league or fixtures and there is only one credible development place
+- **THEN** the club allocates that place at most once, records the specific cover obligation and decides separately how to find games for each remaining keeper
+- **AND** a willing, releasable keeper can be offered for a suitable competitive loan while remaining available for eligible matches at home
+
+#### Scenario: A younger player already has a working route
+
+- **WHEN** a young midfielder is playing regularly for a suitable academy team or his registered league is waiting to publish its fixtures
+- **THEN** staff can continue the development plan or recheck the calendar on a stated date, without inventing a senior grievance, a missing competition or compulsory loan

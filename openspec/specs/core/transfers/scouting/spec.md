@@ -622,3 +622,53 @@ When a planned loan observation yields no usable performance, the club SHALL rea
 - **WHEN** the player misses the replacement drill, the position is filled or the authorised visit period ends
 - **THEN** the club records the missed observation or closure without inventing evidence or extending the visit by a repeated invitation
 - **AND** any independently justified scouting record keeps its own evidence and dates
+
+### Requirement: An exceptional youth result can prompt an early assessment
+
+At the next weekly review a scout covering a competitive youth league SHALL consider a verified individual hat-trick or better from a single fixture for a relevant, attainable opening, including across borders and outside a registration window. A club with capacity, permission and no stronger competing case SHALL open a private follow-up identifying the original fixture and the duty to verify. This first look SHALL be independent of any newspaper selection and the minimum sample for sustained form. It SHALL NOT confer a season breakout, an attended observation, an ability increase, a public pursuit or an offer.
+
+#### Scenario: A four-goal midfielder has only one youth appearance
+
+- **WHEN** a winger scores four in a scheduled U18 league match, changes age group and has no match to watch, and an eligible foreign club covering that league has one suitable opening and a free scout
+- **THEN** the club can identify the performance and, with permission, arrange a relevant training assessment even with no previous file
+- **AND** the coach and scout can reach different judgements from subsequent evidence
+
+#### Scenario: The report circulates without new evidence
+
+- **WHEN** a newspaper, a scout and a repeated weekly review all refer to the same fixture
+- **THEN** the club considers one dated performance and the lead loses priority and expires without corroboration
+- **AND** an ordinary friendly or a league outside the scout's coverage supplies no such lead
+
+### Requirement: A foreign club can seek its first assessment for a real vacancy
+
+A club with a specific senior vacancy and permission to investigate a loan SHALL be able to pursue a publicly available player within its scouting reach without an invitation or an existing report from the owner. When current evidence is insufficient, it SHALL compare the value of resolving the uncertainty with its other scouting work. It SHALL use existing adequate evidence, seek permission for a relevant observation, or record a specific reason to pass or defer. Each club SHALL act only on information it can legitimately obtain.
+
+#### Scenario: The borrower knows the league and the owner has no local contacts
+
+- **WHEN** a smaller European club covers the player's league, needs a goalkeeper it can register, has capacity to investigate the only credible affordable candidate and lacks a reliable assessment of him
+- **THEN** it seeks an assessment for that duty even if the club has never borrowed from his owner and the owner has no recent scouting file in its country
+- **AND** if the player has no upcoming match, permission and an available observer can lead to a relevant training visit before the decision deadline
+
+#### Scenario: A keeper could challenge a weak incumbent
+
+- **WHEN** the current goalkeeper order is full, a starter has proved inadequate, there are uncommitted starts and a plausible unassessed candidate could compete for the job
+- **THEN** the club can investigate whether he could earn those starts without first promising them
+- **AND** the existing order stays in force until independent evidence supports a change under the normal goalkeeper review
+
+#### Scenario: An assessment resolves the question
+
+- **WHEN** a visit gives the borrower sufficient evidence that the player is its preferred feasible option and all approach conditions hold
+- **THEN** it pursues terms at the next actionable review while the job remains open
+- **AND** inadequate ability for the duty, an existing refusal or a filled position leads to a recorded decision without another identical visit
+
+#### Scenario: Several searches converge on one scout
+
+- **WHEN** a foreign search and the owner's recommendation identify the same player and duty while another player competes for the only available observation
+- **THEN** the scout can book only one visit, selected on the sporting question, achievable terms and time available
+- **AND** the other case keeps its reason and next action, and a repeated message cannot refresh a report or create public interest
+
+#### Scenario: A club cannot observe the player
+
+- **WHEN** the route is prohibited, the observer lacks coverage, the owner refuses access or no lawful appointment can be made in time
+- **THEN** the club records the obstacle without generating an assessment or making an unsupported offer
+- **AND** the owner's reputation and private knowledge of the player confer no scouting evidence

@@ -1270,7 +1270,7 @@ impl PlayerOfferAppraisal {
         // Discount the appeal of a bigger stage only. A closed list does
         // not discredit an unrelated tactical promise or a wage offer.
         match offer.continental_entry {
-            Some(false) => 0.4,
+            Some(false) if offer.kind != OfferKind::Loan => 0.4,
             Some(true) if offer.projected_shares.is_some_and(|(share, _)| share < 0.2) => 0.6,
             _ => 1.0,
         }
@@ -1367,10 +1367,9 @@ impl PlayerOfferAppraisal {
         let mut floor = stance.level_floor;
         if secure
             && need > 0.
-            && let (Some(loan), Some(start)) = (offer.loan, offer.available_from)
-            && let Some(mut job) = loan.job
+            && let Some(loan) = offer.loan
+            && let Some(job) = loan.job
         {
-            job.term.start = start;
             floor = stance.options.loan_floor(floor, job, loan.request);
         }
         // An explicitly authorised division and a spontaneous sporting

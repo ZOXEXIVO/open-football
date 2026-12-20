@@ -518,3 +518,25 @@ The coach SHALL consider credible positional evidence against actual competition
 #### Scenario: Limited arrival evidence
 - **WHEN** the borrower lacks a current assessment of the agreed outfield position
 - **THEN** a positive signing assessment may fill the gap at that club and position for up to 42 days during the active loan
+
+### Requirement: A supported follow-up reaches the coach's next team selection
+
+When the club identifies a credible next first-team fixture and duty for a player after a first appearance, the coach SHALL consider him in that duty in the normal matchday comparison, even if he is registered with a different squad and there is no emergency shortage. The coach SHALL use the player's observed performance in proportion to its duration, current training evidence, fitness, competitive context and alternatives. The outcome SHALL distinguish absence from the candidate pool, a lost comparison, an unused bench place and actual play, and reach the next squad review.
+
+#### Scenario: A reserve earns another chance
+
+- **WHEN** a reserve winger with sustained relevant performances earns a follow-up at right midfield, is available and eligible for the planned fixture and outranks the other candidates there under normal rotation
+- **THEN** he can win that place despite a full senior roster and retains his regular registration
+- **AND** he plays for at most one side that day and his actual position, starts and minutes count once
+
+#### Scenario: The stronger player keeps his place
+
+- **WHEN** the earlier cameo was an emergency appearance and the coach's current evidence favours another player in a decisive match
+- **THEN** the coach can leave the newcomer out, record the reason and return the unresolved opportunity for review
+- **AND** the earlier appearance alone awards no start, substitution or further trial
+
+#### Scenario: A commitment conflicts with the proposed return
+
+- **WHEN** a protected goalkeeper duty, manager pin, higher priority assignment, registration rule or fixture cancellation removes the proposed opportunity
+- **THEN** the club preserves the binding constraint and reassesses the player at the next actionable review
+- **AND** neither the unavailable place nor an unused bench selection delivers the proposed minutes

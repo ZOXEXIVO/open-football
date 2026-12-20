@@ -58,8 +58,7 @@ impl LoanAccess {
     }
 
     pub fn eligible(self, programme: &LoanProgramme, game: &Opportunity, index: usize) -> bool {
-        !game.registration_closed
-            && (self.parent_team.is_none() || self.parent_team != game.opponent)
+        (self.parent_team.is_none() || self.parent_team != game.opponent)
             && !(index == 0 && self.misses_opener)
             && (self.fit - programme.today).num_days() <= i64::from(game.day)
     }
@@ -78,7 +77,6 @@ pub(crate) struct Opportunity {
     pub day: u16,
     pub pressure: f32,
     pub opponent: Option<u32>,
-    pub registration_closed: bool,
 }
 
 #[derive(Default)]
@@ -127,31 +125,25 @@ impl LoanProgramme {
                     published = true;
                 }
                 if game.result.is_none() && start < day && day < end {
-                    dates.insert(day, (0.7, Some(opponent), false));
+                    dates.insert(day, (0.7, Some(opponent)));
                 }
             }
         }
         let window = &team.fixture_window;
-        for (run, continental) in [(&window.domestic, false), (&window.continental, true)] {
+        for run in [&window.domestic, &window.continental] {
             for f in &run.upcoming {
                 if start < f.date && f.date < end {
-                    dates
-                        .entry(f.date)
-                        .or_insert((f.importance, None, continental))
-                        .0 = f.importance;
+                    dates.entry(f.date).or_insert((f.importance, None)).0 = f.importance;
                 }
             }
         }
         let schedule: Vec<_> = dates.into_iter().collect();
         let coach = CoachProfile::from_staff(team.staffs.head_coach());
         let policy = CoachSelectionTendencies::from_profile(&coach, None);
-        let closed = country
-            .club(team.club_id)
-            .is_some_and(|c| c.continental_squads.open_to_signing() == Some(false));
         let dates = schedule
             .iter()
             .enumerate()
-            .map(|(index, &(date, (importance, opponent, continental)))| {
+            .map(|(index, &(date, (importance, opponent)))| {
                 let previous = index.checked_sub(1).map(|i| schedule[i].0);
                 let next = schedule.get(index + 1);
                 let week = ClubWeek {
@@ -159,13 +151,12 @@ impl LoanProgramme {
                         .map(|d| (date - d).num_days())
                         .or_else(|| window.week(date).since_last),
                     to_next: next.map(|(d, _)| (*d - date).num_days()),
-                    next_importance: next.map_or(0.0, |(_, (stakes, _, _))| *stakes),
+                    next_importance: next.map_or(0.0, |(_, (stakes, _))| *stakes),
                 };
                 Opportunity {
                     day: (date - today).num_days().clamp(0, i64::from(u16::MAX)) as u16,
                     pressure: 1.0 - FixtureRoom::of(importance, &week, &policy),
                     opponent,
-                    registration_closed: continental && closed,
                 }
             })
             .collect::<Vec<_>>();

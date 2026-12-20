@@ -50,11 +50,6 @@ impl LoanProspect {
 
     pub(crate) fn expired(self, start: NaiveDate) -> bool {
         self.end.is_some_and(|end| end <= start)
-            || self.job.is_some()
-                && self
-                    .request
-                    .and_then(|r| r.preference)
-                    .is_some_and(|p| p.expires < start)
     }
 
     pub(crate) fn authorised(self, start: NaiveDate) -> bool {
@@ -62,13 +57,14 @@ impl LoanProspect {
             return true;
         };
         // Ordinary roles remain subject to the normal shirt minimum.
-        let Some(mut job) = self.job else {
+        let Some(job) = self.job else {
             return true;
         };
-        if job.term.start > start || Some(job.term.end) != self.end {
+        if job.term.start > start || Some(job.term.end) != self.end || self.expired(start) {
             return false;
         }
-        job.term.start = start;
+        // The player approved the advertised job when the bid was filed.
+        // A later reply only shortens the remaining playing time.
         request.approved(job.duty, job.term)
     }
 
@@ -156,7 +152,7 @@ impl Bid {
             if let Some(request) = terms.placement_request
                 && (request.minimum > share
                     || request.preference.is_some_and(|p| {
-                        p.expires < date
+                        p.expires < n.created_date
                             || terms
                                 .loan_job
                                 .is_none_or(|j| !request.approved(j.duty, j.term))

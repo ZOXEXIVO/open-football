@@ -12,11 +12,9 @@
 //!
 //! [`InterestDraw`]: super::interest::InterestDraw
 //!
-//! **Only physical constraints are hard**, and they live at the call
-//! sites where they belong: the window is open, he has a contract and is
-//! not already on loan, the clubs are not rivals, the route policy allows
-//! it, he is not away with his country, and no negotiation is live for
-//! the pair.
+//! The caller checks the player's contract, an existing loan, rivalries,
+//! route policy, international duty and any active negotiation between
+//! the parties. An agreed loan can register throughout the year.
 
 use super::observation::{LoanCheck, LoanLook};
 use super::{LoanJob, PlacementRequest};
@@ -415,10 +413,6 @@ pub struct BorrowerReading {
     /// How badly this club wants a body in that shirt, 0..1 —
     /// [`BorrowerNeed`].
     pub need: f32,
-    /// Registration room this candidate's passport has here, 0..1 —
-    /// [`crate::transfers::gate::fit::ForeignSlotCount::room_for`]. 1.0
-    /// for a domestic passport and for a league that runs no quota.
-    pub slot_room: f32,
 }
 
 /// How badly the borrowing club wants somebody in that shirt, 0..1.
@@ -491,10 +485,6 @@ impl BorrowerNeed {
 pub struct BorrowerAppetite {
     pub score: f32,
     pub room: f32,
-    /// The registration quota's own term, for the trace: a full appetite
-    /// killed by a full quota is a different story from one killed by a
-    /// full position group.
-    pub slot_room: f32,
     pub minutes_here: f32,
     pub fit_band: f32,
     pub level_floor: f32,
@@ -575,7 +565,6 @@ impl BorrowerAppetite {
             * reading.season_phase
             * shortage
             * room
-            * reading.slot_room.clamp(0.0, 1.0)
             * minutes_here
             * fit_band
             * level_floor
@@ -584,7 +573,6 @@ impl BorrowerAppetite {
         BorrowerAppetite {
             score,
             room,
-            slot_room: reading.slot_room.clamp(0.0, 1.0),
             minutes_here,
             fit_band,
             level_floor,
@@ -885,7 +873,7 @@ impl LoanAgreement {
         format!(
             "agreement={:.3} willingness={:.2} (hold={:.2} minutes={:.2} depth={:.2} \
              placement={:.2}) \
-             appetite={:.2} (room={:.2} slots={:.2} minutes={:.2} band={:.2} floor={:.2}) \
+             appetite={:.2} (room={:.2} minutes={:.2} band={:.2} floor={:.2}) \
              consent={:.2} (plan={:+.2} strange={:.2} floor={:.2}) affordability={:.2}",
             Self::score(parent, borrower, player, money),
             parent.score,
@@ -895,7 +883,6 @@ impl LoanAgreement {
             parent.placement_trust,
             borrower.score,
             borrower.room,
-            borrower.slot_room,
             borrower.minutes_here,
             borrower.fit_band,
             borrower.level_floor,
@@ -944,9 +931,6 @@ pub struct AgreementInputs {
     pub clearly_better_ahead: usize,
     /// 1.0 an open request at the group, 0.6 a vacancy, 0.35 neither.
     pub need: f32,
-    /// Registration room this passport has at the borrower, 0..1 —
-    /// [`crate::transfers::gate::fit::ForeignSlotCount::room_for`].
-    pub slot_room: f32,
     /// The mid-season window is open where the borrower plays.
     pub mid_season_window: bool,
 
@@ -1104,7 +1088,6 @@ impl LoanAgreement {
                 standing_ratio: Self::ratio(inputs.borrower_rep, inputs.parent_rep),
                 league_ratio: Self::ratio(inputs.borrower_league_rep, inputs.parent_league_rep),
                 need: inputs.need,
-                slot_room: inputs.slot_room,
             },
             Some(inputs.minutes),
         );
@@ -1202,7 +1185,6 @@ mod tests {
                 standing_ratio: 0.5,
                 league_ratio: 0.7,
                 need: 0.6,
-                slot_room: 1.0,
             }
         }
 

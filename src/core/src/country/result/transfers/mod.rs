@@ -218,6 +218,11 @@ impl TransferTick {
                 placement_reach,
                 &mut summary,
             );
+        } else {
+            // Owners may publish and circulate authorised loans between
+            // windows. The ordinary recruitment campaign stays seasonal.
+            LoanPipeline::process_loan_out_listings(country, current_date);
+            LoanPipeline::broadcast_listed_loans(country, current_date);
         }
 
         Self::run_year_round_tail(country, current_date, foreign_players, market_map);

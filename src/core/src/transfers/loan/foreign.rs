@@ -18,6 +18,7 @@ use super::{Contribution, LoanRefusal, StartBonus};
 use crate::SimulatorData;
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::transfers::TransferRoutePolicy;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::knowledge::PlacementReach;
 use crate::transfers::market::window::MarketCadence;
@@ -30,7 +31,6 @@ use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::transfers::view::world::ForeignPool;
-use crate::transfers::{TransferRoutePolicy, TransferWindowManager};
 use crate::utils::PerformanceProfiler;
 use chrono::NaiveDate;
 use log::debug;
@@ -42,7 +42,6 @@ use crate::transfers::ScoutingRegion;
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::build::Suitor;
-use crate::transfers::gate::fit::{ForeignSlotCount, SquadRegistrationLimits};
 use crate::transfers::gate::stance::PlayerStanceBuilder;
 use crate::transfers::gate::{MoveTerms, PursuitAction, TransferMovePlausibility};
 use crate::transfers::loan::interest::{
@@ -134,8 +133,6 @@ struct BorrowerFacts<'a> {
     profile: Option<LoanBorrowerProfile>,
     buyer_ctx: Suitor<'a>,
     taste: BorrowerTaste,
-    foreign_slots: ForeignSlotCount,
-    pending_foreign: u32,
     open_requests: Vec<TransferRequest>,
 }
 
@@ -469,17 +466,6 @@ impl<'a> ForeignBorrower<'a> {
         )
     }
 
-    /// Registration room this passport has here, with the club's in-flight
-    /// approaches already counted against the quota.
-    fn slot_room(&self, p: &PlayerSummary) -> f32 {
-        if MarketSwitches::loan_slots_off() {
-            return 1.0;
-        }
-        self.facts()
-            .foreign_slots
-            .room_after(p.nationality_country_id, self.facts().pending_foreign)
-    }
-
     /// What the three sides would agree on for this cross-border pair,
     /// 0..1 — the same four terms the domestic scan prices, off the
     /// staged summary.
@@ -746,7 +732,6 @@ impl<'a> ForeignBorrower<'a> {
                 .position_depth
                 .clearly_better_ahead(group, level),
             need: pay.interest(self.need_for(p, level, request), minutes.away),
-            slot_room: self.slot_room(p),
             mid_season_window,
             candidate: level,
             is_development: parent.development
@@ -819,9 +804,6 @@ impl<'a> ForeignBorrower<'a> {
 /// pursuit in flight, and how many negotiations each club is carrying.
 pub(super) struct MarketLoad {
     pending_loans: FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>>,
-    /// Incoming loan approaches already spending a foreign registration
-    /// slot, per borrowing club.
-    pending_foreign: FxHashMap<u32, u32>,
     active_counts: FxHashMap<u32, u32>,
     active_pairs: FxHashSet<(u32, u32)>,
 }
@@ -835,7 +817,6 @@ impl MarketLoad {
     fn read(country: &Country, date: NaiveDate) -> Self {
         Self {
             pending_loans: LoanPipeline::pending_incoming_loans_by_club(country, date),
-            pending_foreign: LoanPipeline::pending_foreign_registrations_by_club(country),
             active_counts: country.transfer_market.active_negotiation_counts(),
             active_pairs: country.transfer_market.active_negotiation_pairs(),
         }
@@ -1193,9 +1174,7 @@ impl Invitation {
         let outlook = round.outlooks.entry(borrower).or_default();
         let reply = self.answer(country, borrower, quoted_fee, funds, load, &map, outlook);
         let reply = if let Reply::Question(priority, wage) = reply {
-            let close = TransferWindowManager::for_country(country_id, &country.code, day)
-                .current_window_dates(country_id, day)
-                .map_or(day, |(_, close)| close);
+            let close = LoanPipeline::season_end(country, borrower, day);
             let fixtures = round.fixtures(country, borrower, day);
             self.book(data, borrower, priority, quoted_fee, wage, close, fixtures)
         } else {
@@ -1326,10 +1305,7 @@ impl Invitation {
         let player = summary.player_id;
         let day = self.day;
         let country_id = country.id;
-        if !TransferWindowManager::for_country(country_id, &country.code, day)
-            .is_window_open(country_id, day)
-            || TransferRoutePolicy::is_blocked(&summary.country_code, &country.code, day)
-        {
+        if TransferRoutePolicy::is_blocked(&summary.country_code, &country.code, day) {
             return Reply::Skipped("closed_route");
         }
         let Some(idx) = country.clubs.iter().position(|c| c.id == borrower) else {
@@ -1874,9 +1850,6 @@ impl ForeignLoanScan {
             profile,
             buyer_ctx,
             taste,
-            foreign_slots: SquadRegistrationLimits::new(country.id, &country.regulations)
-                .count(club),
-            pending_foreign: load.pending_foreign.get(&club.id).copied().unwrap_or(0),
             open_requests: Self::open_transfer_requests(&club.transfer_plan),
         }
     }
@@ -2245,12 +2218,16 @@ impl ForeignLoanScan {
             offer.personal_terms.is_some()
                 && LoanRefusal::permits(country, look.parent, look.player, &offer, date),
             || {
-                ClubView::can_reserve_arrival_during(
+                ClubView::can_fund_loan(
                     country,
                     action.club_id,
                     action.player.player_id,
-                    Some(action.player.nationality_country_id),
                     action.offer_amount,
+                    offer
+                        .personal_terms
+                        .as_ref()
+                        .and_then(|terms| terms.borrower_wage)
+                        .unwrap_or(0),
                     ArrivalTerm::offer(&offer, true, date),
                 )
             },

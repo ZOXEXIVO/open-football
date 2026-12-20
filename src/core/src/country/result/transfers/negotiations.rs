@@ -1418,8 +1418,7 @@ impl NegotiationPass {
         Self::resolved_without_deal(country, data);
     }
 
-    /// Permission can lapse while the clubs negotiate. There was no
-    /// player answer to remember against a future, newly authorised job.
+    /// The spell itself has ended before the player could reply.
     fn expire_loan(country: &mut Country, id: u32, data: &NegotiationData, date: NaiveDate) {
         if let Some(talk) = country.transfer_market.negotiations.get_mut(&id) {
             talk.status = NegotiationStatus::Expired;
@@ -2961,16 +2960,28 @@ impl NegotiationPass {
             talk.is_loan || talk.selling_country_id.is_some(),
             &talk.current_offer.clauses,
         );
-        if !ClubView::can_reserve_offer_during(
-            country,
-            talk.buying_club_id,
-            talk.player_id,
-            talk.target_nationality,
-            upfront,
-            wage.unwrap_or(0),
-            term,
-            talk.current_offer.youth_team(),
-        ) {
+        let funded = if talk.is_loan {
+            ClubView::can_fund_loan(
+                country,
+                talk.buying_club_id,
+                talk.player_id,
+                upfront,
+                wage.unwrap_or(0),
+                term,
+            )
+        } else {
+            ClubView::can_reserve_offer_during(
+                country,
+                talk.buying_club_id,
+                talk.player_id,
+                talk.target_nationality,
+                upfront,
+                wage.unwrap_or(0),
+                term,
+                talk.current_offer.youth_team(),
+            )
+        };
+        if !funded {
             return false;
         }
         let Some(buyer) = country

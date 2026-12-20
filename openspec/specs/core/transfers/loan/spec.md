@@ -5,6 +5,8 @@ Prices and gates the loan market end to end: the three-party agreement score, th
 
 ## Requirements
 
+For loans, **Agreed loans register automatically throughout the year** takes precedence wherever an earlier scenario or rule treats a transfer window, submission deadline, full squad list or foreign-player quota as a barrier to registration. Separate permanent transfers and match eligibility keep their own rules.
+
 ### Requirement: A loan agreement is scored as a continuous product of four willingness factors
 The system SHALL score a loan by multiplying the parent's willingness to lend, the borrower's appetite, the player's consent and financial affordability, each on a scale from 0 to 1. Ordinary speculative pairings below 0.01 SHALL be discarded. For a current search authorised by both player and owner, a borrower with independent evidence for a real duty SHALL use a positive product for ranking when the stated playing and financial conditions can be met. That product alone SHALL NOT bar a supported proposal from consideration. A refusal, zero willingness, a failed eligibility stage or inadequate capacity SHALL still prevent agreement.
 
@@ -1092,3 +1094,90 @@ For a player in need of games, a loan that adds credible football while preservi
 - **WHEN** a player has few seasons left and an authorised short loan offers games before his next realistic opening
 - **THEN** the shorter spell can be preferable to another idle window
 - **AND** a term without useful fixtures, an unacceptable destination or an expired permission gains no exemption
+
+### Requirement: Loan approval for a recent signing survives a change of squad
+
+The owner SHALL resolve protection of a recent signing and authority for a development loan together before publishing or renewing the offer. Where an authorised placement remains consistent with the acquisition plan, a change of squad, listing wording or reason for seeking games SHALL preserve that authority for domestic and foreign approaches through registration. A new review of a blocked signing SHALL be able to authorise a placement on the evidence, subject to the player's choice, existing promises, contract, position coverage and board limits.
+
+#### Scenario: A new goalkeeper moves to an inactive U20 team
+
+- **WHEN** the owner has authorised an immediate development loan, the keeper moves from the first team to the U20s and staff renew his search for playing time in the same window
+- **THEN** an otherwise suitable borrower can investigate, negotiate and register him in that window on the approved terms
+- **AND** the new description of his need for games neither removes that permission nor creates a duplicate listing
+
+#### Scenario: The owner cannot release a recent signing
+
+- **WHEN** a promised senior job, necessary cover or another binding obligation prevents a loan
+- **THEN** staff withhold or suspend the incompatible offer, record the actual restriction and revisit it when it ends
+- **AND** a loan badge, a zero asking price or a generic recommendation cannot override that restriction
+
+#### Scenario: Approval changes while clubs are talking
+
+- **WHEN** a genuine restriction arises after a proposal or a permanent move changes the owner
+- **THEN** affected clubs recheck the authority before relying on it, release invalid commitments once and preserve any independent sale terms
+- **AND** new permission requires a decision by the current owner
+
+### Requirement: Agreed loans register automatically throughout the year
+
+The borrower SHALL register a valid loan as soon as the parties complete the agreement. Neither country's transfer window, a squad submission date, a full list nor a foreign-player quota SHALL prevent or delay registration. The borrower SHALL have access to the player for the duration of the spell. Match eligibility, the coach's selection, agreed payments and the terms of a separate permanent transfer retain their normal rules.
+
+#### Scenario: An offer reaches the player after the search closes
+
+- **WHEN** a borrower files an authorised bid on the last day of the search and personal terms and the medical finish after that date
+- **THEN** the same job can proceed immediately while the agreed spell is still valid
+- **AND** the expired search cannot authorise a fresh bid or a different duty
+
+#### Scenario: A full list after a continental submission
+
+- **WHEN** a foreign player joins on loan between rounds after the borrower has filled both its senior list and its foreign quota
+- **THEN** the borrower can select him without displacing another registered player or recording a squad omission
+- **AND** the automatic place ends with the spell and a permanent purchase still needs its own registration
+
+#### Scenario: No transfer window is open
+
+- **WHEN** the owner authorises a development loan or a borrower has a scout appointment between windows
+- **THEN** staff can publish the loan and complete the visit on schedule
+- **AND** an agreement can be registered exactly once with the approved fee and wage share
+
+### Requirement: Approved searches can reach a new foreign market through borrower demand
+
+For each approved search the owner SHALL consider credible, permitted enquiries about specific duties outside its established destination network. The owner SHALL retain its existing priority for a suitable return home and domestic divisions. After an unsuccessful round it SHALL use remaining or next available capacity for untried suitable openings, including foreign ones, before repeating failed comparisons on unchanged facts. A legitimate enquiry SHALL establish contact with that borrower for that job only. It SHALL confer no general access to a country's private recruitment plans.
+
+#### Scenario: A domestic search has run out of useful openings
+
+- **WHEN** a loan-listed winger has no suitable home-country or domestic job, clubs in two other European leagues seek his duty independently and one can offer the agreed minutes
+- **THEN** the viable club can agree a loan without any previous player exchange between the countries or a prior owner scouting file there
+- **AND** identical domestic rejections do not consume the next review ahead of that enquiry
+
+#### Scenario: A new foreign opening competes with an earlier refusal
+
+- **WHEN** one foreign club has an unchanged refusal, a second loses its incumbent and the owner cannot deal with a third under the existing route policy
+- **THEN** staff consider the second club's new opportunity while preserving the refusal and excluding the closed route
+- **AND** when all routes fail the club records the next review, keeps the player available for eligible home fixtures and invents no interest
+
+### Requirement: A borrower compares the job and the terms it could actually accept
+
+Before declining an approved placement for inadequate playing time or cost, the borrower SHALL distinguish a missing assessment from a supported rejection and compare each mutually acceptable duty over its own dates and fixtures. It SHALL compare the player with incumbents, commitments and affordable alternatives for that duty. When an ordinary offer fails on cost, the parties SHALL evaluate any authorised concession on the same job before excluding it. The resulting role and costs SHALL remain consistent through the parties' decisions and registration, subject to revalidation when circumstances change.
+
+#### Scenario: A free goalkeeper loan is useful
+
+- **WHEN** the player and owner accept a deputy role, actual cup fixtures can offer him more football than at home, evidence supports that allocation and the owner funds the full wage and waives all fees
+- **THEN** a borrower with no transfer or wage headroom can choose him, agree that duty and register him without a compulsory payment or purchase
+- **AND** the owner pays the salary once and the coach still selects the side
+
+#### Scenario: A free listing still costs money
+
+- **WHEN** the public loan fee is zero but the borrower must cover a wage share or match charge and no further concession is authorised
+- **THEN** the borrower compares the actual cost and can decline it, and the offer is recorded separately from fully funded terms
+
+#### Scenario: An alternative duty gives a better opportunity
+
+- **WHEN** a full-season starting job is unavailable but a willing player can cover an absence or rotate in an eligible position on dates supported by the coach
+- **THEN** the club can offer the agreed alternative on those dates and count each available start once
+- **AND** an overlapping promise, unsupported future injury or place only on the bench supplies no available minutes
+
+#### Scenario: A loan results in too little football
+
+- **WHEN** a player registers but the borrower repeatedly omits him while eligible
+- **THEN** the clubs compare actual first-team starts and minutes with the agreed duty and act under the existing spell review and return rules
+- **AND** a successful registration alone cannot satisfy the original request for games

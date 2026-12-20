@@ -58,14 +58,15 @@ A story naming a player SHALL be credited to the club he played for at the time 
 - **THEN** the story carries no team credit and the page falls back to displaying his current club
 
 ### Requirement: Match-derived facts feed the weekly report
-The system SHALL derive hat-tricks, red cards, man-of-the-match, keeper performance, outfield ratings, comeback/drama narratives, continental results, cup-tie outcomes, and playoff series outcomes from completed matches within the reporting week, restricted to non-friendly fixtures.
+
+The system SHALL derive hat-tricks, red cards, man-of-the-match, keeper performance, outfield ratings, comeback/drama narratives, continental results, cup-tie outcomes, and playoff series outcomes from completed matches within the reporting week, restricted to non-friendly fixtures. A verified scheduled youth league match stored as friendly SHALL be eligible solely for a separate youth performance report. The competition, fielding side and completed fixture SHALL establish that it was league play. The exception SHALL leave weekly senior results, ratings, standings, press mood and monthly league editions unchanged.
 
 #### Scenario: Friendly matches excluded
-- **WHEN** a completed match is flagged as friendly
+- **WHEN** a completed match is flagged as friendly and there is no verification that it was a scheduled youth league fixture
 - **THEN** it contributes no facts to any weekly desk
 
 #### Scenario: Hat-trick detection
-- **WHEN** a player scores three or more non-own goals in a single match and can be attributed to one of the two recorded sides
+- **WHEN** a player scores three or more non-own goals in a single eligible match and can be attributed to one of the two recorded sides
 - **THEN** that match is recorded as a hat-trick for that player and side
 
 #### Scenario: Unattributable event is dropped
@@ -75,6 +76,12 @@ The system SHALL derive hat-tricks, red cards, man-of-the-match, keeper performa
 #### Scenario: Playoff series decided this week
 - **WHEN** a playoff series' most recent game fell inside the reporting week and produced a winner
 - **THEN** both sides receive a playoff-tie fact indicating advancement or elimination, and whether the series decided a place in the final
+
+#### Scenario: An age-group league uses the friendly statistics category
+
+- **WHEN** a midfielder scores four non-own goals in a verified 7–0 U18 league win within the reporting week and the result is stored as friendly
+- **THEN** the paper covering the youth side receives a single youth performance fact identifying the player, side, competition, fixture, opposition, goal count and result
+- **AND** an ordinary exhibition between the same sides qualifies for no such report
 
 ### Requirement: Transfer business reported per club
 The system SHALL report a club's completed transfer arrivals and departures, and its live pursuits (bids lodged, fees agreed, medicals booked, and rejections), bucketed to the buying or selling club as appropriate.

@@ -39,7 +39,7 @@ use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutingRegion;
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
 use crate::transfers::deal::reason::TransferReason;
-use crate::transfers::gate::fit::{ForeignSlotCount, SquadFitSnapshot, SquadRegistrationLimits};
+use crate::transfers::gate::fit::{SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::loan::interest::{DestinationAppeal, InterestDraw, LoanApproachMemory};
 use crate::transfers::market::TransferListingType;
 use crate::transfers::pipeline::{
@@ -69,27 +69,7 @@ struct LoanPushParent<'a> {
 struct LoanPushMarket<'a> {
     mid_season_window: bool,
     domestic_region: ScoutingRegion,
-    /// Each club's position under its league's foreigner quota, and the
-    /// slots its in-flight approaches have already spent. Counted once per
-    /// club rather than once per (broadcast, club): the quota is a squad
-    /// fact and the squad does not change between two broadcasts.
-    slots: &'a FxHashMap<u32, ForeignSlotCount>,
-    pending_foreign: &'a FxHashMap<u32, u32>,
     active_pairs: &'a FxHashSet<(u32, u32)>,
-}
-
-impl LoanPushMarket<'_> {
-    fn slot_room(&self, club_id: u32, candidate_country_id: u32) -> f32 {
-        self.slots
-            .get(&club_id)
-            .map(|slots| {
-                slots.room_after(
-                    candidate_country_id,
-                    self.pending_foreign.get(&club_id).copied().unwrap_or(0),
-                )
-            })
-            .unwrap_or(1.0)
-    }
 }
 
 /// One club as every broadcast in the pass reads it. Nothing here depends on
@@ -213,7 +193,7 @@ struct Sellable {
     group: PlayerFieldPositionGroup,
     ability: u8,
     /// His passport. A responding club at its foreigner quota has no
-    /// registration slot for him, loan or purchase alike.
+    /// registration slot for a permanent signing.
     nationality_country_id: u32,
     /// Age and observable ceiling, carried so a responding club can
     /// run its own squad-fit maths on the candidate. The ceiling is
@@ -507,13 +487,6 @@ impl ListingBroadcast {
     ) -> Vec<LoanPushAction> {
         let mid_season_window = MarketCadence::is_mid_season_window_for(&country.code, date);
         let domestic_region = ScoutingRegion::from_country(country.continent_id, &country.code);
-        let pending_foreign = LoanPipeline::pending_foreign_registrations_by_club(country);
-        let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
-        let slots: FxHashMap<u32, ForeignSlotCount> = country
-            .clubs
-            .iter()
-            .map(|club| (club.id, registration.count(club)))
-            .collect();
         let active_counts = country.transfer_market.active_negotiation_counts();
         let active_pairs = country.transfer_market.active_negotiation_pairs();
         let borrowers: Vec<LoanPushBorrower<'_>> = country
@@ -526,8 +499,6 @@ impl ListingBroadcast {
         let market = LoanPushMarket {
             mid_season_window,
             domestic_region,
-            slots: &slots,
-            pending_foreign: &pending_foreign,
             active_pairs: &active_pairs,
         };
 
@@ -809,7 +780,6 @@ impl ListingBroadcast {
                 best_here: borrower_best_here,
                 clearly_better_ahead: depth.clearly_better_ahead(b.group, candidate.level),
                 need: pay.interest(Self::borrower_need(borrower.club, depth, b), minutes.away),
-                slot_room: market.slot_room(borrower.club.id, b.nationality_country_id),
                 mid_season_window: market.mid_season_window,
                 candidate: candidate.level,
                 is_development: b.is_development,
@@ -1017,12 +987,16 @@ impl ListingBroadcast {
                 offer.personal_terms.is_some()
                     && LoanRefusal::permits(country, look.parent, look.player, &offer, date),
                 || {
-                    ClubView::can_reserve_arrival_during(
+                    ClubView::can_fund_loan(
                         country,
                         action.borrower_id,
                         action.player_id,
-                        None,
                         action.offer_amount,
+                        offer
+                            .personal_terms
+                            .as_ref()
+                            .and_then(|terms| terms.borrower_wage)
+                            .unwrap_or(0),
                         ArrivalTerm::offer(&offer, true, date),
                     )
                 },
@@ -1404,9 +1378,7 @@ impl ListingBroadcast {
                     .get(&(club.id, s.group))
                     .is_some_and(|fit| {
                         fit.would_be_surplus(s.ability, s.observable_ceiling, s.age)
-                        // A loanee occupies a registration slot exactly like
-                        // a signing. A club at its foreigner quota has no
-                        // room for one, whoever holds the registration.
+                        // A permanent signing still needs a registration slot.
                         || fit.would_be_unregistrable(s.nationality_country_id)
                     })
                 {

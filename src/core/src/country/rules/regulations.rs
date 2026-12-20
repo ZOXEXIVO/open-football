@@ -105,7 +105,7 @@ impl CountryRegulations {
         };
         let mut foreigners: Vec<(u32, u8)> = players
             .iter()
-            .filter(|p| p.country_id != club_country_id)
+            .filter(|p| !p.is_on_loan() && p.country_id != club_country_id)
             .map(|p| (p.id, p.player_attributes.current_ability))
             .collect();
         if foreigners.len() <= limit {

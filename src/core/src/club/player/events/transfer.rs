@@ -471,6 +471,7 @@ impl Player {
             parent.loan_to_club_id = Some(borrowing_id);
         }
         self.contract_loan = Some(l.loan_contract);
+        self.statuses.remove(PlayerStatusType::Unr);
         self.mind.career.anchors.playing_on_loan = true;
         self.open_placement(brief, borrowing_id, l.date);
         self.observe_loan_review(l.date, None, "signed");

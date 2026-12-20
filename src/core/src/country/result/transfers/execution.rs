@@ -1232,6 +1232,10 @@ impl TransferExecutor {
         if player.is_on_loan() {
             return false;
         }
+        if transfer.is_loan {
+            return buyer.teams.main().is_some()
+                && (upfront <= 0.0 || buyer.finance.can_afford_transfer(upfront));
+        }
         let youth = transfer
             .personal_terms
             .as_ref()
@@ -2525,7 +2529,7 @@ impl DevelopmentLoanPathway {
         date: NaiveDate,
     ) -> bool {
         Self::stage_development_loan(country, buying_club_id, player_id, group, date)
-            && Self::publish_development_loan(country, buying_club_id, player_id, date)
+            && LoanPipeline::list_loan_out_candidate(country, buying_club_id, player_id, date)
     }
 
     fn stage_development_loan(
@@ -2580,26 +2584,6 @@ impl DevelopmentLoanPathway {
             }
         }
         true
-    }
-
-    fn publish_development_loan(
-        country: &mut Country,
-        buying_club_id: u32,
-        player_id: u32,
-        date: NaiveDate,
-    ) -> bool {
-        let window_open = TransferWindowManager::for_country(country.id, &country.code, date)
-            .current_window_dates(country.id, date)
-            .is_some();
-        if window_open {
-            LoanPipeline::list_loan_out_candidate(country, buying_club_id, player_id, date)
-        } else {
-            debug!(
-                "Development pathway: window closed — loan listing for player {} deferred",
-                player_id
-            );
-            false
-        }
     }
 }
 
@@ -4216,24 +4200,19 @@ mod development_pathway_tests {
         );
     }
 
-    /// A purchase executed outside any registration window stages the
-    /// candidate but deliberately defers the listing — the next open
-    /// window picks it up (or the window reset re-evaluates).
     #[test]
-    fn closed_window_staging_defers_listing_with_candidate_intact() {
+    fn a_development_loan_can_be_published_between_windows() {
         let (mut data, transfer) = DevPathwayFixtures::world(8500, 2008, None);
         let date = DevPathwayFixtures::d(2026, 9, 10); // between windows
 
         assert!(TransferExecutor::one(&mut data, &transfer, date));
 
         let country = data.country(1).unwrap();
-        assert!(
-            country
-                .transfer_market
-                .get_listing_by_player(DevPathwayFixtures::PROSPECT_ID)
-                .is_none(),
-            "no registration window open → listing must be deferred"
-        );
+        let listing = country
+            .transfer_market
+            .get_listing_by_player(DevPathwayFixtures::PROSPECT_ID)
+            .unwrap();
+        assert_eq!(listing.listing_type, TransferListingType::Loan);
         let buyer = country
             .clubs
             .iter()
@@ -4245,11 +4224,7 @@ mod development_pathway_tests {
             .iter()
             .find(|c| c.player_id == DevPathwayFixtures::PROSPECT_ID)
             .unwrap();
-        assert_eq!(
-            candidate.status,
-            LoanOutStatus::Identified,
-            "deferred candidate stays Identified for the next listing pass"
-        );
+        assert_eq!(candidate.status, LoanOutStatus::Listed);
     }
 
     #[test]
@@ -5384,17 +5359,30 @@ mod history {
 
     #[test]
     fn replaying_an_agreed_loan_keeps_its_registration_and_fee_settled_once() {
+        use crate::PlayerStatusType;
+        use crate::club::board::SeasonTargets;
         let date = LoanHistoryFixtures::d(2026, 9, 15);
         for quota_filled_after_agreement in [false, true] {
             let (mut data, mut transfer) = LoanHistoryFixtures::world(false);
             let id = LoanHistoryFixtures::agreed_loan(&mut data, &mut transfer, date);
             if quota_filled_after_agreement {
+                data.player_mut(500)
+                    .unwrap()
+                    .statuses
+                    .add(date, PlayerStatusType::Unr);
+                data.club_mut(transfer.buying_club_id)
+                    .unwrap()
+                    .board
+                    .season_targets = Some(SeasonTargets {
+                    max_squad_size: 0,
+                    ..Default::default()
+                });
                 data.country_mut(1)
                     .unwrap()
                     .regulations
                     .foreign_player_limit = Some(0);
             }
-            let expected_fee = if quota_filled_after_agreement { 0 } else { 70 };
+            let expected_fee = 70;
             for _ in 0..2 {
                 let mut ops = DeferredTransferOps::empty(1);
                 ops.deferred_transfers.push(transfer.clone());
@@ -5403,13 +5391,14 @@ mod history {
                 let country = data.country(1).unwrap();
                 let seller = &country.clubs[0];
                 let buyer = &country.clubs[1];
-                assert_eq!(
-                    seller.teams.contains_player(500),
-                    quota_filled_after_agreement
-                );
-                assert_eq!(
-                    buyer.teams.contains_player(500),
-                    !quota_filled_after_agreement
+                assert!(!seller.teams.contains_player(500));
+                assert!(buyer.teams.contains_player(500));
+                assert!(
+                    !data
+                        .player(500)
+                        .unwrap()
+                        .statuses
+                        .has(PlayerStatusType::Unr)
                 );
                 assert_eq!(
                     buyer.finance.transfer_budget.as_ref().unwrap().amount,
@@ -5418,16 +5407,10 @@ mod history {
                 assert_eq!(buyer.finance.balance.expense_loan_fees, expected_fee);
                 assert_eq!(seller.finance.balance.income_loan_fees, expected_fee);
                 assert_eq!(buyer.transfer_plan.reserved, 0.0);
-                assert_eq!(
-                    country.transfer_market.transfer_history.len(),
-                    usize::from(!quota_filled_after_agreement)
-                );
+                assert_eq!(country.transfer_market.transfer_history.len(), 1);
                 let talk = &country.transfer_market.negotiations[&id];
                 assert!(!talk.reserves_arrival());
-                assert_eq!(
-                    talk.status == NegotiationStatus::Accepted,
-                    !quota_filled_after_agreement
-                );
+                assert_eq!(talk.status, NegotiationStatus::Accepted);
             }
         }
     }

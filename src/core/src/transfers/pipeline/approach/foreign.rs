@@ -212,13 +212,11 @@ impl ForeignApproachPass {
                         .transfer_requests
                         .iter()
                         .find(|r| r.id == shortlist.transfer_request_id)
-                        .map(|r| {
+                        .is_none_or(|r| {
                             r.status != TransferRequestStatus::Abandoned
                                 && r.status != TransferRequestStatus::Fulfilled
                                 && r.board_approved != Some(false)
-                                && ClubView::can_accept_for(club, r.youth_team())
-                        })
-                        .unwrap_or_else(|| ClubView::can_accept_player(club));
+                        });
                     if !request_live {
                         continue;
                     }
@@ -336,7 +334,12 @@ impl ForeignApproachPass {
         foreign_registration: &mut ForeignRegistrationGuard,
     ) -> Option<Resolution> {
         let player = seller.player;
-        if !foreign_registration.would_block(buyer.country, cand.buying_club_id, player.country_id)
+        if buyer.is_loan
+            || !foreign_registration.would_block(
+                buyer.country,
+                cand.buying_club_id,
+                player.country_id,
+            )
         {
             return None;
         }
@@ -598,6 +601,11 @@ impl ForeignApproachPass {
         );
 
         let is_loan = !matches!(approach, TransferApproach::PermanentTransfer);
+        if !is_loan
+            && !ClubView::can_accept_for(buy_club, request.and_then(TransferRequest::youth_team))
+        {
+            return None;
+        }
         let has_option_to_buy = matches!(approach, TransferApproach::LoanWithOption);
         let is_prospect_purchase = !is_loan
             && matches!(

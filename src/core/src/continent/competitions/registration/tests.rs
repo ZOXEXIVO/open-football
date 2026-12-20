@@ -211,6 +211,37 @@ fn a_balanced_list_preserves_club_trained_opportunities() {
 }
 
 #[test]
+fn mid_round_loans_are_automatic_for_the_borrower_only_during_the_spell() {
+    use crate::PlayerClubContract;
+    let mut borrower = club(1);
+    let group = review(2026, CompetitionStage::GroupStage);
+    let sheet = submit(&mut borrower, group, opening());
+    assert_eq!(sheet.senior.len(), ContinentalSquad::LIMIT);
+    let mut arrival = player(999, PlayerPositionType::Goalkeeper);
+    let start = opening() + Duration::days(7);
+    let end = start + Duration::days(14);
+    let mut loan = PlayerClubContract::new_loan(0, end, 2, 20, 1);
+    loan.started = Some(start);
+    arrival.contract_loan = Some(loan);
+    assert!(!sheet.admits(&arrival));
+    borrower.teams.main_mut().unwrap().players.add(arrival);
+    let current = submit(&mut borrower, group, start);
+    assert_eq!(current.senior, sheet.senior);
+    let other = submit(&mut club(2), group, start);
+    let arrival = borrower.teams.main().unwrap().players.find(999).unwrap();
+    assert!(current.admits(arrival));
+    assert!(!other.admits(arrival));
+    let knockout = review(2026, CompetitionStage::RoundOf16);
+    let next = submit(&mut borrower, knockout, start + Duration::days(7));
+    let arrival = borrower.teams.main().unwrap().players.find(999).unwrap();
+    assert!(next.admits(arrival));
+    assert_eq!(next.senior, sheet.senior);
+    assert_eq!(arrival.mind.career.football.continental_exclusions, 0);
+    let after = submit(&mut borrower, knockout, end + Duration::days(1));
+    assert!(!after.admits(borrower.teams.main().unwrap().players.find(999).unwrap()));
+}
+
+#[test]
 fn registration_follows_the_spell_and_reviews() {
     let mut club = club(1);
     let group = review(2026, CompetitionStage::GroupStage);

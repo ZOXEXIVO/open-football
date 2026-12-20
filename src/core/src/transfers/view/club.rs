@@ -128,13 +128,21 @@ impl LoanRegistration {
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ArrivalRoom {
     home: u32,
-    places: i32,
+    places: Option<i32>,
     foreign_places: Option<i32>,
     upfront: Option<f64>,
     wage: Option<f64>,
 }
 
 impl ArrivalRoom {
+    /// Loans register immediately outside the ordinary squad and passport
+    /// lists. The borrower still pays its share of the fee and wages.
+    pub(crate) fn for_loan(mut self) -> Self {
+        self.places = None;
+        self.foreign_places = None;
+        self
+    }
+
     pub(crate) fn read(country: &Country, club: &Club, except: u32, term: ArrivalTerm) -> Self {
         Self::for_team(country, club, except, term, None)
     }
@@ -184,7 +192,7 @@ impl ArrivalRoom {
                 calendar.book(
                     stay,
                     Some(team.id) == youth.or(main_team),
-                    main && player.country_id != country.id,
+                    main && !player.is_on_loan() && player.country_id != country.id,
                     player.roster_wage(),
                 );
             }
@@ -226,7 +234,7 @@ impl ArrivalRoom {
             calendar.book(
                 stay,
                 talk.current_offer.youth_team() == youth,
-                passport.is_some_and(|id| id != 0 && id != country.id),
+                !talk.is_loan && passport.is_some_and(|id| id != 0 && id != country.id),
                 Self::talk_wage(talk),
             );
         }
@@ -250,7 +258,7 @@ impl ArrivalRoom {
             .or_else(|| club.finance.wage_budget.as_ref().map(|b| b.amount));
         Self {
             home: country.id,
-            places: cap as i32 - peak.places,
+            places: Some(cap as i32 - peak.places),
             foreign_places,
             upfront: club
                 .finance
@@ -263,11 +271,8 @@ impl ArrivalRoom {
 
     /// The current occupant is sold and re-registered on loan in the same transaction.
     pub(crate) fn retains(&self, player: &Player, borrower_wage: u32) -> bool {
-        self.places >= 0
-            && (player.country_id == self.home || self.foreign_places.is_none_or(|left| left >= 0))
-            && self.wage.is_none_or(|room| {
-                room + f64::from(player.roster_wage()) >= f64::from(borrower_wage)
-            })
+        self.wage
+            .is_none_or(|room| room + f64::from(player.roster_wage()) >= f64::from(borrower_wage))
     }
 
     fn unreserved_fee(talk: &TransferNegotiation) -> f64 {
@@ -300,7 +305,7 @@ impl ArrivalRoom {
     }
 
     pub(crate) fn obstacle(&self, passport: u32, fee: f64, wage: u32) -> Option<ArrivalObstacle> {
-        if self.places <= 0 {
+        if self.places.is_some_and(|left| left <= 0) {
             Some(ArrivalObstacle::Squad)
         } else if passport != 0
             && passport != self.home
@@ -476,6 +481,22 @@ impl ClubView {
         )
     }
 
+    pub(crate) fn can_fund_loan(
+        country: &Country,
+        buyer: u32,
+        player: u32,
+        upfront: f64,
+        wage: u32,
+        term: ArrivalTerm,
+    ) -> bool {
+        country.club(buyer).is_some_and(|club| {
+            ArrivalRoom::read(country, club, player, term)
+                .for_loan()
+                .admits(0, upfront, wage)
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn can_reserve_arrival_during(
         country: &Country,
         buyer: u32,

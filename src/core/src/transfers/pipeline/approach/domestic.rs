@@ -264,9 +264,7 @@ impl DomesticApproachPass {
             .transfer_requests
             .iter()
             .find(|r| r.id == shortlist.transfer_request_id);
-        if request.is_some_and(|r| !Self::request_is_live(r))
-            || !ClubView::can_accept_for(buyer.club, request.and_then(TransferRequest::youth_team))
-        {
+        if request.is_some_and(|r| !Self::request_is_live(r)) {
             return None;
         }
 
@@ -537,6 +535,11 @@ impl DomesticApproachPass {
         );
 
         let is_loan = !matches!(approach, TransferApproach::PermanentTransfer);
+        if !is_loan
+            && !ClubView::can_accept_for(club, request.and_then(TransferRequest::youth_team))
+        {
+            return TargetOutcome::Skip;
+        }
         let has_option_to_buy = matches!(approach, TransferApproach::LoanWithOption);
         let is_prospect_purchase = !is_loan
             && matches!(

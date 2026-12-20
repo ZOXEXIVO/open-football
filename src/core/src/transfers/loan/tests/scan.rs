@@ -1459,14 +1459,7 @@ fn a_full_defensive_group_can_borrow_an_u18_right_back_for_the_lower_division() 
         ..Default::default()
     });
     LoanPipeline::scan_loan_market(&mut country, date);
-    assert!(!country.transfer_market.has_active_negotiation_for(200, 2));
-    country.clubs[1]
-        .board
-        .season_targets
-        .as_mut()
-        .unwrap()
-        .max_squad_size = 15;
-    LoanPipeline::scan_loan_market(&mut country, date);
+    assert!(country.transfer_market.has_active_negotiation_for(200, 2));
     let talk = country
         .transfer_market
         .negotiations

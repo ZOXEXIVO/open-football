@@ -123,3 +123,18 @@ The weekly rumour desk SHALL distinguish a press link, an agent sounding out int
 
 - **WHEN** the same club's verified sighting and its subsequently rejected bid qualify for the weekly interest line
 - **THEN** the rejected bid SHALL lead that line and the sighting SHALL NOT produce a second interest story for the same player.
+
+### Requirement: A youth hat-trick belongs to the paper covering the fielding side
+
+For an attributable competitive youth hat-trick or better, the squad desk SHALL file one development story for editorial selection in the edition covering the fielding side. It SHALL preserve the exact number of non-own goals, youth side, competition, opponent and result from the same match. The desk SHALL keep verified scout attendance and market activity independent of the performance story.
+
+#### Scenario: A change of age group before publication
+
+- **WHEN** a player scores four in a 7–0 U18 league win, joins the U20s before the press run and the U18s share the main club's paper
+- **THEN** the club's paper receives one candidate about his four goals for the U18s and can publish it even when the first team had no match
+- **AND** the scorer need not be player of the match and the story makes no unsupported claim about promotion or visiting scouts
+
+#### Scenario: Several reports identify the same goals
+
+- **WHEN** two inputs contain the same completed fixture and the player also scored once for the seniors that week
+- **THEN** the youth story counts the youth goals once and the senior goal remains separate

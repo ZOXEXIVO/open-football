@@ -447,8 +447,11 @@ impl LoanFootballBoard<'_> {
             return Err(Projection);
         }
         let relief = jobs.relief[i].is_some_and(|back| term.end <= back)
-            && request.approved(LoanDuty::InjuryCover, term);
-        let duty = if relief && agreed.is_none_or(|d| d == LoanDuty::InjuryCover) {
+            && agreed.map_or_else(
+                || request.approved(LoanDuty::InjuryCover, term),
+                |d| d == LoanDuty::InjuryCover,
+            );
+        let duty = if relief {
             LoanDuty::InjuryCover
         } else if let Some(plan) = order {
             if plan.number_one() == Some(candidate.id) {
@@ -478,7 +481,9 @@ impl LoanFootballBoard<'_> {
         } else {
             LoanDuty::Rotation
         };
-        if agreed.is_some_and(|d| d != duty) || !request.approved(duty, term) {
+        // An existing job was approved on its original start date and
+        // checked by PlacementRequest::check. Recheck the football here.
+        if agreed.map_or_else(|| !request.approved(duty, term), |d| d != duty) {
             return Err(Duty);
         }
         if !request.fits(role.position) {

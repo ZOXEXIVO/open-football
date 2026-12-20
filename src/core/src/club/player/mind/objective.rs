@@ -693,14 +693,14 @@ impl Player {
         }
         self.mind.career.objective = choice;
         if !situation.is_on_loan {
-            // A bid pauses new offers. It does not withdraw or extend the
-            // dated terms already under discussion.
+            // Keep the terms of a pending bid through registration. Their
+            // original expiry still governs new offers.
             self.mind.career.history.preference = if self.move_is_agreed() {
-                self.mind.career.history.preference.filter(|v| {
-                    v.expires >= date
-                        && self.placement_authorised(date)
-                        && self.needs_loan_minutes()
-                })
+                self.mind
+                    .career
+                    .history
+                    .preference
+                    .filter(|_| self.placement_authorised(date) && self.needs_loan_minutes())
             } else {
                 choice.and_then(|aim| self.loan_choice(aim, situation, date))
             };

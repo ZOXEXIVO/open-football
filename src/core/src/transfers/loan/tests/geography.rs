@@ -169,42 +169,6 @@ fn a_destination_the_parent_knows_nothing_about_is_rare_rather_than_forbidden() 
     );
 }
 
-/// The borrower's side: a slot is a scarce thing, and a scarce thing is
-/// not an absent one — the shipped world's own squads breach these
-/// limits, so a club over its quota borrows rarely rather than never.
-#[test]
-fn a_full_quota_narrows_the_appetite_without_closing_the_league() {
-    let reading = |slot_room: f32| BorrowerReading {
-        base_by_tier: 1.0,
-        season_phase: 1.0,
-        group: PlayerFieldPositionGroup::Defender,
-        count: 4,
-        ideal_depth: 8,
-        best_here: 100,
-        candidate: 110,
-        clearly_better_ahead: 0,
-        allowed_ahead: 2,
-        band_here: 0.9,
-        band_target: 0.9,
-        readiness: 0.5,
-        standing_ratio: 0.9,
-        league_ratio: 0.9,
-        need: 0.8,
-        slot_room,
-    };
-    let open = BorrowerAppetite::of(&reading(1.0));
-    let tight = BorrowerAppetite::of(&reading(0.25));
-    let full = BorrowerAppetite::of(&reading(0.1));
-
-    assert!(open.score > tight.score && tight.score > full.score);
-    assert!(
-        full.score > 0.0,
-        "a league whose squads are over quota still borrows: {}",
-        full.score
-    );
-    assert_eq!(open.slot_room, 1.0, "and the trace says which term did it");
-}
-
 /// The player's side: a year somewhere he knows nothing about is a
 /// reason to say no, and a smaller one than dropping two divisions.
 #[test]
@@ -270,7 +234,6 @@ fn the_trace_line_carries_every_new_term() {
         standing_ratio: 0.9,
         league_ratio: 0.9,
         need: 0.8,
-        slot_room: 0.25,
     });
     let player = PlayerConsent::of(&ConsentReading {
         minutes: None,
@@ -290,7 +253,7 @@ fn the_trace_line_carries_every_new_term() {
     });
 
     let line = LoanAgreement::explain(&parent, &borrower, &player, &money);
-    for term in ["placement=", "slots=", "strange="] {
+    for term in ["placement=", "room=", "strange="] {
         assert!(line.contains(term), "{term} missing from: {line}");
     }
 }

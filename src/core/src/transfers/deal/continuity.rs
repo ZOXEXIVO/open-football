@@ -27,7 +27,8 @@ impl LoanReview {
         let term = LoanTerm::from_offer(offer, country.club_league(n.buying_club_id), completion);
         let charges = if !offer.honours_retention() {
             Charges
-        } else if completion >= n.expiry_date || term.is_none() {
+        } else if term.is_none() || phase != LoanPhase::Registration && completion >= n.expiry_date
+        {
             Deadline
         } else {
             Pass
@@ -60,7 +61,8 @@ impl LoanReview {
                 buyer,
                 n.player_id,
                 ArrivalTerm::offer(offer, true, completion),
-            );
+            )
+            .for_loan();
             let passport = player.map_or_else(
                 || candidate.map_or(n.target_nationality.unwrap_or_default(), |c| c.nationality),
                 |p| p.country_id,
@@ -124,7 +126,9 @@ impl LoanReview {
         if let Some(job) = terms.and_then(|t| t.loan_job) {
             let request = terms.and_then(|t| t.placement_request).ok_or(Consent)?;
             let permission = request.preference.ok_or(Consent)?;
-            if permission.expires < completion || job.term.end <= completion {
+            // Permission governs opening the bid. Replies and registration
+            // for that same job may cross the end of the search.
+            if permission.expires < n.created_date || job.term.end <= completion {
                 return Err(Expired);
             }
             if !request.approved(job.duty, job.term) {
@@ -163,15 +167,6 @@ impl LoanReview {
             }
             if t.playing_time.is_some() || t.full_retention {
                 LoanPromise::parent_check(parent, n.buying_club_id, n.player_id, t, date)?;
-                if t.loan_job.is_some()
-                    && p.mind
-                        .career
-                        .history
-                        .preference
-                        .is_some_and(|v| v.expires < completion)
-                {
-                    return Err(Expired);
-                }
             }
         }
         Ok(())

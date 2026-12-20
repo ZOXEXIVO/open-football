@@ -335,6 +335,23 @@ fn gate_g09() {
 }
 
 #[test]
+fn a_follow_up_loan_can_start_between_windows_with_a_full_permanent_list() {
+    use crate::club::board::SeasonTargets;
+    let mut case = Pursuit::new();
+    let end = TestDate::on(2027, 10, 4);
+    case.loan().spell.expires = end;
+    case.loan().employer_until = Some(end + Duration::days(60));
+    case.country.club_mut(3).unwrap().board.season_targets = Some(SeasonTargets {
+        max_squad_size: 0,
+        ..Default::default()
+    });
+    assert_eq!(case.enquiry().blocking_reason, Some(Reason::FutureEnquiry));
+    assert_eq!(case.purchase(3).blocking_reason, Some(Reason::RightsExpire));
+    case.loan().employer_until = Some(end);
+    assert_eq!(case.enquiry().blocking_reason, Some(Reason::RightsExpire));
+}
+
+#[test]
 fn control_pool_keeps_the_original_search_population_across_workers() {
     use crate::club::player::mind::observation::CareerComparison;
     let c = LoanFile::local();
