@@ -4,6 +4,7 @@ use crate::transfers::pipeline::PlayerSummary;
 use crate::transfers::squad::development::DevelopmentMarket;
 use crate::world::SimulatorData;
 use crate::{Club, Country};
+use rayon::prelude::*;
 use std::sync::Arc;
 
 /// The world, as the transfer executors need to see it: countries by id,
@@ -105,11 +106,11 @@ impl WorldPoolIndex {
 
     pub fn build(summaries: &[PlayerSummary]) -> Self {
         let mut by_id: Vec<(u32, u32)> = summaries
-            .iter()
+            .par_iter()
             .enumerate()
             .map(|(slot, s)| (s.player_id, slot as u32))
             .collect();
-        by_id.sort_unstable_by_key(|(id, _)| *id);
+        by_id.par_sort_unstable_by_key(|(id, _)| *id);
         WorldPoolIndex {
             by_id,
             pending_loans: Vec::new(),

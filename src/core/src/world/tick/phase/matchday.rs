@@ -91,12 +91,14 @@ impl MatchdayPhase {
         let phase = PerformanceProfiler::phase_scope("A0_world_snapshots", 0);
         let today = data.date.date();
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
-        NegotiationPass::decide_seller_fees(data, today);
+        PerformanceProfiler::phase("A0_seller_fees", 1, || {
+            NegotiationPass::decide_seller_fees(data, today)
+        });
         if CareerComparison::enabled() {
             PerformanceProfiler::phase("A0_loan_market", 1, || data.snapshot_loan_market(today));
         }
-        JobBoard::stage(data, today);
-        data.share_scout_tips(today);
+        PerformanceProfiler::phase("A0_job_board", 1, || JobBoard::stage(data, today));
+        PerformanceProfiler::phase("A0_scout_tips", 1, || data.share_scout_tips(today));
         let world_pool = PerformanceProfiler::phase("A0_player_pool", 1, || {
             Self::world_player_pool(data, today, window_open_somewhere)
         });
@@ -104,14 +106,18 @@ impl MatchdayPhase {
             WorldPoolIndex::build(&world_pool).with_market(data)
         });
         if let Some(market) = WorldPool::new(&world_pool, &world_index).development {
-            market.reconcile_incentives(data);
+            PerformanceProfiler::phase("A0_loan_incentives", 1, || {
+                market.reconcile_incentives(data)
+            });
             // Scout appointments and agreed loan searches continue even
             // when the last permanent transfer window has closed.
             LoanPipeline::review_placements(data, market, today);
         }
-        let free_agents = GlobalFreeAgentPool::snapshot(data, today);
+        let free_agents = PerformanceProfiler::phase("A0_free_agents", 1, || {
+            GlobalFreeAgentPool::snapshot(data, today)
+        });
         let placement_reach = if window_open_somewhere {
-            data.collect_placement_reach()
+            PerformanceProfiler::phase("A0_placement_reach", 1, || data.collect_placement_reach())
         } else {
             PlacementReachIndex::default()
         };
@@ -121,7 +127,7 @@ impl MatchdayPhase {
         // and never change; only the facts around them do, so this is the
         // whole of the refresh and it runs twice a year.
         if SimulatorData::is_nationality_reseed_day(today) {
-            data.rebuild_market_map();
+            PerformanceProfiler::phase("A0_market_map", 1, || data.rebuild_market_map());
         }
         drop(phase);
 
@@ -163,6 +169,9 @@ impl MatchdayPhase {
         let phase = PerformanceProfiler::phase_scope("A2_process", 0);
         matchday.process(&mut data.continents, world);
         drop(phase);
+        PerformanceProfiler::phase("A3_release_indexes", 0, || {
+            drop((placement_reach, world_index))
+        });
 
         MatchdayOutcome {
             matchday,

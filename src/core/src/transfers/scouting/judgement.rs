@@ -11,6 +11,7 @@ use crate::transfers::pipeline::{ClubTransferPlan, ReportRiskFlag, TransferReque
 use crate::transfers::scouting::breakout::{BreakoutPerformanceSignal, LeaguePerformanceLookup};
 use crate::transfers::scouting::config::ScoutingConfig;
 use chrono::NaiveDate;
+use rustc_hash::FxHashSet;
 
 /// The best documented assessment still available to the recruitment department.
 #[derive(Clone, Copy, Default)]
@@ -22,6 +23,17 @@ pub(crate) struct ScoutView {
 }
 
 impl ScoutView {
+    /// A scan can ask about thousands of players the club has never seen.
+    /// Only players with a file need the date and role checks in `for_brief`.
+    pub(crate) fn files(plan: &ClubTransferPlan) -> FxHashSet<u32> {
+        plan.known_players
+            .iter()
+            .map(|m| m.player_id)
+            .chain(plan.scouting_reports.iter().map(|r| r.player_id))
+            .chain(plan.scout_monitoring.iter().map(|m| m.player_id))
+            .collect()
+    }
+
     pub(crate) fn for_player(plan: &ClubTransferPlan, id: u32, day: NaiveDate) -> Self {
         Self::for_brief(plan, id, day, None)
     }

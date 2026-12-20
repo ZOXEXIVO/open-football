@@ -7,6 +7,7 @@ use crate::club::player::mind::access::campaign::CampaignDates;
 use crate::league::SeasonCalendar;
 use crate::r#match::MatchResult;
 use chrono::NaiveDate;
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 #[derive(Clone, Copy)]
@@ -102,8 +103,13 @@ impl SimulatorData {
         if updates.is_empty() {
             return;
         }
-        for area in &mut self.continents {
-            for club in area.countries.iter_mut().flat_map(|c| &mut c.clubs) {
+        // A loanee can play in a different country from his owner. Finish
+        // the calendar lookup first, then update each squad independently.
+        self.continents
+            .par_iter_mut()
+            .flat_map(|area| area.countries.par_iter_mut())
+            .flat_map(|country| country.clubs.par_iter_mut())
+            .for_each(|club| {
                 if let Some(&(run, _)) = updates.get(&club.id)
                     && let Some(main) = club.teams.main_mut()
                 {
@@ -132,7 +138,6 @@ impl SimulatorData {
                         );
                     }
                 }
-            }
-        }
+            });
     }
 }

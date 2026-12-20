@@ -4,6 +4,7 @@ use super::session::WorldSession;
 use super::store::WorldStore;
 use crate::I18nManager;
 use core::SimulatorData;
+use core::utils::PerformanceProfiler;
 use log::error;
 use std::mem::take;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -129,11 +130,15 @@ impl WorldWriter {
             claim,
             finished,
         } = run;
-        let Some(mut session) = WorldSession::open(self) else {
+        PerformanceProfiler::init_from_env();
+        let Some(mut session) = PerformanceProfiler::phase("open", 0, || WorldSession::open(self))
+        else {
+            PerformanceProfiler::report("no world loaded");
             return;
         };
         run(&mut session);
-        session.close();
+        PerformanceProfiler::phase("close", 0, || session.close());
+        PerformanceProfiler::report("game process");
         drop(claim);
         let _ = finished.send(());
     }

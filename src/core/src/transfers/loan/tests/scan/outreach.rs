@@ -1209,6 +1209,35 @@ fn a_foreign_full_back_can_take_a_covered_third_tier_vacancy_on_loan_only() {
 }
 
 #[test]
+fn booking_a_visit_invalidates_another_projection_for_the_same_pair() {
+    use crate::transfers::loan::foreign::{Invitation, InvitationRound};
+    use crate::transfers::loan::placement::Reply;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let (mut data, day) = Outreach::third_division();
+    let visit = data
+        .club_mut(2)
+        .unwrap()
+        .transfer_plan
+        .loan_visits
+        .pop()
+        .unwrap();
+    let mut round = InvitationRound::default();
+    round.prepare(&data, day, [(1, 2)].into_iter());
+    round.prepare_contacts(&data, day);
+    let mut offer = Invitation::new(&data, 1, 200, day).unwrap();
+    offer.project(&data, &round, 1, 2, visit.fee);
+    assert_eq!(
+        offer.send(&mut data, 1, 2, Some(visit.fee), 0, &mut round),
+        Reply::Booked
+    );
+    assert_eq!(
+        offer.send(&mut data, 1, 2, Some(visit.fee), 0, &mut round),
+        Reply::Skipped("existing_lead")
+    );
+    assert_eq!(data.club(2).unwrap().transfer_plan.loan_visits.len(), 1);
+}
+
+#[test]
 fn identical_scout_visits_offers_and_decisions_across_workers_and_private_ratings() {
     use rayon::ThreadPoolBuilder;
     use rayon::prelude::*;

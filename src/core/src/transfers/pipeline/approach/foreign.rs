@@ -30,7 +30,6 @@ use chrono::NaiveDate;
 use log::debug;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
-use std::sync::Arc;
 
 use crate::SimulatorData;
 use crate::shared::CurrencyValue;
@@ -126,26 +125,22 @@ impl ForeignApproachPass {
         // Foreign candidates the final cross-border gate refuses — marked
         // on the shortlist so the cursor advances instead of stalling.
         let mut foreign_rejected: Vec<PlausibilityReject> = Vec::new();
-        // The world map, taken once outside the loop: the geography gate
-        // reads it per candidate.
-        //
-        // Cloned rather than borrowed because the resolve pass below needs
-        // `data` for the country lookups.
-        let market_map = Arc::clone(&data.market_map);
-        // Foreigner-quota room per buying club, counted lazily and once.
-        let mut foreign_registration = ForeignRegistrationGuard::default();
-
-        for cand in candidates {
-            match Self::resolve(
-                data,
-                &cand,
-                &mut foreign_registration,
-                &ForeignTick {
-                    country_id,
-                    date,
-                    market_map: market_map.as_ref(),
-                },
-            ) {
+        let tick = ForeignTick {
+            country_id,
+            date,
+            market_map: &data.market_map,
+        };
+        // The registration guard only memoises existing squad counts.
+        // Each worker can read both clubs independently. Indexed collection
+        // preserves shortlist order for the actual offers and rejections.
+        let decisions: Vec<_> = candidates
+            .par_iter()
+            .map_init(ForeignRegistrationGuard::default, |guard, cand| {
+                Self::resolve(data, cand, guard, &tick)
+            })
+            .collect();
+        for (cand, decision) in candidates.iter().zip(decisions) {
+            match decision {
                 Resolution::Approach(neg) => resolved.push(*neg),
                 Resolution::Refused(reject) => foreign_rejected.push(reject),
                 Resolution::Skip => log::debug!(target: "recruitment_census",

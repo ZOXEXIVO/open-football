@@ -323,6 +323,7 @@ impl DevelopmentMarket {
     fn read_commitments(
         &mut self,
         country: &Country,
+        players: Vec<(u32, &Player)>,
         date: NaiveDate,
         bookings: &mut FxHashMap<u32, BorrowerBookings>,
     ) {
@@ -363,35 +364,35 @@ impl DevelopmentMarket {
         }
         for club in &country.clubs {
             self.club_countries.insert(club.id, country.id);
-            for player in club.teams.iter().flat_map(|team| team.players.iter()) {
-                if let Some(agreement) = player.pending_pre_contract() {
-                    bookings.entry(agreement.to_club_id).or_default().reserve(
-                        player.id,
-                        agreement.playing_time.as_ref(),
-                        ArrivalTerm::permanent(
-                            player.contract.as_ref().map_or(date, |c| c.expiration),
-                            agreement.contract_years,
-                        ),
-                    );
-                }
-                let Some(loan) = &player.contract_loan else {
-                    continue;
-                };
-                let Some(parent) = loan.loan_from_club_id else {
-                    continue;
-                };
-                if let Some(payments) = &loan.loan_payments
-                    && loan.expiration >= date
-                {
-                    *self.commitments.entry(parent).or_default() += u64::from(payments.remaining());
-                }
-                self.placements.entry(parent).or_default().push(Placement {
-                    group: player.position().position_group(),
-                    borrower: club.id,
-                    registration: LoanRegistration::new(player, loan),
-                    home_shirt: PlannedShirt::promised(player, date),
-                });
+        }
+        for (borrower, player) in players {
+            if let Some(agreement) = player.pending_pre_contract() {
+                bookings.entry(agreement.to_club_id).or_default().reserve(
+                    player.id,
+                    agreement.playing_time.as_ref(),
+                    ArrivalTerm::permanent(
+                        player.contract.as_ref().map_or(date, |c| c.expiration),
+                        agreement.contract_years,
+                    ),
+                );
             }
+            let Some(loan) = &player.contract_loan else {
+                continue;
+            };
+            let Some(parent) = loan.loan_from_club_id else {
+                continue;
+            };
+            if let Some(payments) = &loan.loan_payments
+                && loan.expiration >= date
+            {
+                *self.commitments.entry(parent).or_default() += u64::from(payments.remaining());
+            }
+            self.placements.entry(parent).or_default().push(Placement {
+                group: player.position().position_group(),
+                borrower,
+                registration: LoanRegistration::new(player, loan),
+                home_shirt: PlannedShirt::promised(player, date),
+            });
         }
     }
 
@@ -401,9 +402,29 @@ impl DevelopmentMarket {
     ) -> Self {
         let mut market = Self::default();
         let countries: Vec<_> = countries.into_iter().collect();
+        // Scan squads concurrently. A player can also have a reservation
+        // in another country, so merge the sparse results in country order.
+        let commitments: Vec<_> = countries
+            .par_iter()
+            .map(|country| {
+                country
+                    .clubs
+                    .iter()
+                    .flat_map(|club| {
+                        club.teams
+                            .iter()
+                            .flat_map(|team| team.players.iter())
+                            .filter(|p| {
+                                p.contract_loan.is_some() || p.pending_pre_contract().is_some()
+                            })
+                            .map(move |p| (club.id, p))
+                    })
+                    .collect()
+            })
+            .collect();
         let mut bookings = FxHashMap::<u32, BorrowerBookings>::default();
-        for country in &countries {
-            market.read_commitments(country, date, &mut bookings);
+        for (country, players) in countries.iter().zip(commitments) {
+            market.read_commitments(country, players, date, &mut bookings);
         }
         // Incoming reservations can cross borders. Once collected, every
         // club can read its own remaining room from the same commitments.

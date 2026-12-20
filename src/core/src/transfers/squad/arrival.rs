@@ -38,6 +38,7 @@ use crate::transfers::view::club::{ArrivalObstacle, ArrivalRoom, ClubView};
 use crate::transfers::view::player::PlayerView;
 use crate::{Club, ClubLevelAnchor, Country, Player, PlayerSquadStatus, Team};
 use chrono::{Days, NaiveDate};
+use rustc_hash::FxHashSet;
 use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::OnceLock;
@@ -647,13 +648,24 @@ impl ArrivalCandidate {
     /// Assess the actual job on the day of the approach. A scout can supply
     /// evidence for a shirt the public record does not yet cover.
     pub(crate) fn for_loan(
-        mut self,
+        self,
         club: &Club,
         date: NaiveDate,
         request: Option<&TransferRequest>,
         roles: Option<&PublicRoles>,
     ) -> Result<Self, LoanCheck> {
         let scout = ScoutView::for_brief(&club.transfer_plan, self.id, date, request);
+        self.loan_reading(club, date, request, roles, scout)
+    }
+
+    fn loan_reading(
+        mut self,
+        club: &Club,
+        date: NaiveDate,
+        request: Option<&TransferRequest>,
+        roles: Option<&PublicRoles>,
+        scout: ScoutView,
+    ) -> Result<Self, LoanCheck> {
         if let Some(r) = request {
             if !self.roles.can_play(r.position) {
                 return Err(LoanCheck::NoRole);
@@ -682,7 +694,7 @@ impl ArrivalCandidate {
                 .transfer_plan
                 .loan_visits
                 .iter()
-                .filter(|v| v.fits(club, request))
+                .filter(|v| v.player == self.id && v.fits(club, request))
                 .find_map(|visit| {
                     visit
                         .reading(
@@ -781,6 +793,16 @@ pub(crate) struct LoanOutlook {
     programme: OnceLock<LoanProgramme>,
     vacancies: OnceLock<Vacancies>,
     keeper_level: OnceLock<Option<u8>>,
+    room: OnceLock<ArrivalRoom>,
+    scout_files: OnceLock<FxHashSet<u32>>,
+}
+
+impl LoanOutlook {
+    /// An agreement changes this borrower's budget immediately. The squad
+    /// and calendar stay fixed until registrations are delivered.
+    pub(crate) fn arrival_reserved(&mut self) {
+        self.room.take();
+    }
 }
 
 /// The borrowing coach's chart and existing commitments for this market pass.
@@ -788,7 +810,6 @@ pub(crate) struct LoanFootballBoard<'a> {
     country: &'a Country,
     club: &'a Club,
     team: &'a Team,
-    room: OnceLock<ArrivalRoom>,
     term: ArrivalTerm,
     date: NaiveDate,
     climate: ShareClimate,
@@ -818,7 +839,6 @@ impl<'a> LoanFootballBoard<'a> {
             country,
             club,
             team,
-            room: OnceLock::new(),
             term,
             date,
             climate,
@@ -857,7 +877,15 @@ impl<'a> LoanFootballBoard<'a> {
     pub(crate) fn prepare_outlook(self) -> LoanOutlook {
         self.shirts();
         self.remaining_fixtures();
+        self.room();
         self.local
+    }
+
+    fn room(&self) -> &ArrivalRoom {
+        self.reviewed
+            .unwrap_or(&self.local)
+            .room
+            .get_or_init(|| ArrivalRoom::read(self.country, self.club, 0, self.term).for_loan())
     }
 
     pub(crate) fn share_outlook(&mut self, reviewed: &'a LoanOutlook) {
@@ -969,9 +997,7 @@ impl<'a> LoanFootballBoard<'a> {
             look.record(LoanCheck::ExpiredTerm);
             return None;
         }
-        let room = self
-            .room
-            .get_or_init(|| ArrivalRoom::read(self.country, self.club, 0, self.term).for_loan());
+        let room = self.room();
         let (wage, per_start) = support.split(
             salary,
             f32::from(self.team.reputation.world) / 10000.0,
@@ -1012,6 +1038,28 @@ impl<'a> LoanFootballBoard<'a> {
         None
     }
 
+    pub(crate) fn review(
+        &self,
+        candidate: ArrivalCandidate,
+        request: Option<&TransferRequest>,
+        roles: Option<&PublicRoles>,
+    ) -> Result<ArrivalCandidate, LoanCheck> {
+        let plan = &self.club.transfer_plan;
+        let files = self
+            .reviewed
+            .unwrap_or(&self.local)
+            .scout_files
+            .get_or_init(|| ScoutView::files(plan));
+        let scout = if files.contains(&candidate.id) {
+            ScoutView::for_brief(plan, candidate.id, self.date, request)
+        } else {
+            ScoutView::default()
+        };
+        // Visits can be displaced or added during the round, so still
+        // consult the live appointments even for an unknown player.
+        candidate.loan_reading(self.club, self.date, request, roles, scout)
+    }
+
     pub(crate) fn assess(
         &self,
         candidate: ArrivalCandidate,
@@ -1019,8 +1067,7 @@ impl<'a> LoanFootballBoard<'a> {
         roles: Option<&PublicRoles>,
         look: LoanLook,
     ) -> Option<ArrivalCandidate> {
-        candidate
-            .for_loan(self.club, self.date, request, roles)
+        self.review(candidate, request, roles)
             .map_err(|why| look.record(why))
             .ok()
     }
@@ -2282,6 +2329,32 @@ mod tests {
     use crate::transfers::loan::observation::LoanRoute;
     use crate::transfers::pipeline::{ReportBasis, TransferNeedPriority};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+
+    #[test]
+    fn an_opening_offer_reduces_the_next_invitation_budget() {
+        let day = TestDate::today();
+        let end = day + Days::new(90);
+        let mut borrower = TestClub::new(2).build();
+        borrower.finance.transfer_budget = Some(CurrencyValue::new(100., Currency::Usd));
+        let mut country = TestCountry::new(1).clubs(vec![borrower]).build();
+        let club = &country.clubs[0];
+        let mut outlook =
+            LoanFootballBoard::new(&country, club, club.teams.main().unwrap(), day, end)
+                .prepare_outlook();
+        assert!(outlook.room.get().unwrap().admits(1, 100., 0));
+
+        let offer = TransferOffer::new(CurrencyValue::new(70., Currency::Usd), 2, day);
+        let mut talk = TransferNegotiation::new(1, 11, 0, 1, 2, offer, day, 0.4, 0.4, 25, 0.5);
+        talk.is_loan = true;
+        country.transfer_market.negotiations.insert(1, talk);
+        outlook.arrival_reserved();
+        let club = &country.clubs[0];
+        let mut board =
+            LoanFootballBoard::new(&country, club, club.teams.main().unwrap(), day, end);
+        board.share_outlook(&outlook);
+        assert!(board.room().admits(1, 30., 0));
+        assert!(!board.room().admits(1, 31., 0));
+    }
 
     #[test]
     fn a_lower_division_must_have_fixtures_left_for_an_u18_loan() {

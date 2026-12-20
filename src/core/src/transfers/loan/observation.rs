@@ -102,6 +102,21 @@ static ACCESS: OnceLock<AccessObserver> = OnceLock::new();
 static TRACKED: OnceLock<&'static [u32]> = OnceLock::new();
 
 impl LoanLook {
+    /// Speculative projections must never emit a check for a call that
+    /// doesn't happen, or emit the same check twice.
+    pub(super) fn observing(player: u32) -> bool {
+        #[cfg(any(feature = "career-census", test))]
+        if OBSERVER.get().is_some() || OUTREACH.get().is_some() || TransferTrace::is(player) {
+            return true;
+        }
+        #[cfg(feature = "career-census")]
+        if ACCESS.get().is_some() {
+            return true;
+        }
+        let _ = player;
+        false
+    }
+
     #[cfg(feature = "career-census")]
     pub fn track(players: &'static [u32]) {
         let _ = TRACKED.set(players);

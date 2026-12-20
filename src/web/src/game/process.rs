@@ -8,6 +8,7 @@ use axum::response::IntoResponse;
 use core::FootballSimulator;
 use core::MatchRuntime;
 use core::SimulationResult;
+use core::utils::PerformanceProfiler;
 use log::{debug, error};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
@@ -83,13 +84,14 @@ struct ProcessingRun {
 
 impl ProcessingRun {
     fn execute(self, session: &mut WorldSession<'_>) {
-        let mut days_since_sync: u32 = 0;
         let mut baking = ReplayBaking::default();
 
-        for _ in 0..self.days {
+        for day in 1..=self.days {
             // Edits come before the cancellation check, so a cancelled run
             // still applies the ones waiting for it.
-            session.catch_up(|| baking.finish(&self.handle));
+            PerformanceProfiler::phase("edits", 0, || {
+                session.catch_up(|| baking.finish(&self.handle))
+            });
             if session.cancelled() {
                 break;
             }
@@ -97,20 +99,23 @@ impl ProcessingRun {
             let result = self
                 .handle
                 .block_on(FootballSimulator::simulate(session.world()));
-            if result.has_match_results() && MatchRuntime::recordings_mode() {
-                baking.hand_over(&self.handle, Self::write_match_results(result));
-            }
+            PerformanceProfiler::phase("replays", 0, || {
+                if result.has_match_results() && MatchRuntime::recordings_mode() {
+                    baking.hand_over(&self.handle, Self::write_match_results(result));
+                }
+            });
 
-            days_since_sync += 1;
-            if days_since_sync >= 7 {
-                days_since_sync = 0;
-                baking.finish(&self.handle);
-                session.publish();
+            // Closing the session publishes the final world by move.
+            if day.is_multiple_of(7) && day < self.days {
+                PerformanceProfiler::phase("replay_wait", 0, || baking.finish(&self.handle));
+                PerformanceProfiler::phase("publish", 0, || session.publish());
             }
         }
 
-        session.catch_up(|| baking.finish(&self.handle));
-        baking.finish(&self.handle);
+        PerformanceProfiler::phase("edits", 0, || {
+            session.catch_up(|| baking.finish(&self.handle))
+        });
+        PerformanceProfiler::phase("replay_wait", 0, || baking.finish(&self.handle));
     }
 
     async fn write_match_results(result: SimulationResult) {

@@ -604,10 +604,17 @@ mod tests {
             local.coach_home.half_time_talk.is_some() && local.coach_away.half_time_talk.is_some(),
             "both coaches gave their talk"
         );
-        assert!(
-            !local.coach_home.changes.is_empty(),
-            "a plan change is in play"
-        );
+        if cfg!(feature = "match-stub") {
+            // The stub records the interval talks and keeps the starting tactics.
+            assert_eq!(local.starting_home_tactic, local.final_home_tactic);
+            assert_eq!(local.starting_away_tactic, local.final_away_tactic);
+            assert!(local.coach_home.changes.is_empty());
+        } else {
+            assert!(
+                !local.coach_home.changes.is_empty(),
+                "a plan change is in play"
+            );
+        }
         assert_eq!(outcome(&local), outcome(&remote));
         assert_eq!(outcome(&local), outcome(&retry));
     }

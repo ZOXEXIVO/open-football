@@ -18,9 +18,13 @@ impl WorldPass {
     pub fn run(data: &mut SimulatorData, games: &[MatchResult]) {
         let today = data.date.date();
         let phase = PerformanceProfiler::phase_scope("D0_registration_and_loan_reviews", 0);
-        data.expire_external_registrations(today);
-        data.account_for_campaigns(today, games);
-        data.review_placements(today);
+        PerformanceProfiler::phase("D0_registrations", 1, || {
+            data.expire_external_registrations(today)
+        });
+        PerformanceProfiler::phase("D0_campaigns", 1, || {
+            data.account_for_campaigns(today, games)
+        });
+        PerformanceProfiler::phase("D0_loan_reviews", 1, || data.review_placements(today));
         drop(phase);
 
         // Order within the manager market is load-bearing — see

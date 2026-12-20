@@ -12,9 +12,10 @@
 //! their `[start, end)` windows and the report joins the two, giving — per
 //! phase — how much wall time was spent at each width.
 
+use std::mem::take;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::thread::Builder;
-use std::thread::sleep;
+use std::thread::{Builder, Thread, park, sleep};
 use std::time::{Duration, Instant};
 
 use super::clock::ProcessClock;
@@ -27,6 +28,8 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(2);
 /// bucket catches everything above.
 const CORE_BUCKETS: [f64; 6] = [2.0, 4.0, 8.0, 16.0, 24.0, f64::INFINITY];
 const CORE_BUCKET_LABELS: [&str; 6] = ["<2", "2-4", "4-8", "8-16", "16-24", "24+"];
+static RECORDING: AtomicBool = AtomicBool::new(false);
+static SAMPLER: OnceLock<Thread> = OnceLock::new();
 
 /// One sampler reading: wall offset from the run origin, the cycles the
 /// process burned over the slice that ended there, and the slice's length.
@@ -34,6 +37,13 @@ struct CoreSample {
     at_ns: u64,
     cycles: u64,
     dt_ns: u64,
+}
+
+impl CoreSample {
+    fn overlap_ns(&self, window: &PhaseWindow) -> u64 {
+        let start = self.at_ns.saturating_sub(self.dt_ns).max(window.start_ns);
+        self.at_ns.min(window.end_ns).saturating_sub(start)
+    }
 }
 
 /// One profiled window on the tick's driving thread.
@@ -65,24 +75,36 @@ impl PerformanceSampler {
     /// Nanoseconds since the run origin.
     #[inline]
     pub fn now_ns() -> u64 {
+        if !RECORDING.swap(true, Ordering::Relaxed)
+            && let Some(sampler) = SAMPLER.get()
+        {
+            sampler.unpark();
+        }
         Self::origin().elapsed().as_nanos() as u64
     }
 
     /// Start the sampling thread. Called once, from the profiler's env latch.
     pub fn spawn() {
         Self::origin();
-        Builder::new()
+        let worker = Builder::new()
             .name("performance_sampler".into())
             .spawn(|| {
                 let start = Self::origin();
                 let mut last_wall = start.elapsed().as_nanos() as u64;
                 let mut last_cycles = ProcessClock::cycles();
                 loop {
+                    if !RECORDING.load(Ordering::Relaxed) {
+                        park();
+                        // The idle interval belongs to neither run.
+                        last_wall = start.elapsed().as_nanos() as u64;
+                        last_cycles = ProcessClock::cycles();
+                        continue;
+                    }
                     sleep(SAMPLE_INTERVAL);
                     let wall = start.elapsed().as_nanos() as u64;
                     let cycles = ProcessClock::cycles();
                     let dt = wall.saturating_sub(last_wall);
-                    if dt > 0 {
+                    if dt > 0 && RECORDING.load(Ordering::Relaxed) {
                         Self::samples_store()
                             .lock()
                             .expect("performance samples poisoned")
@@ -97,6 +119,7 @@ impl PerformanceSampler {
                 }
             })
             .expect("performance sampler thread");
+        SAMPLER.set(worker.thread().clone()).expect("one sampler");
     }
 
     /// Record the window a phase occupied, for the report's join.
@@ -114,12 +137,19 @@ impl PerformanceSampler {
     /// Per-phase width histogram: for each profiled phase, how much of its wall
     /// time ran at each core count. Printed after the phase table.
     pub fn report() {
-        let samples = Self::samples_store()
-            .lock()
-            .expect("performance samples poisoned");
-        let mut windows = Self::windows_store()
-            .lock()
-            .expect("performance windows poisoned");
+        // A server can run many holidays, with hours of idle time between
+        // them. Each report consumes just its own samples and phase windows.
+        RECORDING.store(false, Ordering::Relaxed);
+        let samples = take(
+            &mut *Self::samples_store()
+                .lock()
+                .expect("performance samples poisoned"),
+        );
+        let mut windows = take(
+            &mut *Self::windows_store()
+                .lock()
+                .expect("performance windows poisoned"),
+        );
         if samples.is_empty() || windows.is_empty() {
             return;
         }
@@ -162,19 +192,19 @@ impl PerformanceSampler {
         for name in names {
             let mut buckets = [0f64; CORE_BUCKETS.len()];
             for window in windows.iter().filter(|w| w.name == name) {
-                // Samples are in time order; a sample lands in the window it
-                // ended inside.
-                let first = samples.partition_point(|s| s.at_ns < window.start_ns);
+                // Charge only the part of a sample inside this phase. A
+                // short serial pass can share a sample with two wide passes.
+                let first = samples.partition_point(|s| s.at_ns <= window.start_ns);
                 for sample in samples[first..]
                     .iter()
-                    .take_while(|s| s.at_ns <= window.end_ns)
+                    .take_while(|s| s.at_ns.saturating_sub(s.dt_ns) < window.end_ns)
                 {
                     let cores = sample.cycles as f64 / cycles_per_cpu_nano / sample.dt_ns as f64;
                     let bucket = CORE_BUCKETS
                         .iter()
                         .position(|&hi| cores < hi)
                         .unwrap_or(CORE_BUCKETS.len() - 1);
-                    buckets[bucket] += sample.dt_ns as f64 / 1e6;
+                    buckets[bucket] += sample.overlap_ns(window) as f64 / 1e6;
                 }
             }
             if buckets.iter().sum::<f64>() < 1.0 {
@@ -185,5 +215,31 @@ impl PerformanceSampler {
                 name, buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5],
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sample_is_split_at_phase_boundaries() {
+        let sample = CoreSample {
+            at_ns: 20,
+            cycles: 100,
+            dt_ns: 10,
+        };
+        let overlap = |start_ns, end_ns| {
+            sample.overlap_ns(&PhaseWindow {
+                name: "test",
+                start_ns,
+                end_ns,
+            })
+        };
+        assert_eq!(overlap(1, 10), 0);
+        assert_eq!(overlap(1, 12), 2);
+        assert_eq!(overlap(12, 14), 2);
+        assert_eq!(overlap(14, 21), 6);
+        assert_eq!(overlap(20, 30), 0);
     }
 }
