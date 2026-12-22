@@ -4,6 +4,7 @@ use crate::r#match::goalkeepers::states::shared::{
     KeeperShotReaction, KeeperSweepLimit, ReadLevel, Reading,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+use crate::r#match::player::keeper_motion::LowInterception;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
@@ -62,11 +63,10 @@ impl StateProcessingHandler for GoalkeeperPreparingForSaveState {
             ));
         }
 
-        // Check if we need to dive
-        if self.should_dive(ctx) {
-            return Some(StateChangeResult::with_goalkeeper_state(
-                GoalkeeperState::Diving,
-            ));
+        if self.should_dive(ctx)
+            && let Some(change) = LowInterception::loose(ctx)
+        {
+            return Some(change);
         }
 
         // Shot in flight: enter Catching immediately — but only inside the

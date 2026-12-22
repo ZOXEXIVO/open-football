@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "Oklar {date} tarihinden bu yana en az 0,10 puanlık değişimleri veya görünen puandaki değişiklikleri gösterir.",
+  "skill_increased": "Arttı",
+  "skill_decreased": "Azaldı",
   "assessment_provisional": "Ön tahmin",
   "assessment_established": "Kesinleşmiş değerlendirme",
   "assessment_public": "Halka açık maç kayıtları",

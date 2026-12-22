@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "Стрелки показывают изменения с {date} на 0,10 балла и более или изменение целой оценки.",
+  "skill_increased": "Рост",
+  "skill_decreased": "Снижение",
   "assessment_provisional": "Предварительная оценка",
   "assessment_established": "Подтверждённая оценка",
   "assessment_public": "Открытая статистика матчей",

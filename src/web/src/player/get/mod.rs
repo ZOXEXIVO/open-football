@@ -11,6 +11,8 @@ use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, Query, State};
 use axum::response::{IntoResponse, Response};
+use chrono::NaiveDate;
+use core::club::player::development::SkillKey;
 use core::utils::FormattingUtils;
 // Aliased: this module defines its own `PlayerStatistics` DTO, and the
 // two would otherwise collide.
@@ -198,7 +200,30 @@ pub struct PlayerContractDto {
     pub squad_status: String,
 }
 
+/// Only the whole rating and direction cross the template boundary.
+pub struct SkillRating {
+    pub value: u8,
+    pub direction: i8,
+}
+
+impl SkillRating {
+    fn new(raw: f32, start: Option<f32>) -> Self {
+        let value = raw.floor() as u8;
+        let mut direction = 0;
+        if let Some(old) = start.filter(|v| *v > 0. && raw > 0.) {
+            // At a decimal boundary the stored pair can differ from 0.10
+            // by up to one unit of precision on the 1–20 scale.
+            let tolerance = f32::EPSILON * raw.max(old);
+            if value != old.floor() as u8 || (raw - old).abs() + tolerance >= 0.10 {
+                direction = if raw > old { 1 } else { -1 };
+            }
+        }
+        Self { value, direction }
+    }
+}
+
 pub struct PlayerSkillsDto {
+    pub explanation: Option<String>,
     pub technical: TechnicalDto,
     pub mental: MentalDto,
     pub physical: PhysicalDto,
@@ -207,63 +232,63 @@ pub struct PlayerSkillsDto {
 }
 
 pub struct TechnicalDto {
-    pub corners: u8,
-    pub crossing: u8,
-    pub dribbling: u8,
-    pub finishing: u8,
-    pub first_touch: u8,
-    pub free_kick_taking: u8,
-    pub heading: u8,
-    pub long_shots: u8,
-    pub long_throws: u8,
-    pub marking: u8,
-    pub passing: u8,
-    pub penalty_taking: u8,
-    pub tackling: u8,
-    pub technique: u8,
+    pub corners: SkillRating,
+    pub crossing: SkillRating,
+    pub dribbling: SkillRating,
+    pub finishing: SkillRating,
+    pub first_touch: SkillRating,
+    pub free_kick_taking: SkillRating,
+    pub heading: SkillRating,
+    pub long_shots: SkillRating,
+    pub long_throws: SkillRating,
+    pub marking: SkillRating,
+    pub passing: SkillRating,
+    pub penalty_taking: SkillRating,
+    pub tackling: SkillRating,
+    pub technique: SkillRating,
 }
 
 pub struct MentalDto {
-    pub aggression: u8,
-    pub anticipation: u8,
-    pub bravery: u8,
-    pub composure: u8,
-    pub concentration: u8,
-    pub decisions: u8,
-    pub determination: u8,
-    pub flair: u8,
-    pub leadership: u8,
-    pub off_the_ball: u8,
-    pub positioning: u8,
-    pub teamwork: u8,
-    pub vision: u8,
-    pub work_rate: u8,
+    pub aggression: SkillRating,
+    pub anticipation: SkillRating,
+    pub bravery: SkillRating,
+    pub composure: SkillRating,
+    pub concentration: SkillRating,
+    pub decisions: SkillRating,
+    pub determination: SkillRating,
+    pub flair: SkillRating,
+    pub leadership: SkillRating,
+    pub off_the_ball: SkillRating,
+    pub positioning: SkillRating,
+    pub teamwork: SkillRating,
+    pub vision: SkillRating,
+    pub work_rate: SkillRating,
 }
 
 pub struct PhysicalDto {
-    pub acceleration: u8,
-    pub agility: u8,
-    pub jumping_reach: u8,
-    pub natural_fitness: u8,
-    pub pace: u8,
-    pub stamina: u8,
-    pub strength: u8,
+    pub acceleration: SkillRating,
+    pub agility: SkillRating,
+    pub jumping_reach: SkillRating,
+    pub natural_fitness: SkillRating,
+    pub pace: SkillRating,
+    pub stamina: SkillRating,
+    pub strength: SkillRating,
 }
 
 pub struct GoalkeepingDto {
-    pub aerial_reach: u8,
-    pub command_of_area: u8,
-    pub communication: u8,
-    pub eccentricity: u8,
-    pub first_touch: u8,
-    pub handling: u8,
-    pub kicking: u8,
-    pub one_on_ones: u8,
-    pub passing: u8,
-    pub punching: u8,
-    pub reflexes: u8,
-    pub rushing_out: u8,
-    pub throwing: u8,
+    pub aerial_reach: SkillRating,
+    pub command_of_area: SkillRating,
+    pub communication: SkillRating,
+    pub eccentricity: SkillRating,
+    pub first_touch: SkillRating,
+    pub handling: SkillRating,
+    pub kicking: SkillRating,
+    pub one_on_ones: SkillRating,
+    pub passing: SkillRating,
+    pub punching: SkillRating,
+    pub reflexes: SkillRating,
+    pub rushing_out: SkillRating,
+    pub throwing: SkillRating,
 }
 
 pub struct PlayerAttributesDto {
@@ -558,63 +583,95 @@ impl PlayerAttributesDto {
 }
 
 impl PlayerSkillsDto {
-    fn build(player: &Player) -> PlayerSkillsDto {
+    fn build(player: &Player, now: NaiveDate, i18n: &I18n) -> PlayerSkillsDto {
+        let comparison = player.development_comparison(now);
+        let rating = |key: SkillKey, raw| {
+            SkillRating::new(raw, comparison.map(|(_, values)| values[key.idx()]))
+        };
         PlayerSkillsDto {
+            explanation: comparison.map(|(since, _)| {
+                i18n.t("skill_movement_since")
+                    .replace("{date}", &i18n.format_date(since))
+            }),
             technical: TechnicalDto {
-                corners: player.skills.technical.corners.floor() as u8,
-                crossing: player.skills.technical.crossing.floor() as u8,
-                dribbling: player.skills.technical.dribbling.floor() as u8,
-                finishing: player.skills.technical.finishing.floor() as u8,
-                first_touch: player.skills.technical.first_touch.floor() as u8,
-                free_kick_taking: player.skills.technical.free_kicks.floor() as u8,
-                heading: player.skills.technical.heading.floor() as u8,
-                long_shots: player.skills.technical.long_shots.floor() as u8,
-                long_throws: player.skills.technical.long_throws.floor() as u8,
-                marking: player.skills.technical.marking.floor() as u8,
-                passing: player.skills.technical.passing.floor() as u8,
-                penalty_taking: player.skills.technical.penalty_taking.floor() as u8,
-                tackling: player.skills.technical.tackling.floor() as u8,
-                technique: player.skills.technical.technique.floor() as u8,
+                corners: rating(SkillKey::Corners, player.skills.technical.corners),
+                crossing: rating(SkillKey::Crossing, player.skills.technical.crossing),
+                dribbling: rating(SkillKey::Dribbling, player.skills.technical.dribbling),
+                finishing: rating(SkillKey::Finishing, player.skills.technical.finishing),
+                first_touch: rating(SkillKey::FirstTouch, player.skills.technical.first_touch),
+                free_kick_taking: rating(SkillKey::FreeKicks, player.skills.technical.free_kicks),
+                heading: rating(SkillKey::Heading, player.skills.technical.heading),
+                long_shots: rating(SkillKey::LongShots, player.skills.technical.long_shots),
+                long_throws: rating(SkillKey::LongThrows, player.skills.technical.long_throws),
+                marking: rating(SkillKey::Marking, player.skills.technical.marking),
+                passing: rating(SkillKey::Passing, player.skills.technical.passing),
+                penalty_taking: rating(
+                    SkillKey::PenaltyTaking,
+                    player.skills.technical.penalty_taking,
+                ),
+                tackling: rating(SkillKey::Tackling, player.skills.technical.tackling),
+                technique: rating(SkillKey::Technique, player.skills.technical.technique),
             },
             mental: MentalDto {
-                aggression: player.skills.mental.aggression.floor() as u8,
-                anticipation: player.skills.mental.anticipation.floor() as u8,
-                bravery: player.skills.mental.bravery.floor() as u8,
-                composure: player.skills.mental.composure.floor() as u8,
-                concentration: player.skills.mental.concentration.floor() as u8,
-                decisions: player.skills.mental.decisions.floor() as u8,
-                determination: player.skills.mental.determination.floor() as u8,
-                flair: player.skills.mental.flair.floor() as u8,
-                leadership: player.skills.mental.leadership.floor() as u8,
-                off_the_ball: player.skills.mental.off_the_ball.floor() as u8,
-                positioning: player.skills.mental.positioning.floor() as u8,
-                teamwork: player.skills.mental.teamwork.floor() as u8,
-                vision: player.skills.mental.vision.floor() as u8,
-                work_rate: player.skills.mental.work_rate.floor() as u8,
+                aggression: rating(SkillKey::Aggression, player.skills.mental.aggression),
+                anticipation: rating(SkillKey::Anticipation, player.skills.mental.anticipation),
+                bravery: rating(SkillKey::Bravery, player.skills.mental.bravery),
+                composure: rating(SkillKey::Composure, player.skills.mental.composure),
+                concentration: rating(SkillKey::Concentration, player.skills.mental.concentration),
+                decisions: rating(SkillKey::Decisions, player.skills.mental.decisions),
+                determination: rating(SkillKey::Determination, player.skills.mental.determination),
+                flair: rating(SkillKey::Flair, player.skills.mental.flair),
+                leadership: rating(SkillKey::Leadership, player.skills.mental.leadership),
+                off_the_ball: rating(SkillKey::OffTheBall, player.skills.mental.off_the_ball),
+                positioning: rating(SkillKey::Positioning, player.skills.mental.positioning),
+                teamwork: rating(SkillKey::Teamwork, player.skills.mental.teamwork),
+                vision: rating(SkillKey::Vision, player.skills.mental.vision),
+                work_rate: rating(SkillKey::WorkRate, player.skills.mental.work_rate),
             },
             physical: PhysicalDto {
-                acceleration: player.skills.physical.acceleration.floor() as u8,
-                agility: player.skills.physical.agility.floor() as u8,
-                jumping_reach: player.skills.physical.jumping.floor() as u8,
-                natural_fitness: player.skills.physical.natural_fitness.floor() as u8,
-                pace: player.skills.physical.pace.floor() as u8,
-                stamina: player.skills.physical.stamina.floor() as u8,
-                strength: player.skills.physical.strength.floor() as u8,
+                acceleration: rating(SkillKey::Acceleration, player.skills.physical.acceleration),
+                agility: rating(SkillKey::Agility, player.skills.physical.agility),
+                jumping_reach: rating(SkillKey::Jumping, player.skills.physical.jumping),
+                natural_fitness: rating(
+                    SkillKey::NaturalFitness,
+                    player.skills.physical.natural_fitness,
+                ),
+                pace: rating(SkillKey::Pace, player.skills.physical.pace),
+                stamina: rating(SkillKey::Stamina, player.skills.physical.stamina),
+                strength: rating(SkillKey::Strength, player.skills.physical.strength),
             },
             goalkeeping: GoalkeepingDto {
-                aerial_reach: player.skills.goalkeeping.aerial_reach.floor() as u8,
-                command_of_area: player.skills.goalkeeping.command_of_area.floor() as u8,
-                communication: player.skills.goalkeeping.communication.floor() as u8,
-                eccentricity: player.skills.goalkeeping.eccentricity.floor() as u8,
-                first_touch: player.skills.goalkeeping.first_touch.floor() as u8,
-                handling: player.skills.goalkeeping.handling.floor() as u8,
-                kicking: player.skills.goalkeeping.kicking.floor() as u8,
-                one_on_ones: player.skills.goalkeeping.one_on_ones.floor() as u8,
-                passing: player.skills.goalkeeping.passing.floor() as u8,
-                punching: player.skills.goalkeeping.punching.floor() as u8,
-                reflexes: player.skills.goalkeeping.reflexes.floor() as u8,
-                rushing_out: player.skills.goalkeeping.rushing_out.floor() as u8,
-                throwing: player.skills.goalkeeping.throwing.floor() as u8,
+                aerial_reach: rating(
+                    SkillKey::GkAerialReach,
+                    player.skills.goalkeeping.aerial_reach,
+                ),
+                command_of_area: rating(
+                    SkillKey::GkCommandOfArea,
+                    player.skills.goalkeeping.command_of_area,
+                ),
+                communication: rating(
+                    SkillKey::GkCommunication,
+                    player.skills.goalkeeping.communication,
+                ),
+                eccentricity: rating(
+                    SkillKey::GkEccentricity,
+                    player.skills.goalkeeping.eccentricity,
+                ),
+                first_touch: rating(
+                    SkillKey::GkFirstTouch,
+                    player.skills.goalkeeping.first_touch,
+                ),
+                handling: rating(SkillKey::GkHandling, player.skills.goalkeeping.handling),
+                kicking: rating(SkillKey::GkKicking, player.skills.goalkeeping.kicking),
+                one_on_ones: rating(SkillKey::GkOneOnOnes, player.skills.goalkeeping.one_on_ones),
+                passing: rating(SkillKey::GkPassing, player.skills.goalkeeping.passing),
+                punching: rating(SkillKey::GkPunching, player.skills.goalkeeping.punching),
+                reflexes: rating(SkillKey::GkReflexes, player.skills.goalkeeping.reflexes),
+                rushing_out: rating(
+                    SkillKey::GkRushingOut,
+                    player.skills.goalkeeping.rushing_out,
+                ),
+                throwing: rating(SkillKey::GkThrowing, player.skills.goalkeeping.throwing),
             },
             is_goalkeeper: player.position().is_goalkeeper(),
         }
@@ -948,7 +1005,7 @@ impl PlayerViewModel {
             country_slug,
             country_code,
             country_name,
-            skills: PlayerSkillsDto::build(player),
+            skills: PlayerSkillsDto::build(player, now, i18n),
             conditions: PlayerConditions::of(player),
             current_ability: stars.current,
             potential_ability: stars.potential,
@@ -990,7 +1047,7 @@ impl PlayerViewModel {
             country_slug,
             country_code,
             country_name,
-            skills: PlayerSkillsDto::build(player),
+            skills: PlayerSkillsDto::build(player, now, i18n),
             conditions: PlayerConditions::of(player),
             current_ability: stars.current,
             potential_ability: stars.potential,

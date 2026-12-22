@@ -26,3 +26,4 @@ pub mod cross;
 pub mod delivery;
 pub mod save_credit;
 pub mod set_piece;
+mod smother;

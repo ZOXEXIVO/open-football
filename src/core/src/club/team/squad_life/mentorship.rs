@@ -443,12 +443,15 @@ impl Player {
     ) {
         self.decision_history.last_mentoring_session = Some((date, mentor_id, true));
         // Healthy mentoring — drift personality and bond.
-        self.on_mentored(&Mentoring {
-            professionalism: mentor_professionalism,
-            ambition: mentor_ambition,
-            determination: mentor_determination,
-            step,
-        });
+        self.on_mentored(
+            &Mentoring {
+                professionalism: mentor_professionalism,
+                ambition: mentor_ambition,
+                determination: mentor_determination,
+                step,
+            },
+            date,
+        );
         self.relations
             .update_with_type(mentor_id, bond_mag, ChangeType::MentorshipBond, date);
 

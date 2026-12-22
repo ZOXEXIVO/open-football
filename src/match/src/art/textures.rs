@@ -1749,92 +1749,33 @@ impl Textures {
         data
     }
 
+    /// One repeat is one opening. The four corners meet in one knot, with
+    /// the vertical cord crossing over a slightly darker horizontal strand.
     pub(crate) fn cords() -> Texture {
-        /// Texels per mesh square, which is what sets how much of the panel is
-        /// cord: a cord cannot be drawn thinner than the two texels either
-        /// side of the line it runs along, so a bigger cell means a finer net.
-        ///
-        /// **Sized against how the net reads at RANGE, not up close.** The
-        /// broadcast rig sits a fixed distance from the centre spot, so a goal
-        /// is about two hundred pixels wide when one is scored — three pixels
-        /// to a mesh square, well past where the mip chain has flattened the
-        /// sheet into a haze. The density of that haze is the whole of what
-        /// the eye gets, and it is `OPACITY × coverage`. At 32 texels a cell
-        /// the coverage came to a sixth and the net screenshotted as faint as
-        /// the untextured sheet it replaced; a quarter is what reads as
-        /// netting from the halfway line while still being seen through.
-        /// Same trade the perimeter boards make in [`Self::hoarding`].
-        const CELL: u32 = 16;
-        /// Cells in the sheet — four, so the base is 64 and the mip chain
-        /// halves cleanly all the way to 1×1.
-        const CELLS: u32 = 4;
-        const SIZE: u32 = CELL * CELLS;
-        /// Half-width of a cord, in texels, and the width of its soft edge.
-        const CORD: f32 = 0.7;
-        const FEATHER: f32 = 1.0;
-        /// Opacity of a cord at its centre. Well short of 1: a goal net is
-        /// twine, it is lit from in front, and it has to stay possible to see
-        /// the ball through the back of it.
-        const OPACITY: f32 = 0.85;
-
-        // Nets are white or off-white; a faint warm grey keeps them from
-        // glowing brighter than the lines painted on the grass.
-        let cord = Vec3::new(0.93, 0.94, 0.95);
-
+        const SIZE: u32 = 64;
+        let distance = |i: u32| (i.min(SIZE - 1 - i) as f32 + 0.5) / SIZE as f32;
         let mut data = Vec::with_capacity((SIZE * SIZE * 4) as usize);
         for y in 0..SIZE {
             for x in 0..SIZE {
-                // Distance to the nearest cord centre on each axis. The cords
-                // run along the cell boundaries, so the centre of a cell is
-                // the middle of a hole.
-                let to_line = |v: u32| -> f32 {
-                    let within = (v as f32 + 0.5) % CELL as f32;
-                    within.min(CELL as f32 - within)
-                };
-                let coverage = |d: f32| -> f32 { 1.0 - Self::smooth((d - CORD) / FEATHER) };
-                // Either cord covers the texel — union, not sum, so the knots
-                // where two cross do not come out twice as bright.
-                let alpha = coverage(to_line(x)).max(coverage(to_line(y))) * OPACITY;
+                let (u, v) = (distance(x), distance(y));
+                let knot = 1.0 - Self::smooth((u.hypot(v) - 0.045) / 0.04);
+                let radius = 0.034 + 0.014 * knot;
+                let strand = u.min(v);
+                let cover = 1.0 - Self::smooth((strand - radius) * SIZE as f32 + 0.5);
+                let round = 1.0 - Self::smooth(strand / radius);
+                let under = Self::smooth((u - radius) * SIZE as f32) * knot;
+                // Keep colour in uncovered texels so filtering cannot mix
+                // black into the narrow cords as they recede.
+                let shade = 203.0 + 41.0 * round + 10.0 * knot - 49.0 * under;
                 data.extend_from_slice(&[
-                    (cord.x * 255.0) as u8,
-                    (cord.y * 255.0) as u8,
-                    (cord.z * 255.0) as u8,
-                    (alpha * 255.0) as u8,
+                    shade as u8,
+                    shade as u8,
+                    (shade * 0.98) as u8,
+                    (cover * (230.0 + 22.0 * knot)) as u8,
                 ]);
             }
         }
-
-        Self::mipped_netting(SIZE, data)
-    }
-
-    /// The netting sheet, with a mip chain.
-    ///
-    /// **This is the one texture in the crate that cannot do without
-    /// mipmaps.** Everything else here is stretched over a single quad or a
-    /// lathe and is sized so that one texel lands on about one pixel — which
-    /// is exactly why the other generators can be sharp and why the comments
-    /// on [`Self::hoarding`] and [`Self::seats`] warn against making them
-    /// sharper. A goal net is different in kind: the panel repeats the sheet
-    /// **sixty times across**, so at broadcast distance a single pixel covers
-    /// dozens of texels. Screenshotted without mipmaps the cords came out as
-    /// *dotted lines* — the sampler taking one texel per pixel and hitting
-    /// cord or hole more or less at random — which reads as a broken net
-    /// rather than a fine one, and would crawl the moment the camera panned.
-    /// No amount of tuning the cord width fixes that; it is undersampling,
-    /// and the answer to undersampling is to pre-filter.
-    ///
-    /// A box filter is right here because the sheet's RGB is uniform — only
-    /// the alpha varies — so averaging cannot bleed one colour into another,
-    /// and the chain converges to a flat haze of exactly the net's own
-    /// density. Which is what a goal net looks like from the far touchline.
-    fn mipped_netting(size: u32, base: Vec<u8>) -> Texture {
-        // Repeat on BOTH axes: a panel is many mesh squares across and many
-        // up, and the panel's own UVs say how many.
-        //
-        // Plain trilinear, deliberately. The chain converging to a flat haze
-        // of the net's own density is what this function is FOR — see the note
-        // above — and sharpening the far netting back up would undo it.
-        Self::tiled(Self::mipped(size, size, base), 1)
+        Self::tiled(Self::mipped(SIZE, SIZE, data), 4)
     }
 
     /// The same image, repeated past its edges rather than clamped at them,
@@ -1995,7 +1936,7 @@ impl Textures {
                 for offset in -reach..=reach {
                     // Soft at the edge. A blade two texels wide with hard sides
                     // is a dotted line the moment the mip chain gets hold of it
-                    // — [`Self::netting`] learned that one the hard way.
+                    // — see the softened edge in [`Self::cords`].
                     let distance =
                         offset as f32 + spine.fract().dot(across) - 0.5 * (across.x + across.y);
                     let cover = Self::smooth(half + 0.5 - distance.abs());
@@ -2425,7 +2366,7 @@ impl Textures {
             }
         }
 
-        // Mip-chained, for the reason [`Self::mipped_netting`] is: the ball is
+        // Mip-chained, for the reason [`Self::cords`] is: the ball is
         // the one object on the pitch the eye tracks, and it is also the
         // SMALLEST — 22 cm across at up to a hundred and fifty metres, which is
         // a couple of pixels wrapped in a sheet a hundred and twenty-eight

@@ -45,7 +45,7 @@ impl PositionalSkillCeilings {
     /// channels differ in rate only, and rates converge on the same
     /// ceiling — whoever falls behind trains it back.
     ///
-    /// An established technical or goalkeeper strength can already exceed
+    /// An established technical, judgement or goalkeeper strength can already exceed
     /// that curve at creation. Use his progress since then to open a share
     /// of what remains between the starting value and his mature target.
     pub fn for_player(player: &Player, age: f32) -> Self {
@@ -84,10 +84,11 @@ impl PositionalSkillCeilings {
                 return false;
             }
             let family = Self::maturation_group(i);
-            matches!(
+            let practised = matches!(
                 family,
                 MaturationGroup::Technical | MaturationGroup::Goalkeeping
-            ) && played[family as usize] > unplayed[family as usize]
+            ) || SkillKey::JUDGEMENT.contains(&SkillKey::ALL[i]);
+            practised && played[family as usize] > unplayed[family as usize]
         };
         let games = Self::sized_where(player, age, &played, weights, peak, eligible);
         for (value, full) in limit.arr.iter_mut().zip(games.arr) {
@@ -158,6 +159,11 @@ impl PositionalSkillCeilings {
         MaturationGroup::ALL.map(|group| {
             // Let sustained, well-prepared starts bring his skills to
             // maturity before ageing takes his early strengths back.
+            let experience = if group == MaturationGroup::Goalkeeping {
+                player.development.preparation.keeper_experience()
+            } else {
+                experience
+            };
             SkillMaturation::experienced_ratio(age, group, experience)
                 * (1.0 - SkillMaturation::match_share(group) * (1.0 - football.of(group)))
         })
@@ -192,7 +198,7 @@ impl PositionalSkillCeilings {
     /// Keyed on the skill rather than on its category because the
     /// explosive split lives INSIDE `SkillCategory::Physical`: speed and
     /// leap mature years before strength and stamina do.
-    pub(crate) fn maturation_group(idx: usize) -> MaturationGroup {
+    pub fn maturation_group(idx: usize) -> MaturationGroup {
         match SkillCategory::of(idx) {
             SkillCategory::Technical => MaturationGroup::Technical,
             SkillCategory::Mental => MaturationGroup::Mental,

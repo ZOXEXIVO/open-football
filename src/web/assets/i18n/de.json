@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "Pfeile zeigen Änderungen seit dem {date} um mindestens 0,10 Punkte oder einen Wechsel der angezeigten Wertung.",
+  "skill_increased": "Gestiegen",
+  "skill_decreased": "Gesunken",
   "assessment_provisional": "Vorläufige Einschätzung",
   "assessment_established": "Gesicherte Einschätzung",
   "assessment_public": "Öffentliche Spielberichte",

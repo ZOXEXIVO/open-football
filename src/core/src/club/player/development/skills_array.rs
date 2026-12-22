@@ -71,6 +71,18 @@ pub enum SkillKey {
 }
 
 impl SkillKey {
+    /// Judgement learned through both practice and positional experience.
+    pub const JUDGEMENT: [Self; 8] = [
+        Self::Anticipation,
+        Self::Composure,
+        Self::Concentration,
+        Self::Decisions,
+        Self::OffTheBall,
+        Self::Positioning,
+        Self::Teamwork,
+        Self::Vision,
+    ];
+
     pub const ALL: [SkillKey; SKILL_COUNT] = [
         SkillKey::Corners,
         SkillKey::Crossing,

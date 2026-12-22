@@ -1,7 +1,7 @@
 //! Who a player is growing into: his own profile, projected to maturity.
 
 use super::ceilings::PositionalSkillCeilings;
-use super::skills_array::SKILL_COUNT;
+use super::skills_array::{SKILL_COUNT, SkillKey};
 use crate::club::player::maturation::MaturationGroup;
 use crate::{PlayerPositionType, PlayerSkills, SkillType, TrainingFocus};
 
@@ -72,18 +72,77 @@ impl SkillBlueprint {
         self.weights.iter().any(|w| *w > 0)
     }
 
-    /// Sometimes projecting the height above ZERO gives a developing skill
-    /// less at peak than it already has. Fit the shape once, before plans
-    /// tilt it. Both inputs are the player's own profile sized to the same PA.
+    /// Allow a weak skill that the role uses to share the player's remaining
+    /// improvement. The ordinary projection has no height to extrapolate at
+    /// or below ZERO. A point of weighted mean skill is worth 19 CA.
     pub(super) fn fitted(
         self,
         skills: &[f32; SKILL_COUNT],
         position: PlayerPositionType,
         potential: u8,
     ) -> Self {
-        if Self::score(position, skills).round() >= f32::from(potential) {
+        let start = Self::score(position, skills).round().max(1.);
+        let room = (f32::from(potential) - start) / 19.;
+        if room <= 0. {
             return self;
         }
+        // Almost finished profiles need little redistribution. The fraction
+        // rises quadratically to one at a gap of 110 CA (ZERO skill points).
+        let room = room * (room / Self::ZERO).min(1.).powi(2);
+        let mut shape = self.fit_specialists(skills, position, potential);
+        let prices = PlayerSkills::ability_weights(position);
+        let level = Self::level(position, f32::from(potential), &shape.weights());
+        let family = |i| PositionalSkillCeilings::maturation_group(i);
+        let eligible = SkillKey::ALL.map(|k| {
+            let i = k.idx();
+            skills[i] > 0.
+                && !PositionalSkillCeilings::is_condition(i)
+                && (family(i) != MaturationGroup::Mental || SkillKey::JUDGEMENT.contains(&k))
+        });
+        let original = shape.weights;
+        for i in 0..SKILL_COUNT {
+            if !eligible[i] || prices[i] <= 0. {
+                continue;
+            }
+            // Retain a quarter point between adjacent starting ratings
+            // above ZERO even when both need support.
+            let extra = room - 0.75 * (skills[i] - Self::ZERO).max(0.);
+            if extra <= 0. {
+                continue;
+            }
+            let target = (skills[i] + extra).min(20.);
+            let weight = (target / level).min(Self::HEAVIEST);
+            let mut adjusted = (weight * Self::SCALE).round() as u8;
+            if adjusted <= original[i] {
+                continue;
+            }
+            // Never overtake an unadjusted, stronger attribute. Resizing the
+            // profile for PA then prices all improvements together.
+            for j in 0..SKILL_COUNT {
+                if !eligible[j] && skills[j] > skills[i] && family(i) == family(j) {
+                    adjusted = adjusted.min(original[j]);
+                }
+            }
+            // A stronger trainable sibling may need the same minimum
+            // weight to keep their order, even if the role gives it no price.
+            for j in 0..SKILL_COUNT {
+                if eligible[j] && skills[j] >= skills[i] && family(i) == family(j) {
+                    shape.weights[j] = shape.weights[j].max(adjusted);
+                }
+            }
+        }
+        shape
+    }
+
+    /// Sometimes projecting the height above ZERO gives a developing skill
+    /// less at peak than it already has. Fit the shape once, before plans
+    /// tilt it. Both inputs are the player's own profile sized to the same PA.
+    fn fit_specialists(
+        self,
+        skills: &[f32; SKILL_COUNT],
+        position: PlayerPositionType,
+        potential: u8,
+    ) -> Self {
         let family = if position.is_goalkeeper() {
             MaturationGroup::Goalkeeping
         } else {
@@ -141,7 +200,7 @@ impl SkillBlueprint {
     }
 
     fn planned(focus: &TrainingFocus) -> &'static [super::SkillKey] {
-        use super::SkillKey::*;
+        use SkillKey::*;
         match focus {
             TrainingFocus::SpecificSkill(skill) => match skill {
                 SkillType::FreeKicks => &[FreeKicks],
@@ -290,34 +349,34 @@ mod tests {
             let today = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
             let age = DateUtils::age_in_years(player.birth_date, today);
             let held = PositionalSkillCeilings::held_shares(&player, age);
-            let blueprint = SkillBlueprint::project(&player.skills_to_array(), &held);
-            let targets = SkillBlueprint::targets(
-                &blueprint.weights(),
-                player.position(),
-                player.player_attributes.potential_ability,
-            );
             let values = player.skills_to_array();
-            for a in 0..SKILL_COUNT {
-                for b in 0..SKILL_COUNT {
-                    let same_family = PositionalSkillCeilings::maturation_group(a)
-                        == PositionalSkillCeilings::maturation_group(b);
-                    if !same_family
-                        || values[a] <= 0.0
-                        || values[b] <= 0.0
-                        || PositionalSkillCeilings::is_condition(a)
-                        || PositionalSkillCeilings::is_condition(b)
-                        || values[a] <= values[b] + 0.05
-                    {
-                        continue;
+            let position = player.position();
+            let pa = player.player_attributes.potential_ability;
+            let blueprint = SkillBlueprint::project(&values, &held);
+            for shape in [blueprint, blueprint.fitted(&values, position, pa)] {
+                let targets = SkillBlueprint::targets(&shape.weights(), position, pa);
+                for a in 0..SKILL_COUNT {
+                    for b in 0..SKILL_COUNT {
+                        let same_family = PositionalSkillCeilings::maturation_group(a)
+                            == PositionalSkillCeilings::maturation_group(b);
+                        if !same_family
+                            || values[a] <= 0.0
+                            || values[b] <= 0.0
+                            || PositionalSkillCeilings::is_condition(a)
+                            || PositionalSkillCeilings::is_condition(b)
+                            || values[a] <= values[b] + 0.05
+                        {
+                            continue;
+                        }
+                        assert!(
+                            targets[a] >= targets[b] - 0.15,
+                            "attribute {a} ({:.2}) is above {b} ({:.2}), its target {:.2} is not ({:.2})",
+                            values[a],
+                            values[b],
+                            targets[a],
+                            targets[b]
+                        );
                     }
-                    assert!(
-                        targets[a] >= targets[b] - 0.15,
-                        "attribute {a} ({:.2}) is above {b} ({:.2}), its target {:.2} is not ({:.2})",
-                        values[a],
-                        values[b],
-                        targets[a],
-                        targets[b]
-                    );
                 }
             }
         }

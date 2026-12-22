@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "{date}以降に0.10ポイント以上の変化があった場合、または表示値が変わった場合に矢印が付きます。",
+  "skill_increased": "上昇",
+  "skill_decreased": "低下",
   "assessment_provisional": "暫定評価",
   "assessment_established": "確定評価",
   "assessment_public": "公開試合記録",

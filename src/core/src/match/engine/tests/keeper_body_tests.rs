@@ -21,10 +21,13 @@
 use super::goal_celebration_tests::squad;
 use super::keeper_save_contact_tests::rest_point;
 use crate::r#match::engine::ball::ball::contest::body::KeeperBody;
+use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+use crate::r#match::player::keeper_motion::{KeeperAction, KeeperActionKind};
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::transition::TransitionSource;
+use crate::r#match::{GameTickContext, StateProcessingContext};
 use crate::r#match::{
     MatchContext, MatchField, MatchPlayer, MatchPlayerCollection, PlayerSide, ShotTarget,
     events::EventCollection,
@@ -64,6 +67,64 @@ fn lone_keeper(field: &mut MatchField, at: Vector3<f32>) -> u32 {
         }
     }
     keeper_id
+}
+
+#[test]
+fn keeper_smother_needs_a_real_glove_body_or_runner_contact() {
+    let (mut field, context) = kickoff();
+    let id = lone_keeper(&mut field, Vector3::new(800., 272., 0.));
+    let tick = GameTickContext::new(&field, &context.players);
+    let p = field.get_player_mut(id).unwrap();
+    let mut a = KeeperAction::plan(
+        &StateProcessingContext {
+            player: p,
+            context: &context,
+            tick_context: &tick,
+            in_state_time: 0,
+        },
+        KeeperActionKind::Smother,
+        p.position - Vector3::x() * 10.,
+        8.,
+    );
+    a.launched = true;
+    let m = p.keeper_motion.as_mut().unwrap();
+    m.action = Some(a);
+    m.now = a.meeting;
+    let contact = |field: &mut MatchField, y, gap: Vector3<f32>, foot: f32| {
+        let centre = Vector3::new(800., y, 0.);
+        field.get_player_mut(id).unwrap().position = centre;
+        field.get_player_mut(101).unwrap().position = centre - Vector3::x() * foot;
+        field.ball.position = centre + gap;
+        FootballEngine::<840, 545>::smother_contact(
+            field.get_player(id).unwrap(),
+            field.get_player(101).unwrap(),
+            field,
+            &context,
+            gap,
+        )
+    };
+    let glove = Vector3::new(-7.6, 1.8, 0.11);
+    let legal = contact(&mut field, 272., glove, 12.);
+    assert!(legal.hands && legal.ball_contact && !legal.runner_contact);
+    let outside = contact(&mut field, 460., glove, 12.);
+    assert!(!outside.hands && !outside.ball_contact);
+    let blocked = contact(&mut field, 460., Vector3::new(-2., 0., 0.11), 12.);
+    assert!(blocked.ball_contact && !blocked.hands);
+    let trip = contact(&mut field, 272., Vector3::new(-2., 12., 0.11), 3.);
+    assert!(trip.runner_contact && !trip.ball_contact);
+    let miss = contact(&mut field, 272., Vector3::new(-2., 12., 0.11), 13.);
+    assert!(!miss.runner_contact && !miss.ball_contact && !miss.hands);
+    let high = contact(&mut field, 272., Vector3::new(-5., 0., 2.4), 12.);
+    assert!(!high.hands && !high.ball_contact);
+    field
+        .get_player_mut(id)
+        .unwrap()
+        .keeper_motion
+        .as_mut()
+        .unwrap()
+        .now = a.push;
+    let early = contact(&mut field, 272., glove, 12.);
+    assert!(!early.ball_contact);
 }
 
 /// A shot in flight at the right-hand goal that the keeper has ALREADY been

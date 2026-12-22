@@ -2,7 +2,6 @@
 //! standard fitted him, and the work each match does.
 
 use super::ceilings::PositionalSkillCeilings;
-use super::ledger::GrowthSource;
 use super::skills_array::SKILL_COUNT;
 use super::work::Absorption;
 use crate::club::player::maturation::MaturationGroup;
@@ -179,7 +178,7 @@ impl Player {
                 * prices[i]
                 / mean_price;
         }
-        self.grow(&work, date, GrowthSource::Matches);
+        self.grow(&work, date, Some(prices));
     }
 }
 

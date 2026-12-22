@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "Las flechas indican cambios desde el {date} de al menos 0,10 puntos o un cambio en la nota visible.",
+  "skill_increased": "Ha subido",
+  "skill_decreased": "Ha bajado",
   "assessment_provisional": "Estimación provisional",
   "assessment_established": "Evaluación confirmada",
   "assessment_public": "Registro público de partidos",

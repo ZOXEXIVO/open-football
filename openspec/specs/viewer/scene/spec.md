@@ -101,15 +101,64 @@ The viewer SHALL distribute spectators unevenly across a stand: massed most dens
 - **THEN** the end stand shows a noticeably higher proportion of spectators in the home or away club's colours than the touchline stand, which is mostly neutral coats
 
 ### Requirement: Goal netting deforms with the ball, only inside the goal
-The viewer SHALL visually bulge the goal netting outward at the point the ball is pressing on it whenever the recorded ball position is inside the goal volume, continue a brief decaying wobble after the ball stops pushing, and leave the netting completely undisturbed for any ball position that is not inside the goal (including shots that miss wide or fly over the crossbar).
+
+The viewer SHALL start a net response only when the recorded ball is inside the goal and touches the net. The pocket SHALL follow the contact point and the depth of the recorded push. Only the struck goal SHALL move.
+
+A driven shot SHALL send a wave from the pocket across the back, sides and roof. The connected net SHALL swing past its resting position and recoil with decreasing amplitude. A stronger strike SHALL produce a larger response. The sides and roof SHALL yield less than the slack back for comparable impacts.
+
+The swing SHALL subside even while the ball remains against the cords. Static contact SHALL retain only the pocket needed to accommodate the ball. After release the net SHALL settle back to its hanging shape. An outside ball SHALL never initiate or renew motion.
 
 #### Scenario: A ball settling in the net bulges the mesh around it
 - **WHEN** the recorded ball comes to rest inside the back of the goal netting
-- **THEN** the netting mesh is displaced outward around that contact point by an amount consistent with how far the ball has pushed past the panel, and the displacement fades to flat after the ball stops moving
+- **THEN** the net surrounds the visible ball at its resting depth without cutting through it, and the surrounding motion dies away
+- **AND** the pocket stays still until the ball moves away, after which the cords return to their resting positions
 
 #### Scenario: A shot that misses wide leaves the net still
-- **WHEN** the recorded ball crosses the goal-line plane outside the width of the goalposts, or passes above the crossbar
+- **WHEN** the recorded ball crosses outside a post, runs behind the goal after a miss or passes over the crossbar and sloping roof
 - **THEN** none of the goal netting panels show any deformation
+
+#### Scenario: A driven finish and a soft roll reach the back
+- **WHEN** a hard shot and a slower ball reach the same part of the back net in separate plays
+- **THEN** the net stays still between crossing the line and first contact, then yields first at the ball and later at more distant cords
+- **AND** the harder impact sends a larger ripple through the surrounding net while the opposite goal remains still
+- **AND** the ball keeps its recorded path and the net shows no sustained oscillation or repeated impacts from a stationary ball
+
+#### Scenario: A driven shot sets the whole net moving
+- **WHEN** a driven shot hits the middle of the back and the ball drops away
+- **THEN** the motion reaches both sides and the roof after the initial impact
+- **AND** the distant cords swing back through their resting positions and settle after progressively smaller swings
+
+#### Scenario: A high or angled finish catches a corner
+- **WHEN** a ball inside either goal presses against a side or the roof and reaches the adjoining panel
+- **THEN** the touching portions bend in their respective outward directions and remain joined throughout impact and recovery
+- **AND** the seam follows the captured ball even if the ball moves beyond the resting corner, while the attachments stay fixed and the ball remains visible inside the pocket
+
+### Requirement: Goal nets hang from fixed attachments
+
+At both ends the net SHALL hang with slight slack. Its attachments to the posts, crossbar, ground line and two rear suspension points SHALL remain fixed. The seams between the back, sides and roof SHALL move with the net and stay joined throughout the swing. The goal mouth SHALL remain open.
+
+#### Scenario: An empty goal seen from the side
+- **WHEN** play is away from either goal and the camera passes the side of the goal
+- **THEN** the roof slopes and sags gently from the crossbar to the lower rear edge, and the looser back bows slightly between its attachments
+- **AND** the net stays still, meets the ground and frame without gaps and never covers the entrance
+
+### Requirement: Goal net motion follows the replay clock
+
+The viewer SHALL show the same net shape at a given match time for the same available contiguous recording, independent of display frame rate, playback speed or how that time was reached. It SHALL discard motion from the previous passage on a discontinuity.
+
+#### Scenario: Inspecting a shot in slow motion
+- **WHEN** the viewer pauses during impact, moves the camera and resumes at another speed
+- **THEN** the pocket and the swing of the entire net remain frozen while paused and resume in step with the ball
+- **AND** at matching playhead times the shape agrees with uninterrupted playback
+
+#### Scenario: Revisiting a goal
+- **WHEN** playback seeks from a moving net to before the shot, then directly into the impact and its recovery with the same samples loaded
+- **THEN** the net is at rest before the shot and matches normal playback on the first frame at each destination
+
+#### Scenario: A clip ends or the ball is placed for a restart
+- **WHEN** a clip gap, missing ball track or instantaneous placement separates the current picture from the preceding contact
+- **THEN** neither goal inherits a pocket or ripple from the earlier passage
+- **AND** the viewer shows only contact supported by the destination recording, with no wave inferred from travel across the gap
 
 ### Requirement: Sky forms a seamless backdrop that follows the camera
 The viewer SHALL render a continuous sky gradient surrounding the stadium that recentres on the camera as the camera moves, so the horizon never appears to slide relative to the camera and the stands never appear to run out into empty space at their back edges.

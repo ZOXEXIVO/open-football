@@ -8,13 +8,113 @@ use simulator_core::club::player::development::{
 };
 use simulator_core::club::player::maturation::MaturationGroup;
 use simulator_core::club::player::training::observation::{
-    TrainingDelivery, TrainingObservation, TrainingObserver, TrainingOpportunity, TrainingPlace,
+    GrowthObservation, TrainingDelivery, TrainingObservation, TrainingObserver,
+    TrainingOpportunity, TrainingPlace,
 };
 use simulator_core::utils::DateUtils;
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::mem::take;
 use std::sync::{Arc, Mutex};
+
+/// Aggregate only observed work. A point-in-time limit is not evidence
+/// that the same limit blocked a later drill.
+#[derive(Clone, Copy, Default)]
+struct Evidence {
+    worked: u32,
+    blocked: u32,
+    at_target: u32,
+    at_pa: u32,
+    paced: u32,
+    proposed: f32,
+    gained: f32,
+    low: f32,
+    high: f32,
+    last_target: f32,
+    remaining: u8,
+}
+
+impl Evidence {
+    fn add(&mut self, other: Self) {
+        if other.worked == 0 {
+            return;
+        }
+        if self.worked == 0 || other.low < self.low {
+            self.low = other.low;
+        }
+        self.high = self.high.max(other.high);
+        self.worked += other.worked;
+        self.blocked += other.blocked;
+        self.at_target += other.at_target;
+        self.at_pa += other.at_pa;
+        self.paced += other.paced;
+        self.proposed += other.proposed;
+        self.gained += other.gained;
+        self.last_target = other.last_target;
+        self.remaining = other.remaining;
+    }
+
+    fn write(self, out: &mut Table) {
+        if self.worked == 0 {
+            write!(out, ",-").unwrap();
+        } else {
+            write!(
+                out,
+                ",{}:{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+                self.worked,
+                self.blocked,
+                self.at_target,
+                self.at_pa,
+                self.proposed,
+                self.gained,
+                self.low,
+                self.high,
+                self.last_target,
+                self.remaining,
+                self.paced
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct Exposure {
+    sessions: Evidence,
+    matches: Evidence,
+    priced: u32,
+}
+
+impl Exposure {
+    fn observe(&mut self, key: SkillKey, event: &GrowthObservation<'_>) {
+        let i = key.idx();
+        let evidence = if let Some(prices) = event.prices {
+            self.priced += u32::from(prices[i] > 0.);
+            &mut self.matches
+        } else {
+            &mut self.sessions
+        };
+        if event.work[i] > 0. {
+            let limit = event.limits.get(key);
+            let value = event.before[i];
+            evidence.add(Evidence {
+                worked: 1,
+                blocked: u32::from(value >= limit),
+                at_target: u32::from(value >= event.targets[i]),
+                at_pa: u32::from(event.remaining == 0),
+                paced: u32::from(event.proposed[i] > value && event.pace_share < 1.),
+                proposed: event.proposed[i] - value,
+                gained: event.settled[i] - value,
+                low: limit,
+                high: limit,
+                last_target: event.targets[i],
+                remaining: event.remaining,
+            });
+        }
+    }
+}
+
+type Observations = [Exposure; SkillKey::ALL.len()];
 
 struct Delivery {
     day: Option<NaiveDate>,
@@ -23,6 +123,7 @@ struct Delivery {
     sessions: u32,
     quality: f32,
     reps: Skills,
+    observations: Observations,
     academy_minutes: f32,
 }
 
@@ -35,6 +136,7 @@ impl Default for Delivery {
             sessions: 0,
             quality: 0.,
             reps: [0.; SkillKey::ALL.len()],
+            observations: [Exposure::default(); SkillKey::ALL.len()],
             academy_minutes: 0.,
         }
     }
@@ -44,6 +146,16 @@ impl Default for Delivery {
 struct Practice(Mutex<HashMap<u32, Delivery>>);
 
 impl TrainingObserver for Practice {
+    fn growth(&self, p: &Player, event: GrowthObservation<'_>) {
+        let mut rows = self.0.lock().unwrap();
+        let d = rows.entry(p.id).or_default();
+        for key in SkillKey::ALL {
+            if key != SkillKey::MatchReadiness && event.before[key.idx()] > 0. {
+                d.observations[key.idx()].observe(key, &event);
+            }
+        }
+    }
+
     fn planned(&self, p: &Player, item: TrainingOpportunity<'_>) {
         self.0
             .lock()
@@ -93,6 +205,7 @@ struct Reading {
     limit: PositionalSkillCeilings,
     target: Skills,
     reps: Skills,
+    observations: Observations,
 }
 
 impl Reading {
@@ -114,32 +227,52 @@ impl Reading {
             limit: PositionalSkillCeilings::for_player(p, age),
             target: weights.map(|w| (w * level).clamp(1., 20.)),
             reps: [0.; SkillKey::ALL.len()],
+            observations: [Exposure::default(); SkillKey::ALL.len()],
         }
     }
 
-    fn keys(keeper: bool) -> impl Iterator<Item = SkillKey> {
+    fn keys(family: MaturationGroup) -> impl Iterator<Item = SkillKey> {
         SkillKey::ALL.into_iter().filter(move |k| {
-            if keeper {
-                k.idx() >= SkillKey::GkAerialReach.idx()
-            } else {
-                k.idx() <= SkillKey::Technique.idx()
-            }
+            *k != SkillKey::MatchReadiness
+                && PositionalSkillCeilings::maturation_group(k.idx()) == family
         })
     }
 
     fn add(&mut self, work: &Delivery) {
+        for (total, day) in self.observations.iter_mut().zip(&work.observations) {
+            total.sessions.add(day.sessions);
+            total.matches.add(day.matches);
+            total.priced += day.priced;
+        }
         for (total, reps) in self.reps.iter_mut().zip(work.reps) {
             *total += reps;
         }
     }
 
     fn report(&self, out: &mut Table, kind: &str, p: &Player, end: NaiveDate) {
-        let keeper = self.pos.is_goalkeeper();
-        let family = if keeper {
+        let primary = if self.pos.is_goalkeeper() {
             MaturationGroup::Goalkeeping
         } else {
             MaturationGroup::Technical
         };
+        for family in [
+            primary,
+            MaturationGroup::Mental,
+            MaturationGroup::Physical,
+            MaturationGroup::Explosive,
+        ] {
+            self.report_family(out, kind, p, end, family);
+        }
+    }
+
+    fn report_family(
+        &self,
+        out: &mut Table,
+        kind: &str,
+        p: &Player,
+        end: NaiveDate,
+        family: MaturationGroup,
+    ) {
         let now = Season::values(p);
         let growth = p.development.ledger.between(&self.ledger, self.date, end);
         write!(
@@ -159,10 +292,10 @@ impl Reading {
                 write!(out, " {}", g.change(source, family)).unwrap();
             }
         } else {
-            write!(out, " ? ? ? ? ? ? ?").unwrap();
+            write!(out, " ? ? ? ? ? ? ? ?").unwrap();
         }
         let mut changes = Changes::default();
-        for k in Self::keys(keeper) {
+        for k in Self::keys(family) {
             let i = k.idx();
             let a = self.values[i];
             let b = now[i];
@@ -178,6 +311,10 @@ impl Reading {
                     self.target[i]
                 )
                 .unwrap();
+                let observation = self.observations[i];
+                write!(out, ",{}", observation.priced).unwrap();
+                observation.sessions.write(out);
+                observation.matches.write(out);
             }
         }
         writeln!(
@@ -231,7 +368,7 @@ impl Detail {
             periods: run.table(
                 "intervals.txt",
                 "kind start end id age position generated pa family minutes fit sessions matches \
-                 maturation ageing layoff [key,raw0,raw1,floor0,floor1,reps,practice,limit,target] \
+                 maturation ageing layoff mentoring [key,raw0,raw1,floor0,floor1,reps,practice,limit,target,priced,session_work,match_work] \
                  count flat visible net",
             ),
             training: run.table(
@@ -295,13 +432,13 @@ impl Detail {
         let end = world.date.date();
         let daily = take(&mut *self.practice.0.lock().unwrap());
         for (id, d) in daily {
-            if d.sessions == 0 && d.academy_minutes == 0. {
-                continue;
-            }
             for rows in [&mut self.annual, &mut self.previous, &mut self.before] {
                 if let Some(r) = rows.get_mut(&id) {
                     r.add(&d);
                 }
+            }
+            if d.sessions == 0 && d.academy_minutes == 0. {
+                continue;
             }
             let played = d.team.map(|team| self.fixtures.contains(&team));
             let appearance = self.today.get(&id).map(|t| t.0);
@@ -341,10 +478,18 @@ fn raw_changes_use_present_profile_skills() {
     assert!(!changes.record(0., 2.));
     assert_eq!((changes.present, changes.flat, changes.visible), (4, 1, 1));
     assert!(changes.net < 0.);
-    assert_eq!(Reading::keys(true).count(), 13);
-    assert_eq!(Reading::keys(false).count(), 14);
+    assert_eq!(Reading::keys(MaturationGroup::Goalkeeping).count(), 13);
+    assert_eq!(Reading::keys(MaturationGroup::Technical).count(), 14);
+    assert_eq!(Reading::keys(MaturationGroup::Mental).count(), 14);
+    assert_eq!(Reading::keys(MaturationGroup::Physical).count(), 2);
+    assert_eq!(Reading::keys(MaturationGroup::Explosive).count(), 6);
     for keeper in [true, false] {
-        let keys = Reading::keys(keeper).collect::<Vec<_>>();
+        let family = if keeper {
+            MaturationGroup::Goalkeeping
+        } else {
+            MaturationGroup::Technical
+        };
+        let keys = Reading::keys(family).collect::<Vec<_>>();
         assert_eq!(keys.contains(&SkillKey::GkPassing), keeper);
         assert_eq!(keys.contains(&SkillKey::Passing), !keeper);
         assert!(!keys.contains(&SkillKey::MatchReadiness));

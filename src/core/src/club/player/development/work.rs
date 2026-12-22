@@ -9,6 +9,7 @@ use super::ledger::GrowthSource;
 use super::skills_array::{SKILL_COUNT, SkillKey};
 use crate::club::player::maturation::SkillMaturation;
 use crate::club::player::player::Player;
+use crate::club::player::training::observation::{GrowthObservation, TrainingObservation};
 use crate::utils::DateUtils;
 use chrono::NaiveDate;
 
@@ -77,6 +78,9 @@ impl MatchPreparation {
     // seasons. These are effective games after fit, preparation and
     // absorption, so a difficult spell can take considerably longer.
     const CAREER_GAMES: f32 = 330.;
+    // About two further seasons of well-prepared appearances. This
+    // governs the goalkeeper skill family, including for a new position.
+    const KEEPER_GAMES: f32 = 405.;
 
     /// A week without sessions halves preparation. Use elapsed days so a
     /// layoff, a season break or a change of club needs no special handling.
@@ -104,13 +108,21 @@ impl MatchPreparation {
     pub fn play(&mut self, date: NaiveDate, matches: f32, absorption: f32) -> f32 {
         let ready = self.remaining(date);
         let learned = matches * ready * absorption / Self::CAREER_GAMES;
-        self.experience = (self.experience + learned).min(1.);
+        self.experience = (self.experience + learned).min(Self::KEEPER_GAMES / Self::CAREER_GAMES);
         1. + 2. * ready * self.experience()
     }
 
     pub fn experience(&self) -> f32 {
         // A few good sessions cannot replace missed seasons of football.
-        self.experience * self.experience
+        self.experience.min(1.).powi(2)
+    }
+
+    /// The same prepared minutes bring goalkeeping craft to maturity
+    /// more slowly. Other families and the response to work keep 330.
+    pub fn keeper_experience(&self) -> f32 {
+        (self.experience * (Self::CAREER_GAMES / Self::KEEPER_GAMES))
+            .min(1.)
+            .powi(2)
     }
 }
 
@@ -138,6 +150,41 @@ impl Absorption {
         let jaded = (player.player_attributes.jadedness.max(0) as f32 / 10_000.0).clamp(0.0, 1.0);
         let debt = (player.load.recovery_debt / 800.0).clamp(0.0, 1.0);
         ((0.55 + condition * 0.45) * (1.0 - jaded * 0.35) * (1.0 - debt * 0.2)).clamp(0.4, 1.0)
+    }
+}
+
+/// Effective training and match work can arrive in bursts. Limit how
+/// quickly it can become lasting ability, using the remaining skill-derived
+/// gap. Unused room expires, so a long break cannot fund a breakout week.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct DevelopmentPace {
+    last: Option<NaiveDate>,
+    available: f32,
+}
+
+impl DevelopmentPace {
+    // A few very productive weeks are possible, even for an occasional
+    // starter. Allow up to six weeks between spells, never an entire year.
+    const DAYS: f32 = 42.;
+
+    /// A larger ability gap supports faster learning. With sustained work,
+    /// experience at a suitable level raises the rate a player can sustain.
+    /// No amount of potential substitutes for the work itself.
+    fn share(&mut self, date: NaiveDate, gap: f32, football: f32, wanted: f32) -> f32 {
+        if wanted <= 0. {
+            return 1.;
+        }
+        // CA per year. Banked football adds up to twelve points of
+        // capacity. With ten points left to learn, the rate halves.
+        let annual = (18. + 12. * football) * gap / (gap + 10.);
+        let daily = annual / 365.25;
+        let days = self
+            .last
+            .map_or(Self::DAYS, |last| (date - last).num_days().max(0) as f32);
+        self.last = Some(self.last.map_or(date, |last| last.max(date)));
+        let available = (self.available + days * daily).min(Self::DAYS * daily);
+        self.available = (available - wanted).max(0.);
+        (available / wanted).min(1.)
     }
 }
 
@@ -189,16 +236,20 @@ impl Player {
     /// Turn `work` (progress per attribute before his plasticity, his
     /// absorption and his headroom) into attribute change. Each attribute
     /// moves by a share of his own range, from the scale's zero (or half
-    /// its target, if lower) to its target at his potential, so the same
-    /// work moves a low and a high potential alike. It slows as the
-    /// attribute nears its ceiling and stops there; an attribute he does
-    /// not have stays absent. Matches alone can use the whole limit.
+    /// its target, if lower) to its target at his potential. The rate slows
+    /// near a ceiling. Scale unusually fast gains together to preserve the
+    /// mix of skills practised. Matches alone can use the whole limit.
     pub(super) fn grow(
         &mut self,
         work: &[f32; SKILL_COUNT],
         date: NaiveDate,
-        source: GrowthSource,
+        prices: Option<&[f32; SKILL_COUNT]>,
     ) {
+        let source = if prices.is_some() {
+            GrowthSource::Matches
+        } else {
+            GrowthSource::Sessions
+        };
         let age = DateUtils::age_in_years(self.birth_date, date);
         let maturity_age = self.development.age(age);
         let weights = self.development.weights(self);
@@ -245,7 +296,40 @@ impl Player {
             let progress = work[i] * plasticity * absorb * response;
             after[i] = (value + progress * range).min(ceiling);
         }
-        self.settle(before, after, source);
+        let score = SkillBlueprint::score(self.position(), &before);
+        let gap = (f32::from(self.player_attributes.potential_ability) - score.max(1.)).max(0.);
+        let wanted = SkillBlueprint::score(self.position(), &after) - score;
+        let fraction =
+            self.development
+                .pace
+                .share(date, gap, self.development.football.share(), wanted);
+        let mut earned = after;
+        if fraction < 1. {
+            for (value, start) in earned.iter_mut().zip(before) {
+                *value = start + (*value - start) * fraction;
+            }
+        }
+        self.settle(before, earned, source);
+        if let Some(observer) = TrainingObservation::reader() {
+            let remaining = self
+                .player_attributes
+                .potential_ability
+                .saturating_sub(score.round().clamp(1., 200.) as u8);
+            observer.growth(
+                self,
+                GrowthObservation {
+                    prices,
+                    work,
+                    limits: &ceilings,
+                    remaining,
+                    targets: weights.map(|w| (level * w).clamp(1., 20.)),
+                    before: &before,
+                    proposed: &after,
+                    pace_share: fraction,
+                    settled: self.skills_to_array(),
+                },
+            );
+        }
     }
 
     /// Land a change of attributes: inside his potential, written back,
@@ -263,5 +347,34 @@ impl Player {
             .skills
             .calculate_ability_for_position(self.position())
             .min(self.player_attributes.potential_ability);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DevelopmentPace;
+    use chrono::{Duration, NaiveDate};
+
+    #[test]
+    fn more_room_and_sustained_football_raise_the_rate_without_granting_work() {
+        let start = NaiveDate::from_ymd_opt(2026, 6, 30).unwrap();
+        let learn = |gap, football| {
+            let mut pace = DevelopmentPace::default();
+            pace.share(start, gap, football, 50.) * 50.
+        };
+        assert_eq!(learn(0., 1.), 0.);
+        assert!(learn(15., 1.) < learn(90., 1.));
+        assert!(learn(90., 0.) < learn(90., 1.));
+        let mut pace = DevelopmentPace::default();
+        assert_eq!(pace.share(start, 90., 1., 0.02), 1.);
+        assert!(pace.share(start, 90., 1., 50.) * 50. < learn(90., 1.));
+        assert_eq!(pace.share(start, 90., 1., 1.), 0.);
+        let july = start.succ_opt().unwrap();
+        let one_day = pace.share(july, 90., 1., 1.);
+        assert!(one_day > 0. && one_day < 0.1);
+        assert_eq!(pace.share(start, 90., 1., 1.), 0.);
+        assert_eq!(pace.share(july, 90., 1., 1.), 0.);
+        let back = july + Duration::weeks(60);
+        assert_eq!(pace.share(back, 90., 1., 50.) * 50., learn(90., 1.));
     }
 }

@@ -67,7 +67,7 @@ impl Season {
             ),
             sources: run.table(
                 "sources.txt",
-                "start end id minutes fitting banked family sessions matches maturation ageing layoff",
+                "start end id minutes fitting banked family sessions matches maturation ageing layoff mentoring",
             ),
             games_log: run.table(
                 "stints.txt",
@@ -168,7 +168,7 @@ impl Season {
                         writeln!(self.sources).unwrap();
                     }
                 } else {
-                    writeln!(self.sources, "{} {end} {id} ? ? ? ? ? ? ? ? ?", self.date).unwrap();
+                    writeln!(self.sources, "{} {end} {id} ? ? ? ? ? ? ? ? ? ?", self.date).unwrap();
                 }
             }
             next.insert(id, p.development.ledger);

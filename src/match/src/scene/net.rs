@@ -1,40 +1,24 @@
-//! The goal netting, and what it does when the ball goes in.
-//!
-//! The engine now plays a goal out rather than teleporting the ball to the
-//! centre spot the instant it crosses the line (see `ball/net.rs` in the match
-//! engine). That means the recording carries the ball travelling into the
-//! goal, stretching the mesh, and settling — and a flat, rigid sheet of
-//! netting throws all of that away. The one moment in a football match that
-//! everybody watches twice deserves a net that moves.
-//!
-//! # The ball's own position is the deflection
-//!
-//! No cloth simulation is needed and none would be honest: the engine already
-//! solves how far past each panel the netting lets the ball travel, and that
-//! distance IS the bulge. This module reads it straight off the ball —
-//! wherever the ball is behind a panel, the mesh is there too — and invents
-//! only what the recording cannot carry: the wobble that runs on after the
-//! ball has stopped pushing.
-//!
-//! # Shape of the deformation
-//!
-//! Two factors on top of the depth:
-//!
-//! * A **Gaussian around the contact point**, measured in metres, because a
-//!   net is a membrane and pushing one point of it drags its neighbours in.
-//! * An **edge pin**, because the mesh is tied to the frame. Without it a
-//!   ball hit into the top corner peels the netting off the crossbar.
+//! Each goal has four stitched faces. Their resting positions and texture
+//! coordinates are fixed at construction. The recorded ball supplies the
+//! depth of the pocket and the timing of the disturbance.
 
 use crate::art::textures::Textures;
 use crate::players::actors::Actors;
 use crate::render::mesh::{Indices, Mesh as PanelMesh};
 use crate::scene::field::Field;
+use crate::scene::football::Football;
 use glam::{Mat4, Quat, UVec2, Vec2, Vec3};
-pub(crate) mod goals;
-use std::f32::consts::{FRAC_PI_2, TAU};
+use std::f32::consts::FRAC_PI_2;
+use std::mem;
 
-/// One deformable face of a goal net, and the state of the wave running
-/// through it.
+mod fabric;
+pub(crate) mod goals;
+mod motion;
+
+use fabric::Fabric;
+use motion::Motion;
+
+/// One face of the continuous net.
 ///
 /// The panel is a trapezoid in its own frame: `across` spans it, `up` runs
 /// from its bottom edge, and the up-extent may differ at the two ends — which
@@ -46,10 +30,8 @@ pub struct NetPanel {
     /// The mesh is rewritten from these every frame rather than accumulated,
     /// so a paused or seeked replay cannot leave the net permanently dented.
     rest: Vec<Vec3>,
-    /// Parameter coordinates of each vertex, index for index with `rest`:
-    /// `.x` runs -1..1 across the panel, `.y` runs 0..1 up it. Used only for
-    /// the edge pin, which is a property of the frame the net is tied to
-    /// rather than of any distance in metres.
+    /// Unstretched coordinates in the physical grid, from -1 to 1
+    /// across the panel and from 0 to 1 from bottom to top.
     param: Vec<Vec2>,
     /// World-space frame. `origin` is the mid-point of the panel's bottom
     /// edge — the entity's translation, so `rest` is relative to it.
@@ -61,63 +43,31 @@ pub struct NetPanel {
     /// Up-extent at the `across = -half` and `across = +half` ends.
     edge_near: f32,
     edge_far: f32,
-    /// How far the mesh is currently pushed out, in metres, and where — as a
-    /// point on the panel, relative to `origin`.
-    amplitude: f32,
-    contact: Vec3,
-    /// Phase of the wobble that runs on once the ball stops pushing. Held at
-    /// zero while the ball is in the mesh, so contact reads as a pure bulge.
-    phase: f32,
+    trim: Vec<(usize, Vec3)>,
+    positions: Vec<[f32; 3]>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Contact {
+    centre: Vec3,
+    point: Vec3,
+    normal: Vec3,
+    depth: f32,
+    plane: f32,
 }
 
 impl NetPanel {
-    /// How far from the contact point the netting still moves. A football is
-    /// 22 cm across and the mesh it drags with it is about three times that.
-    const SPREAD: f32 = 0.62;
-
-    /// Extra spread per metre of push — see [`Self::weight`]. A little over
-    /// one, so a shot that bags the net half a metre drags getting on for a
-    /// metre of mesh with it either side of the contact.
-    const SPREAD_PER_DEPTH: f32 = 1.15;
-
-    /// Frequency and decay of the wobble after the ball settles. A goal net
-    /// rings at a few hertz and is dead inside a second — it is mostly
-    /// damping, held between the frame and the ball lying in the bottom of it.
-    const WOBBLE_HZ: f32 = 3.2;
-    const WOBBLE_HALF_LIFE: f32 = 0.28;
-
-    /// Below this the net is at rest and the mesh is left alone — which is
-    /// also what stops ten panels rewriting their vertex buffers every frame
-    /// for the eighty-nine minutes of a match in which nothing goes in.
-    const NEGLIGIBLE: f32 = 0.004;
-
-    /// How far past a panel a ball can be and still be IN it: the engine's
-    /// largest slack, `GoalNet::GIVE_BACK` = 8 game units.
-    ///
-    /// # This is what stopped the net moving when a shot MISSED
-    ///
-    /// The contact test used to be "is the ball past this panel's plane,
-    /// anywhere within its extent" — with no bound on HOW FAR past. A side
-    /// panel's plane is the post, extended sideways to the ends of the
-    /// world, and its `across` axis is the goal's own 1.9 m depth. So a
-    /// shot crossing the goal-line plane wide of the post satisfied both:
-    /// it was inside the panel's depth (the plane is 24 cm thick either
-    /// side once [`Self::MARGIN`] is allowed) and it was "past" the panel by
-    /// however far outside the post it happened to be.
-    ///
-    /// `amplitude` is then that distance, and it feeds `shape` directly —
-    /// so a shot that missed by three metres pushed the side netting three
-    /// metres out over the touchline, and one that missed by ten pushed it
-    /// ten. `weight`'s Gaussian widens with the push as well
-    /// ([`Self::SPREAD_PER_DEPTH`]), so at that size the falloff is flat and
-    /// the WHOLE panel goes with it. That is the reported "when the ball
-    /// misses the goal, the net moves".
-    ///
-    /// A membrane tied along its edges cannot be pushed further than its
-    /// slack, so anything beyond it is a ball that is somewhere else.
-    /// [`Netting::inside_a_goal`] is the other half and the stricter one;
-    /// this bound is what keeps the panel honest on its own.
-    const MAX_GIVE: f32 = Netting::GIVE_BACK;
+    /// Slack fades out along the frame and stitched edges. Bow the walls
+    /// outward, dip the roof inward, and let the horizontal cords droop.
+    fn drape(normal: Vec3, u: f32, v: f32) -> Vec3 {
+        let free = (1.0 - u * u) * (4.0 * v * (1.0 - v));
+        if normal.y > 0.0 {
+            normal * (-0.085 * free)
+        } else {
+            let bow = if normal.z == 0.0 { 0.065 } else { 0.028 };
+            (normal * bow - Vec3::Y * 0.055) * free
+        }
+    }
 
     /// Up-extent at `u`, which runs -1..1 across the panel.
     #[inline]
@@ -126,7 +76,20 @@ impl NetPanel {
         self.edge_near + (self.edge_far - self.edge_near) * t
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Extra points near the binding let the weave turn around a low
+    /// ball without drawing a long triangle from the anchor through it.
+    fn division(index: u32, steps: u32) -> f32 {
+        if index == 0 || index == steps {
+            return index as f32 / steps as f32;
+        }
+        let span = (steps - 2) as f32;
+        (index as f32 - 0.75) / (span + 0.5)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the panel frame, trapezoid dimensions and grid describe a single face"
+    )]
     fn build(
         origin: Vec3,
         across: Vec3,
@@ -139,28 +102,35 @@ impl NetPanel {
     ) -> (Self, PanelMesh) {
         let (nx, ny) = (steps.x.max(1), steps.y.max(1));
         let capacity = ((nx + 1) * (ny + 1)) as usize;
-        let mut rest = Vec::with_capacity(capacity);
-        let mut param = Vec::with_capacity(capacity);
+        let mut panel = Self {
+            rest: Vec::with_capacity(capacity),
+            param: Vec::with_capacity(capacity),
+            origin,
+            across,
+            up,
+            normal,
+            half_across,
+            edge_near,
+            edge_far,
+            trim: Vec::new(),
+            positions: Vec::new(),
+        };
         let mut uvs = Vec::with_capacity(capacity);
+        // Keep a full cord at each end. The trapezoid loses rows as it
+        // narrows, so preserve the spacing instead of squeezing the grid.
+        let openings = |length: f32| (length / Netting::MESH_SQUARE).round();
+        let columns = openings(2.0 * half_across);
+        let near = openings(edge_near);
+        let far = openings(edge_far);
 
         for row in 0..=ny {
-            let v = row as f32 / ny as f32;
+            let v = Self::division(row, ny);
             for column in 0..=nx {
-                let t = column as f32 / nx as f32;
+                let t = Self::division(column, nx);
                 let u = t * 2.0 - 1.0;
-                let edge = edge_near + (edge_far - edge_near) * t;
-                param.push(Vec2::new(u, v));
-                rest.push(across * (u * half_across) + up * (v * edge));
-                // The mesh-square count is baked into the UVs rather than
-                // set per material with `uv_transform`, for two reasons: one
-                // material can then serve all ten panels, and — because the
-                // side panels are TRAPEZOIDS — the repeat has to follow the
-                // local edge length or the squares shear as the panel
-                // narrows. A net's mesh does not stretch.
-                uvs.push([
-                    t * (half_across * 2.0) / Netting::MESH_SQUARE,
-                    v * edge / Netting::MESH_SQUARE,
-                ]);
+                panel.param.push(Vec2::new(u, v));
+                panel.rest.push(panel.point(u, v));
+                uvs.push([t * columns, v * (near + t * (far - near))]);
             }
         }
 
@@ -175,7 +145,7 @@ impl NetPanel {
             }
         }
 
-        let positions: Vec<[f32; 3]> = rest.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let positions: Vec<_> = panel.rest.iter().map(|p| p.to_array()).collect();
         let normals = vec![[normal.x, normal.y, normal.z]; positions.len()];
         let mesh = PanelMesh {
             positions,
@@ -185,120 +155,207 @@ impl NetPanel {
             ..Default::default()
         };
 
+        (panel, mesh)
+    }
+
+    fn give(&self) -> f32 {
+        if self.normal.x.abs() == 1.0 {
+            Netting::GIVE_BACK
+        } else {
+            Netting::GIVE_SIDE
+        }
+    }
+
+    /// Intersect the visible sphere with the finite, hanging surface.
+    /// Use the nearest part of the panel for a shot into a corner.
+    fn contact_at(&self, centre: Vec3) -> Option<Contact> {
+        let offset = centre - self.origin;
+        let plane = offset.dot(self.normal);
+        let radius = Actors::BALL_RADIUS;
+        if plane < -radius - 0.085 || plane > self.give() {
+            return None;
+        }
+        let across = offset.dot(self.across);
+        let along = across.clamp(-self.half_across, self.half_across);
+        let u = along / self.half_across;
+        let height = self.edge_at(u);
+        let up = offset.dot(self.up);
+        let rise = up.clamp(0., height);
+        if (across - along).abs() > Netting::GIVE_SIDE || (up - rise).abs() > radius {
+            return None;
+        }
+        let bow = Self::drape(self.normal, u, rise / height).dot(self.normal);
+        let depth = plane + radius - bow;
+        (depth > 0.).then_some(Contact {
+            centre,
+            point: self.origin + self.across * along + self.up * rise,
+            normal: self.normal,
+            depth,
+            plane,
+        })
+    }
+
+    fn point(&self, u: f32, v: f32) -> Vec3 {
+        self.across * (u * self.half_across)
+            + self.up * (v * self.edge_at(u))
+            + Self::drape(self.normal, u, v)
+    }
+
+    /// Keep a single filtered edging strip on each joined edge. Both
+    /// vertices of a strip segment follow their source knot, including
+    /// along a moving fold. No second draw or position buffer is needed.
+    fn finish(&mut self, mesh: &mut PanelMesh) {
+        let cols = self.param.iter().take_while(|uv| uv.y == 0.).count();
+        let top = self.rest.len() - cols;
+        let mut indices = mesh.indices.take().unwrap().to_vec();
+        let mut strip = |edge: Vec<usize>, axis: Vec3, low: f32| {
+            let start = mesh.positions.len() as u32;
+            for (i, source) in edge.into_iter().enumerate() {
+                for u in [low, 0.5] {
+                    let offset = axis * (u * 2. * Netting::MESH_SQUARE);
+                    self.trim.push((source, offset));
+                    mesh.positions.push((self.rest[source] + offset).to_array());
+                    mesh.uv.push([u, 0.5]);
+                    mesh.normals.push(self.normal.to_array());
+                }
+                if i > 0 {
+                    let j = start + i as u32 * 2;
+                    indices.extend_from_slice(&[j - 2, j, j - 1, j - 1, j, j + 1]);
+                }
+            }
+        };
+        if self.normal.y == 0. {
+            strip((0..cols).collect(), Vec3::Y, 0.);
+            strip((top..top + cols).collect(), Vec3::Y, -0.5);
+            if self.normal.z != 0. {
+                strip(
+                    (cols - 1..self.rest.len()).step_by(cols).collect(),
+                    Vec3::Z,
+                    -0.5,
+                );
+            }
+        }
+        mesh.indices = Some(Indices::new(indices));
+        self.positions.clone_from(&mesh.positions);
+    }
+
+    /// Combine the moving cloth with the sphere's current pressure.
+    /// All four faces evaluate the same field in world coordinates, so a
+    /// ball in a corner can pull the seam along both contacted normals.
+    fn shape(&mut self, face: usize, fabric: &Fabric, load: &[Option<Contact>; 4]) -> bool {
+        let mut changed = false;
+        for (i, &rest) in self.rest.iter().enumerate() {
+            let wave = fabric.displacement(face, self.param[i]);
+            let p = self.origin + rest;
+            let position = (rest + Contact::offset(p, wave, load)).to_array();
+            changed |= self.positions[i] != position;
+            self.positions[i] = position;
+        }
+        if changed {
+            for (i, &(source, offset)) in self.trim.iter().enumerate() {
+                let p = Vec3::from(self.positions[source]);
+                self.positions[self.rest.len() + i] = (p + offset).to_array();
+            }
+        }
+        changed
+    }
+}
+
+impl Contact {
+    fn offset(p: Vec3, wave: Vec3, load: &[Option<Self>; 4]) -> Vec3 {
+        let freedom = Netting::freedom(p);
+        if freedom == 0. {
+            return Vec3::ZERO;
+        }
+        let mut pressure = Vec3::ZERO;
+        let mut shift = wave;
+        for contact in load.iter().flatten() {
+            let delta = p - contact.point;
+            let r = delta.length();
+            let spread = 0.32
+                + contact.depth
+                    * if contact.normal.x.abs() == 1. {
+                        0.9
+                    } else {
+                        0.72
+                    };
+            let reach = (r - 0.07).max(0.) / spread;
+            let mut pull = contact.depth * (-reach * reach).exp() * freedom;
+            // Keep the interpolated triangles clear of the sphere. Its
+            // footprint also prevents the rebound passing through the ball.
+            let radius = Actors::BALL_RADIUS;
+            let support = radius + Netting::MESH_SQUARE * 1.5;
+            if r < support {
+                let cap = radius * (1. - (r / support).powi(2)).sqrt();
+                let bow = delta.dot(contact.normal);
+                let margin = 0.006_f32.min(contact.depth * 0.2);
+                pull = pull.max(contact.plane + cap - bow.max(0.) + margin);
+            }
+            // The ball pushes but cannot pull the net back on release.
+            // Preserve any outward momentum already clearing the sphere.
+            let grip = (1. - (r - support) / (spread * 0.8)).clamp(0., 1.);
+            let carried = wave.dot(contact.normal).min(pull);
+            shift += contact.normal * (pull - grip * carried);
+            pressure += contact.normal * pull;
+        }
+        // Two loaded faces can draw the same knot sideways into the
+        // ball. Project the combined displacement clear of its surface.
+        if let Some(contact) = load.iter().flatten().next() {
+            let from_ball = p + shift - contact.centre;
+            let gap = Actors::BALL_RADIUS + 0.018 - from_ball.length();
+            if gap > 0. {
+                shift += from_ball.normalize_or_zero() * gap;
+            }
+            // Let the first row lie on the turf under a low ball. A
+            // diagonal from the ground anchor would cut through its heel.
+            if p.y < 0.05 {
+                let low = ((Actors::BALL_RADIUS + 0.05 - contact.centre.y) / 0.05).clamp(0., 1.);
+                let stretch = (pressure.length() / 0.12).min(1.);
+                shift.y -= (shift.y + p.y) * low * stretch;
+            }
+            shift.y = shift.y.max(-p.y);
+        }
+        shift
+    }
+}
+
+/// Geometry and replay state of one complete goal, independent of WebGL.
+struct Net {
+    panels: [NetPanel; 4],
+    fabric: Fabric,
+    motion: Motion,
+}
+
+impl Net {
+    fn new(side: f32) -> (Self, [PanelMesh; 4]) {
+        let mut faces = Netting::panels(side);
+        let meshes = faces.each_mut().map(|(panel, mesh)| {
+            panel.finish(mesh);
+            mem::take(mesh)
+        });
+        let panels = faces.map(|(panel, _)| panel);
+        let fabric = Fabric::new(&panels);
         (
-            NetPanel {
-                rest,
-                param,
-                origin,
-                across,
-                up,
-                normal,
-                half_across,
-                edge_near,
-                edge_far,
-                amplitude: 0.0,
-                contact: Vec3::ZERO,
-                phase: 0.0,
+            Self {
+                panels,
+                fabric,
+                motion: Motion::default(),
             },
-            mesh,
+            meshes,
         )
     }
 
-    /// Half a ball's grace either side of a panel's own extent, so a shot
-    /// into the very top corner still takes the netting with it.
-    const MARGIN: f32 = 0.25;
-
-    /// Take the ball's push on this panel for one frame.
-    ///
-    /// `ball` is `None` when the ball is not inside a goal at all — see
-    /// [`Netting::inside_a_goal`] — in which case the panel only rings down
-    /// whatever it was already carrying.
-    ///
-    /// Returns `true` if the mesh needs rewriting — because the ball is in
-    /// it, because it is still ringing, or because it has just come to rest
-    /// and needs one last frame to lie flat.
-    fn absorb(&mut self, ball: Option<Vec3>, ball_radius: f32, delta: f32) -> bool {
-        // How far past this panel the ball is pressing, or `None` if it is
-        // not pressing on this one. A ball further out than the netting can
-        // stretch was never in it: see [`Self::MAX_GIVE`].
-        let push = ball.and_then(|ball| {
-            let offset = ball - self.origin;
-            let out = offset.dot(self.normal) + ball_radius;
-            let u = offset.dot(self.across) / self.half_across.max(1e-3);
-            let v = offset.dot(self.up) / self.edge_at(u).max(1e-3);
-            let within =
-                u.abs() <= 1.0 + Self::MARGIN && (-Self::MARGIN..=1.0 + Self::MARGIN).contains(&v);
-            (within && out > 0.0 && out <= Self::MAX_GIVE + ball_radius).then_some((offset, out, u))
-        });
-
-        if let Some((offset, out, u)) = push {
-            // The mesh is wherever the ball is: project the ball onto the
-            // panel and push that point out by however far past it the ball
-            // has travelled.
-            //
-            // CLAMPED into the panel's own extent, and that is load-bearing.
-            // `within` allows half a ball of grace past each edge so a shot
-            // into the top corner still takes the netting with it — but the
-            // Gaussian in `weight` is measured from this point, so a contact
-            // left outside the panel puts its own peak where there are no
-            // vertices and the visible bulge collapses to the tail of the
-            // curve. A ball resting against a post is exactly that case, and
-            // it is the commonest place for one to finish.
-            let flat = offset - self.normal * offset.dot(self.normal);
-            let along = flat
-                .dot(self.across)
-                .clamp(-self.half_across, self.half_across);
-            let up = flat.dot(self.up).clamp(0.0, self.edge_at(u));
-            let contact = self.across * along + self.up * up;
-            // A ball lying still in the netting presses the same dent on
-            // every frame, and only a dent that moved is worth a new mesh.
-            let moved = contact != self.contact || out != self.amplitude || self.phase != 0.0;
-            self.contact = contact;
-            self.amplitude = out;
-            self.phase = 0.0;
-            return moved;
+    fn update(&mut self, drawn: Option<Vec3>, samples: &[(f64, Vec3)]) -> [bool; 4] {
+        if !self.motion.read(&self.panels, drawn, samples) {
+            return [false; 4];
         }
-
-        if self.amplitude <= Self::NEGLIGIBLE {
-            let was_moving = self.amplitude != 0.0;
-            self.amplitude = 0.0;
-            return was_moving;
+        let now = samples.last().map_or(0., |s| s.0);
+        self.fabric.solve(&self.motion.strikes, now);
+        let mut changed = [false; 4];
+        for (i, panel) in self.panels.iter_mut().enumerate() {
+            changed[i] = panel.shape(i, &self.fabric, &self.motion.load);
         }
-
-        self.phase += TAU * Self::WOBBLE_HZ * delta;
-        self.amplitude *= 0.5f32.powf(delta / Self::WOBBLE_HALF_LIFE);
-        true
-    }
-
-    /// Write the current deformation into `mesh`.
-    fn shape(&self, positions: &mut [[f32; 3]]) {
-        let swing = self.amplitude * self.phase.cos();
-        for ((target, rest), param) in positions.iter_mut().zip(&self.rest).zip(&self.param) {
-            *target = (*rest + self.normal * (swing * self.weight(*rest, *param))).to_array();
-        }
-    }
-
-    /// How much of the deflection this vertex takes: a Gaussian around the
-    /// contact — in metres, because that is where the membrane lives — pinned
-    /// to zero at the frame.
-    ///
-    /// The spread WIDENS with the push. A membrane does not have a fixed
-    /// influence radius: leaning on it a centimetre moves a hand's breadth
-    /// of mesh, and putting half a metre of it into the stanchion drags the
-    /// whole panel in. With `SPREAD` alone the deep bulges came out as a
-    /// narrow spike rather than a bag, which is neither what a net does nor
-    /// what makes the movement readable.
-    fn weight(&self, rest: Vec3, param: Vec2) -> f32 {
-        let spread = Self::SPREAD + self.amplitude.abs() * Self::SPREAD_PER_DEPTH;
-        let reach = (rest - self.contact).length() / spread;
-        let bulge = (-reach * reach).exp();
-        // Pinned at the two edges the panel is TIED to. The exponent decides
-        // how much of the panel the pin steals: at the 4th power the
-        // constraint is felt only in the last fifth, which is what a cord
-        // lashed to a bar actually does.
-        let pin_across = 1.0 - param.x.abs().powi(4);
-        let pin_up = 1.0 - (param.y * 2.0 - 1.0).abs().powi(4);
-        bulge * pin_across.max(0.0) * pin_up.max(0.0)
+        changed
     }
 }
 
@@ -311,16 +368,15 @@ impl Netting {
     /// physics rebounds the ball off the woodwork.
     const POST_RADIUS: f32 = Field::POST_RADIUS;
 
-    /// Grid resolution per panel. Fine enough that the bulge reads as a
-    /// curve rather than a tent, coarse enough that rewriting one is a few
-    /// hundred floats.
-    const BACK_STEPS: UVec2 = UVec2::new(18, 8);
-    const SIDE_STEPS: UVec2 = UVec2::new(10, 8);
-    const ROOF_STEPS: UVec2 = UVec2::new(18, 6);
+    // Adjacent faces share every point along a seam. The shorter back
+    // uses the side's full row count to resolve low, rolling contacts.
+    const BACK_STEPS: UVec2 = UVec2::new(62, 22);
+    const SIDE_STEPS: UVec2 = UVec2::new(22, 22);
+    const ROOF_STEPS: UVec2 = UVec2::new(62, 22);
 
     /// Side of one mesh square, in metres. A goal net is knotted at about
     /// this pitch, and it is what turns the panel's real size into a texture
-    /// repeat count — see [`Textures::netting`].
+    /// repeat count — see [`Textures::cords`].
     const MESH_SQUARE: f32 = 0.12;
 
     /// How far the netting lets the ball past each panel, matching the
@@ -367,6 +423,24 @@ impl Netting {
             Vec3::new(x, height, 0.),
         );
         [post(-z), post(z), bar]
+    }
+
+    /// Distance from a physical attachment. A seam between faces is
+    /// free to move except at the two suspension points and the frame.
+    fn freedom(p: Vec3) -> f32 {
+        let depth = p.x.abs() - Field::HALF_LENGTH;
+        let rear = Vec3::new(
+            Field::NET_DEPTH,
+            Field::NET_BACK_HEIGHT,
+            Field::PHYSICS_GOAL_HALF_WIDTH,
+        );
+        let tie = Vec3::new(depth, p.y, p.z.abs()).distance(rear);
+        let distance = p.y.min(depth).min(tie);
+        if distance < 1e-5 {
+            return 0.;
+        }
+        let t = (distance / 0.19).min(1.);
+        t * (2. - t)
     }
 
     fn panels(side: f32) -> [(NetPanel, PanelMesh); 4] {
@@ -421,20 +495,18 @@ impl Netting {
         [back, flank(-1.), flank(1.), roof]
     }
 
-    /// The back panel of the right-hand goal, built exactly as `spawn`
-    /// builds it. Exists so the deformation can be interrogated without a
-    /// GPU — see the tests below.
-    #[cfg(test)]
-    fn back_panel() -> (NetPanel, PanelMesh) {
-        Self::panels(1.).into_iter().nth(0).unwrap()
-    }
-
-    /// The near-touchline side panel of the right-hand goal, built exactly
-    /// as `spawn` builds it. This is the panel a shot that misses wide
-    /// passes closest to, so it is the one the miss test needs.
+    /// The near-touchline side panel of the right-hand goal.
     #[cfg(test)]
     fn side_panel() -> (NetPanel, PanelMesh) {
         Self::panels(1.).into_iter().nth(2).unwrap()
+    }
+
+    /// Only the recorded position can qualify a goal. Once it does,
+    /// use the displayed sphere to place the pocket.
+    fn centre(recorded: Vec3, drawn: Option<Vec3>) -> Option<Vec3> {
+        drawn
+            .filter(|_| Self::inside_a_goal(recorded))
+            .map(Football::centre)
     }
 
     /// Is the ball inside one of the two goals?
@@ -449,8 +521,7 @@ impl Netting {
     /// pitch", and their `across` axis is the goal's 1.9 m depth, which a
     /// shot crossing the goal line satisfies exactly. So every ball that
     /// missed WIDE was read as pressing on the side netting from the
-    /// inside, by however far wide it had missed. See [`NetPanel::MAX_GIVE`]
-    /// for what that then did to the mesh.
+    /// inside, by however far wide it had missed.
     ///
     /// One test for the whole net, in the one place that knows where the
     /// goals are. The bounds are the goal's own volume plus the netting's
@@ -565,115 +636,335 @@ mod tests {
     }
 
     /// Furthest any vertex has been pushed along the panel's outward normal.
-    fn deepest(panel: &NetPanel, mesh: &PanelMesh) -> f32 {
-        positions(mesh)
+    fn deepest(panel: &NetPanel) -> f32 {
+        panel
+            .positions
             .iter()
-            .zip(panel.rest.iter())
-            .map(|(now, rest)| (*now - *rest).dot(panel.normal))
+            .zip(&panel.rest)
+            .map(|(now, rest)| (Vec3::from(*now) - *rest).dot(panel.normal))
             .fold(f32::MIN, f32::max)
     }
 
-    /// A goal net's whole job. The engine bags the mesh — it settles the ball
-    /// inside the netting's give — and this end has to put the mesh THERE,
-    /// or the ball is drawn hanging in space behind a flat sheet.
     #[test]
-    fn the_mesh_reaches_the_ball_that_is_lying_in_it() {
-        let (mut panel, mut mesh) = Netting::back_panel();
-        // Half a metre into the back netting, at the height it is slackest,
-        // dead centre of the goal.
-        let ball = Vec3::new(
-            Field::HALF_LENGTH + Field::NET_DEPTH + 0.5,
-            Field::NET_BACK_HEIGHT * 0.5,
-            0.0,
-        );
-        assert!(panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0));
-        panel.shape(&mut mesh.positions);
-        let reach = deepest(&panel, &mesh);
-        assert!(
-            reach > 0.45,
-            "the mesh has to follow the ball half a metre in, reached {reach:.3} m"
-        );
-        assert!(reach < 0.75, "…and not overshoot it, reached {reach:.3} m");
-    }
-
-    /// The commonest place for a ball to finish is wedged against a post,
-    /// and the Gaussian in `weight` is measured from the contact point — so
-    /// a contact left OUTSIDE the panel's own extent puts its peak where
-    /// there are no vertices and the bulge collapses. That is the netting
-    /// looking stationary for exactly the shot that most deserves it.
-    #[test]
-    fn a_ball_against_a_post_still_takes_the_netting_with_it() {
-        let (mut panel, mut mesh) = Netting::back_panel();
-        // Past the post, which the engine's side netting permits.
-        let ball = Vec3::new(
-            Field::HALF_LENGTH + Field::NET_DEPTH + 0.35,
-            0.25,
-            Field::PHYSICS_GOAL_HALF_WIDTH + 0.2,
-        );
-        assert!(panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0));
-        panel.shape(&mut mesh.positions);
-        let reach = deepest(&panel, &mesh);
-        assert!(
-            reach > 0.15,
-            "a ball in the corner of the goal must still bag the net, reached {reach:.3} m"
-        );
-    }
-
-    /// Nothing in the goal, nothing moving. The mesh is rewritten from
-    /// `rest` every frame rather than accumulated, so a paused or seeked
-    /// replay must not be able to leave it permanently dented.
-    #[test]
-    fn an_empty_goal_has_a_flat_net() {
-        let (mut panel, mut mesh) = Netting::back_panel();
-        let ball = Vec3::new(0.0, 0.3, 0.0); // centre spot
-        // First call reports nothing to do…
-        assert!(!panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0));
-        // …and if something does write the mesh, it writes it flat.
-        panel.shape(&mut mesh.positions);
-        assert!(deepest(&panel, &mesh).abs() < 1.0e-6);
-    }
-
-    /// The wobble has to die. A net that rings for the rest of the match is
-    /// worse than one that never moves.
-    #[test]
-    fn the_net_rings_and_then_settles() {
-        let (mut panel, mut mesh) = Netting::back_panel();
-        let ball = Vec3::new(
-            Field::HALF_LENGTH + Field::NET_DEPTH + 0.5,
-            Field::NET_BACK_HEIGHT * 0.5,
-            0.0,
-        );
-        panel.absorb(Some(ball), Actors::BALL_RADIUS, 1.0 / 60.0);
-        panel.shape(&mut mesh.positions);
-        assert!(deepest(&panel, &mesh) > 0.4, "it starts bagged");
-        // Ball gone. Four seconds of frames, sampling what the ring has left
-        // at one second — a net is visually dead well inside that, even
-        // though the buffer keeps being rewritten down to `NEGLIGIBLE`.
-        let mut ringing = 0;
-        let mut after_a_second = f32::NAN;
-        for frame in 0..240 {
-            if panel.absorb(None, Actors::BALL_RADIUS, 1.0 / 60.0) {
-                ringing += 1;
-                panel.shape(&mut mesh.positions);
+    fn each_binding_samples_one_filtered_cord_without_crossings() {
+        for side in [-1., 1.] {
+            let (net, meshes) = Net::new(side);
+            let mut count = 0;
+            for (p, mesh) in net.panels.iter().zip(meshes) {
+                assert!(mesh.validate().is_ok());
+                assert_eq!(mesh.positions.len(), p.rest.len() + p.trim.len());
+                count += p.trim.len() / 2;
+                let uv = &mesh.uv[p.rest.len()..];
+                for (pair, coords) in p.trim.as_chunks::<2>().0.iter().zip(uv.as_chunks::<2>().0) {
+                    assert_eq!(pair[0].0, pair[1].0);
+                    assert!(coords.iter().all(|&[u, v]| u.abs() <= 0.5 && v == 0.5));
+                    assert!(coords[0][0] <= 0. && coords[1][0] == 0.5);
+                    let pitch = pair[0].1.distance(pair[1].1) / (coords[1][0] - coords[0][0]);
+                    assert!((pitch - 2. * Netting::MESH_SQUARE).abs() < 1e-5);
+                }
             }
-            if frame == 59 {
-                after_a_second = deepest(&panel, &mesh).abs();
+            // Two long edges across the back, three around each side.
+            assert_eq!(count, 2 * 63 + 6 * 23);
+        }
+    }
+
+    #[test]
+    fn both_goals_hang_from_coincident_edges_with_an_open_mouth() {
+        for side in [-1., 1.] {
+            let (net, _) = Net::new(side);
+            let [back, left, right, roof] = &net.panels;
+            let line = side * Field::HALF_LENGTH;
+            let rear = line + side * Field::NET_DEPTH;
+            for panel in [back, left, right, roof] {
+                for (relative, uv) in panel.rest.iter().zip(&panel.param) {
+                    let p = panel.origin + *relative;
+                    assert!(side * (p.x - line) >= -1e-5 && p.y >= 0.);
+                    if (p.x - line).abs() < 1e-5 {
+                        assert!(
+                            p.y >= Field::PHYSICS_GOAL_HEIGHT - 1e-5
+                                || p.z.abs() >= Field::PHYSICS_GOAL_HALF_WIDTH - 1e-5
+                        );
+                    }
+                    if uv.x.abs() == 1. || uv.y == 0. || uv.y == 1. {
+                        assert!(relative.dot(panel.normal).abs() < 1e-5);
+                    }
+                }
+            }
+            assert!((back.origin.x - rear).abs() < 1e-5);
+            assert!(back.rest[back.rest.len() / 2].dot(back.normal) > 0.04);
+            assert!(roof.rest[roof.rest.len() / 2].dot(roof.normal) < -0.05);
+            check_seams(&net);
+        }
+    }
+
+    fn check_seams(net: &Net) {
+        let [back, left, right, roof] = &net.panels;
+        let point = |p: &NetPanel, i: usize| p.origin + Vec3::from(p.positions[i]);
+        let across = Netting::BACK_STEPS.x as usize;
+        let depth = Netting::SIDE_STEPS.x as usize;
+        let rows = Netting::SIDE_STEPS.y as usize;
+        for (flank, col) in [(left, 0), (right, across)] {
+            for i in 0..=rows {
+                let a = point(back, i * (across + 1) + col);
+                let b = point(flank, i * (depth + 1) + depth);
+                assert!(a.distance(b) < 1e-5);
+            }
+            for i in 0..=depth {
+                let a = point(roof, i * (across + 1) + col);
+                let b = point(flank, rows * (depth + 1) + i);
+                assert!(a.distance(b) < 1e-5);
             }
         }
-        assert!(ringing > 10, "it must actually ring, only {ringing} frames");
-        assert!(
-            after_a_second < 0.08,
-            "a net is dead inside a second; {after_a_second:.3} m still moving"
+        for i in 0..=across {
+            let top = rows * (across + 1) + i;
+            assert!(point(back, top).distance(point(roof, top)) < 1e-5);
+        }
+    }
+
+    #[test]
+    fn only_a_present_ball_touching_the_inside_can_load_a_face() {
+        for side in [-1., 1.] {
+            let panels = Netting::panels(side);
+            let line = Field::HALF_LENGTH;
+            let post = Field::PHYSICS_GOAL_HALF_WIDTH;
+            let goal = Vec3::new(side * (line + Field::NET_DEPTH), 0.3, 0.);
+            assert!(Netting::centre(goal, None).is_none());
+            let drawn = goal + Vec3::Z * 0.02;
+            assert_eq!(
+                Netting::centre(goal, Some(drawn)),
+                Some(Football::centre(drawn))
+            );
+            for depth in [0., 0.1, 0.5, 1.4, 1.9, 2.2] {
+                for (height, z) in [(0.8, post + 0.08), (0.25, -post - 0.09), (2.6, 0.)] {
+                    let miss = Vec3::new(side * (line + depth), height, z);
+                    assert!(Netting::centre(miss, Some(goal)).is_none());
+                }
+            }
+            let entry = Vec3::new(side * (line + 0.1), 0.7, 0.);
+            let inside = Netting::centre(entry, Some(entry)).unwrap();
+            assert!(panels.iter().all(|(p, _)| p.contact_at(inside).is_none()));
+        }
+    }
+
+    /// A vertex-only check misses a flat triangle cutting across the cap
+    /// of the ball. Probe the interior and all three edges near contact.
+    fn check_clearance(mesh: &PanelMesh, centre: Vec3) {
+        let vertices = positions(mesh);
+        let indices = mesh.indices.as_ref().unwrap().to_vec();
+        for triangle in indices.as_chunks::<3>().0 {
+            let [a, b, c] = triangle.map(|index| vertices[index as usize]);
+            if a.distance(centre) > 0.6 {
+                continue;
+            }
+            for i in 0..=8 {
+                for j in 0..=8 - i {
+                    let p = a + ((b - a) * i as f32 + (c - a) * j as f32) / 8.;
+                    assert!(
+                        p.distance(centre) >= Actors::BALL_RADIUS - 0.001,
+                        "ball {centre:?} intersects net at {p:?} ({:.4} m)",
+                        p.distance(centre)
+                    );
+                }
+            }
+        }
+    }
+
+    fn check_pose(net: &Net, centre: Vec3) {
+        check_seams(net);
+        let side = net.panels[0].normal.x;
+        for (panel, (_, mut mesh)) in net.panels.iter().zip(Netting::panels(side)) {
+            mesh.positions
+                .copy_from_slice(&panel.positions[..panel.rest.len()]);
+            check_clearance(&mesh, centre - panel.origin);
+            for (now, rest) in positions(&mesh).iter().zip(&panel.rest) {
+                if Netting::freedom(*rest + panel.origin) == 0. {
+                    assert_eq!(now, rest);
+                }
+                let distance = (*now + panel.origin).distance(centre);
+                assert!(
+                    distance >= Actors::BALL_RADIUS - 1e-5,
+                    "{centre:?} {distance}"
+                );
+            }
+            for (i, &(source, offset)) in panel.trim.iter().enumerate() {
+                let knot = Vec3::from(panel.positions[source]);
+                assert_eq!(
+                    panel.positions[panel.rest.len() + i],
+                    (knot + offset).to_array()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pressure_keeps_the_ball_clear_and_the_anchors_fixed() {
+        for side in [-1., 1.] {
+            let (mut other, _) = Net::new(-side);
+            let (mut net, _) = Net::new(side);
+            for (x, y, z, faces) in [
+                (54.90, 0.42, 0., 1),
+                (54.29, 0., 1.5, 1),
+                (53.4, 0.62, 3.615, 1),
+                (53.5, 1.59, 1., 1),
+                (54.284, 0.36, -3.509, 2),
+            ] {
+                let point = Vec3::new(side * x, y, z);
+                let pose = [(0., point)];
+                assert_eq!(other.update(Some(point), &pose), [false; 4]);
+                assert!(net.update(Some(point), &pose).contains(&true));
+                assert_eq!(net.motion.load.iter().flatten().count(), faces);
+                check_pose(&net, Football::centre(point));
+                assert_eq!(net.update(Some(point), &pose), [false; 4]);
+            }
+        }
+    }
+
+    #[test]
+    fn the_mesh_reaches_the_ball_that_is_lying_in_it() {
+        let (mut net, _) = Net::new(1.);
+        let ball = Vec3::new(
+            Field::HALF_LENGTH + Field::NET_DEPTH + 0.5,
+            Field::NET_BACK_HEIGHT * 0.5,
+            0.0,
         );
-        assert!(
-            ringing < 240,
-            "and it must stop rewriting the mesh, still going after {ringing} frames"
-        );
-        assert!(
-            deepest(&panel, &mesh).abs() < 1.0e-6,
-            "and finish exactly flat, left at {:.5} m",
-            deepest(&panel, &mesh)
-        );
+        assert!(net.update(Some(ball), &[(0., ball)])[0]);
+        let reach = deepest(&net.panels[0]);
+        assert!((0.45..0.75).contains(&reach), "pocket reached {reach:.3} m");
+    }
+
+    #[test]
+    fn a_captured_corner_shot_keeps_both_faces_around_the_ball() {
+        for side in [-1., 1.] {
+            let (mut net, _) = Net::new(side);
+            let mut path = Vec::new();
+            for (t, x, y, z) in [
+                (0., 53.54, 0.63, -2.88),
+                (30., 54.21, 0.63, -3.48),
+                (40., 54.41, 0.62, -3.63),
+                (60., 54.67, 0.62, -3.85),
+                (120., 54.79, 0.57, -3.88),
+                (360., 54.76, 0., -3.84),
+                (630., 54.75, 0., -3.68),
+            ] {
+                let ball = Vec3::new(side * x, y, z);
+                path.push((t, ball));
+                net.update(Some(ball), &path);
+                if t >= 40. {
+                    assert_eq!(net.motion.strikes.len(), 1);
+                    assert!(net.motion.load[0].is_some() && net.motion.load[1].is_some());
+                    check_pose(&net, Football::centre(ball));
+                }
+            }
+            assert!(deepest(&net.panels[0]) > 0.45);
+            assert!(deepest(&net.panels[1]) > 0.15);
+        }
+    }
+
+    #[test]
+    fn an_empty_goal_keeps_its_hanging_shape() {
+        let (mut net, meshes) = Net::new(1.);
+        let ball = Vec3::new(0.0, 0.3, 0.0);
+        assert_eq!(net.update(Some(ball), &[(0., ball)]), [false; 4]);
+        for (panel, mesh) in net.panels.iter().zip(meshes) {
+            assert_eq!(panel.positions, mesh.positions);
+        }
+    }
+
+    /// Observe the fabric away from the contact patch. A strong dent
+    /// close to the ball alone must never pass the whole-net check.
+    #[test]
+    fn a_driven_shot_swings_the_whole_net_and_reflects_from_the_frame() {
+        let (mut net, _) = Net::new(1.);
+        let (mut other, _) = Net::new(-1.);
+        let mut path = Vec::new();
+        let mut positive = [0_f32; 8];
+        let mut negative = [0_f32; 8];
+        let mut broadest = 0;
+        for i in 0..=102 {
+            let time = f64::from(i) * 1000. / 60.;
+            let t = i as f32;
+            let x = if i < 14 {
+                50.55 + 0.32 * t
+            } else {
+                54.90 - (t - 14.).min(37.) * 0.075
+            };
+            let ball = Vec3::new(x, (0.68 - t * 0.015).max(0.), 0.35 - t * 0.007);
+            path.push((time, ball));
+            let changed = net.update(Some(ball), &path);
+            check_seams(&net);
+            if (12..=21).contains(&i) {
+                check_pose(&net, Football::centre(ball));
+            }
+            assert_eq!(other.update(Some(ball), &path), [false; 4]);
+            if i < 12 {
+                assert_eq!(changed, [false; 4]);
+            }
+            let sample = |face: usize, idx: usize| {
+                let p = &net.panels[face];
+                p.positions[idx][0] - p.rest[idx].x
+            };
+            let back = |col: usize| sample(0, 11 * 63 + col);
+            let d = [
+                back(6),
+                back(16),
+                back(31),
+                back(46),
+                back(56),
+                sample(1, 11 * 23 + 11),
+                sample(2, 11 * 23 + 11),
+                sample(3, 11 * 63 + 31),
+            ];
+            if i == 14 {
+                assert!(d[2] > 0.45 && d[0].abs() < 0.005 && d[4].abs() < 0.005);
+            }
+            if i < 23 {
+                continue;
+            }
+            for j in 0..8 {
+                positive[j] = positive[j].max(d[j]);
+                negative[j] = negative[j].min(d[j]);
+            }
+            let back = &net.panels[0];
+            let across = back
+                .positions
+                .iter()
+                .zip(&back.rest)
+                .filter(|(p, q)| (p[0] - q.x).abs() > 0.05)
+                .count();
+            broadest = broadest.max(across);
+        }
+        assert!(positive.iter().all(|&d| d > 0.08), "{positive:?}");
+        assert!(negative.iter().all(|&d| d < -0.05), "{negative:?}");
+        assert!(broadest * 3 > net.panels[0].rest.len() * 2);
+    }
+
+    #[test]
+    fn the_net_rings_and_then_settles() {
+        let (mut net, meshes) = Net::new(1.);
+        let push = Vec3::new(Field::HALF_LENGTH + Field::NET_DEPTH + 0.5, 0.4, 0.);
+        let before = push - Vec3::X;
+        let hit = [(0., before), (40., push)];
+        assert!(net.update(Some(push), &hit)[0]);
+        assert!(deepest(&net.panels[0]) > 0.4);
+        let mut ringing = 0;
+        for frame in 1..=240 {
+            let time = 80. + f64::from(frame) * 1000. / 60.;
+            let path = [hit[0], hit[1], (80., before), (time, before)];
+            if net.update(Some(before), &path)[0] {
+                ringing += 1;
+            }
+            if frame == 60 {
+                for panel in &net.panels {
+                    for (p, rest) in panel.positions.iter().zip(&panel.rest) {
+                        assert!(Vec3::from(*p).distance(*rest) < 0.08);
+                    }
+                }
+            }
+        }
+        assert!((11..240).contains(&ringing));
+        for (panel, mesh) in net.panels.iter().zip(meshes) {
+            assert_eq!(panel.positions, mesh.positions);
+        }
     }
 
     /// **A shot that misses does not move the net.** Reported from the
@@ -686,37 +977,28 @@ mod tests {
     /// the side net two metres over the touchline.
     #[test]
     fn a_shot_that_misses_wide_leaves_the_side_netting_alone() {
-        let (mut panel, mut mesh) = Netting::side_panel();
-        for wide in [0.4f32, 2.0, 8.0] {
-            // Crossing the goal-line plane at chest height, `wide` metres
-            // outside the near post — the commonest miss in football.
-            let ball = Vec3::new(
-                Field::HALF_LENGTH,
-                1.2,
-                Field::PHYSICS_GOAL_HALF_WIDTH + wide,
-            );
-            assert!(
-                !Netting::inside_a_goal(ball),
-                "a ball {wide} m wide of the post is not in the goal"
-            );
-            let contact = Netting::inside_a_goal(ball).then_some(ball);
-            panel.absorb(contact, Actors::BALL_RADIUS, 1.0 / 60.0);
-            panel.shape(&mut mesh.positions);
-            let reach = deepest(&panel, &mesh).abs();
-            assert!(
-                reach < 1.0e-6,
-                "missing by {wide} m moved the side netting {reach:.3} m"
-            );
+        let (mut net, _) = Net::new(1.);
+        for wide in [0.08f32, 0.4, 2.0, 8.0] {
+            let mut path = Vec::new();
+            for step in 0..=12 {
+                let ball = Vec3::new(
+                    Field::HALF_LENGTH - 0.2 + step as f32 * 0.25,
+                    0.8,
+                    Field::PHYSICS_GOAL_HALF_WIDTH + wide,
+                );
+                path.push((f64::from(step) * 30., ball));
+                assert_eq!(net.update(Some(ball), &path), [false; 4]);
+            }
         }
     }
 
     /// …and the panel refuses it on its own, without the volume test in
     /// front of it. Both halves have to hold: `inside_a_goal` is what keeps
-    /// the ball out, `MAX_GIVE` is what keeps the panel honest if anything
+    /// the ball out, the give limit keeps the panel honest if anything
     /// ever offers it one anyway.
     #[test]
     fn a_panel_refuses_a_ball_further_out_than_it_can_stretch() {
-        let (mut panel, _) = Netting::side_panel();
+        let (panel, _) = Netting::side_panel();
         // Inside the goal's depth and height, so only the distance past the
         // post decides it.
         let just_in = Vec3::new(
@@ -725,17 +1007,17 @@ mod tests {
             Field::PHYSICS_GOAL_HALF_WIDTH + 0.2,
         );
         assert!(
-            panel.absorb(Some(just_in), Actors::BALL_RADIUS, 1.0 / 60.0),
+            panel.contact_at(Football::centre(just_in)).is_some(),
             "a ball 20 cm into the side netting is in it"
         );
-        let (mut panel, _) = Netting::side_panel();
+        let (panel, _) = Netting::side_panel();
         let far_out = Vec3::new(
             Field::HALF_LENGTH + Field::NET_DEPTH * 0.5,
             1.2,
             Field::PHYSICS_GOAL_HALF_WIDTH + 3.0,
         );
         assert!(
-            !panel.absorb(Some(far_out), Actors::BALL_RADIUS, 1.0 / 60.0),
+            panel.contact_at(Football::centre(far_out)).is_none(),
             "3 m past the post is not a contact — the netting cannot stretch that far"
         );
     }
@@ -830,47 +1112,75 @@ mod tests {
         }
     }
 
-    /// The netting has to be netting. An untextured sheet is why the net
-    /// read as stationary in the first place: there is nothing on a
-    /// featureless surface for the eye to track.
+    #[test]
+    fn one_texture_repeat_spans_one_opening_on_every_face() {
+        let image = Textures::cords();
+        let (base, data) = image.levels().next().unwrap();
+        let width = base.width as usize;
+        let count = |axis: usize, repeats: f32| {
+            let strand = |i: usize| {
+                let (x, y) = if axis == 0 {
+                    (i % width, width / 2)
+                } else {
+                    (width / 2, i % width)
+                };
+                data[(y * width + x) * 4 + 3] > 128
+            };
+            (1..=(width as f32 * repeats) as usize)
+                .filter(|&i| strand(i) && !strand(i - 1))
+                .count() as f32
+        };
+        for side in [-1., 1.] {
+            for (panel, mesh) in Netting::panels(side) {
+                let last = mesh.uv.last().unwrap();
+                let across = count(0, last[0]);
+                if panel.normal.x.abs() == 1.0 {
+                    assert_eq!(across, 60.);
+                }
+                let near = mesh.uv.iter().rev().find(|uv| uv[0] == 0.).unwrap()[1];
+                for pitch in [
+                    2. * panel.half_across / across,
+                    panel.edge_near / count(1, near),
+                    panel.edge_far / count(1, last[1]),
+                ] {
+                    assert!((pitch - 0.12).abs() < 0.006, "{pitch}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn the_netting_texture_is_cords_and_holes() {
         let image = Textures::cords();
-        let levels = image.levels().len();
+        assert_eq!(image.repeat, [true; 2]);
         let (base, data) = image.levels().next().unwrap();
-        assert!(
-            levels > 1,
-            "the netting has to be pre-filtered, got {levels} mip level(s)"
-        );
         let size = base.width as usize;
-        assert_eq!(
-            1 << (levels - 1),
-            size,
-            "the chain has to halve all the way to 1x1 from {size}"
-        );
-        // Level 0 only: the mips are averages and would dilute the counts.
-        let alphas: Vec<u8> = data[..size * size * 4].chunks(4).map(|px| px[3]).collect();
-        // A cord at full strength, not a uniform wash. The ceiling is
-        // `OPACITY`, deliberately short of 1 so the ball stays visible
-        // through the back of the net.
-        let cord = alphas.iter().filter(|a| **a > 150).count();
-        let hole = alphas.iter().filter(|a| **a < 40).count();
-        assert!(
-            cord > 0 && hole > 0,
-            "a net is cord AND hole: {cord} cord texels, {hole} clear ones out of {}",
-            alphas.len()
-        );
-        // Mostly hole, or it is a grille rather than netting — and at range
-        // the whole panel would integrate to a solid sheet. But not so sparse
-        // that the mip-flattened haze is invisible, which is the state the
-        // untextured sheet was in: the density the eye gets at broadcast
-        // distance is this coverage times the cord's own opacity.
-        let covered = cord as f32 / alphas.len() as f32;
-        assert!(
-            (0.15..0.35).contains(&covered),
-            "cord should cover about a quarter of the panel, covers {:.0}%",
-            covered * 100.0
-        );
+        let pixel = |x, y| &data[(y * size + x) * 4..][..4];
+        let mid = size / 2;
+        assert_eq!(pixel(mid, mid)[3], 0);
+        assert!(pixel(0, mid)[3] > 200);
+        assert!(pixel(0, mid)[0] > pixel(1, mid)[0]);
+        assert!(pixel(0, 0)[3] > pixel(0, mid)[3]);
+        assert!(pixel(0, 3)[0] > pixel(3, 0)[0]);
+        for i in 0..size {
+            assert_eq!(pixel(i, 0), pixel(i, size - 1));
+            assert_eq!(pixel(0, i), pixel(size - 1, i));
+        }
+        let mean = |bytes: &[u8]| {
+            bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|p| f32::from(p[3]))
+                .sum::<f32>()
+                / (bytes.len() / 4) as f32
+        };
+        let opacity = mean(data);
+        assert!((23.0..40.0).contains(&opacity));
+        for (_, mip) in image.levels() {
+            assert!((mean(mip) - opacity).abs() < 3.0);
+        }
+        assert_eq!(image.levels().last().unwrap().1.len(), 4);
     }
 }
 

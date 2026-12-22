@@ -126,7 +126,10 @@ impl Player {
                     && !PositionalSkillCeilings::is_condition(i)
                     && PositionalSkillCeilings::maturation_group(i) == family
                 {
-                    after[i] = SkillBlueprint::ZERO + (before[i] - SkillBlueprint::ZERO) * scale;
+                    // A drill can restore part of the loss before the weekly repayment.
+                    let restored =
+                        SkillBlueprint::ZERO + (before[i] - SkillBlueprint::ZERO) * scale;
+                    after[i] = restored.min(20.0);
                 }
             }
             self.development.layoff.record(family, change);

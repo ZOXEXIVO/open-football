@@ -19,7 +19,8 @@ use crate::r#match::player::keeper_motion::KeeperMotion;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
-    ClaimOutcome, SaveOutcome, StateChangeResult, StateProcessingContext, VectorExtensions,
+    ClaimOutcome, MatchPlayerLite, SaveOutcome, StateChangeResult, StateProcessingContext,
+    VectorExtensions,
 };
 
 /// The doors of the read, highest priority first.
@@ -219,7 +220,7 @@ impl KeeperRead {
         match door {
             ReadLevel::Smother => {
                 let attempt = KeeperSmother::assess(ctx).expect("the door opened on it");
-                KeeperSmother::commit(ctx, &attempt)
+                KeeperSmother::commit(attempt)
             }
             ReadLevel::Staged if state == GoalkeeperState::Punching => {
                 GoalkeeperPunchingState::strike(ctx)
@@ -244,6 +245,30 @@ impl KeeperRead {
             }
             _ => StateChangeResult::with_goalkeeper_state(state),
         }
+    }
+
+    /// Assignment may precede the receiver's first touch by many ticks.
+    /// Keep a delivery on its own trajectory until he controls it.
+    pub(super) fn carrier(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
+        let ball = &ctx.tick_context.ball;
+        let id = ball.controlled_by?;
+        if ball.current_owner != Some(id)
+            || ball.held_in_hands
+            || ball.restart_taker.is_some()
+            || ball.kickoff_taker.is_some()
+            || ball.cached_shot_target.is_some()
+            || !ctx.player.can_play_ball()
+            || ctx.player.off_pitch
+            || KeeperSetPieceStance::pending(ctx).is_some()
+        {
+            return None;
+        }
+        ctx.players().opponents().with_ball().next().filter(|p| {
+            (p.position - ctx.tick_context.positions.ball.position)
+                .xy()
+                .norm()
+                <= KeeperOneOnOne::TOUCH_AHEAD
+        })
     }
 
     /// A shot at his goal the save model has not settled. Once it has —
@@ -385,13 +410,7 @@ impl KeeperRead {
     /// A covered carrier close in, or a ball coming at him off the
     /// opponents' play. His own side's ball never sets him.
     fn threatened(ctx: &StateProcessingContext) -> bool {
-        if ctx
-            .players()
-            .opponents()
-            .with_ball()
-            .next()
-            .is_some_and(|carrier| carrier.distance(ctx) < Self::CLOSE_CARRIER)
-        {
+        if Self::carrier(ctx).is_some_and(|carrier| carrier.distance(ctx) < Self::CLOSE_CARRIER) {
             return true;
         }
         let anticipation = GoalkeeperSkillProfile::from_ctx(ctx).positioning;

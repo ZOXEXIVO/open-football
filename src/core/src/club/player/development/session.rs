@@ -1,6 +1,5 @@
 //! A training session reaches a player's attributes.
 
-use super::ledger::GrowthSource;
 use super::skills_array::{SK_MATCH_READINESS, SKILL_COUNT};
 use super::work::SessionWork;
 use crate::club::player::player::Player;
@@ -30,6 +29,6 @@ impl Player {
         self.development
             .preparation
             .train(date, reps, work.quality());
-        self.grow(&progress, date, GrowthSource::Sessions);
+        self.grow(&progress, date, None);
     }
 }

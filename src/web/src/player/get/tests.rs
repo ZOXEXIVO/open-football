@@ -5,7 +5,6 @@ use crate::{AiConfig, EventI18nManager, I18nManager, NewsI18nManager, WorkerRegi
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use chrono::{Duration, NaiveDate, NaiveTime};
-use core::NationalTeamLevel;
 use core::club::ClubAcademy;
 use core::competitions::global::GlobalCompetitions;
 use core::continent::Continent;
@@ -15,6 +14,7 @@ use core::{
     Club, ClubColors, ClubFacilities, ClubFinances, ClubStatus, Country, PlayerCollection,
     StaffCollection, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
 };
+use core::{NationalTeamLevel, RetirementReason};
 use database::{DatabaseEntity, DatabaseLoader};
 use std::sync::{Arc, OnceLock};
 use tokio::runtime::Builder;
@@ -259,6 +259,10 @@ impl LoanHeaderFixture {
     fn render(at_borrower: bool) -> String {
         let data = Self::world(at_borrower);
         let slug = data.player(LOANEE).expect("the loanee is indexed").slug();
+        Self::page(data, &slug, "", "en")
+    }
+
+    fn page(data: SimulatorData, slug: &str, query: &str, lang: &str) -> String {
         Builder::new_current_thread()
             .enable_all()
             .build()
@@ -267,7 +271,7 @@ impl LoanHeaderFixture {
                 let app = PlayerGetRoutes::create().with_state(Self::state(data));
                 let response = app
                     .oneshot(
-                        Request::get(format!("/en/players/{slug}"))
+                        Request::get(format!("/{lang}/players/{slug}{query}"))
                             .body(Body::empty())
                             .unwrap(),
                     )
@@ -320,4 +324,119 @@ fn a_loaned_out_player_header_names_the_borrower_and_not_the_current_team() {
     );
     assert!(html.contains(&loan_line), "{html}");
     LoanHeaderFixture::assert_no_current_team_line(&html, PARENT_SLUG, PARENT_NAME);
+}
+
+#[test]
+fn directions_compare_raw_endpoints_before_flooring() {
+    for (before, now, value, direction) in [
+        (12.10, 12.35, 12, 1),
+        (12.10, 12.20, 12, 1),
+        (12.20, 12.10, 12, -1),
+        (14.80, 14.50, 14, -1),
+        (12.31, 12.34, 12, 0),
+        (12.10, 12.10, 12, 0),
+        (12.98, 13.02, 13, 1),
+        (13.02, 12.98, 12, -1),
+        (0., 12., 12, 0),
+        (12., 0., 0, 0),
+    ] {
+        let rating = SkillRating::new(now, Some(before));
+        assert_eq!((rating.value, rating.direction), (value, direction));
+    }
+    assert_eq!(SkillRating::new(12.3, None).direction, 0);
+}
+
+impl LoanHeaderFixture {
+    fn improve(p: &mut Player) {
+        p.player_attributes.current_ability = 137;
+        p.player_attributes.potential_ability = 186;
+        p.skills.mental.decisions = 12.10;
+        p.skills.mental.determination = 12.10;
+        p.skills.goalkeeping.passing = 11.20;
+        p.skills.technical.passing = 9.40;
+        p.skills.physical.pace = 14.80;
+        p.seed_development(Self::today() - Duration::days(30));
+        p.skills.mental.decisions = 12.35;
+        p.skills.physical.pace = 14.50;
+        p.skills.goalkeeping.passing = 11.40;
+        p.skills.physical.match_readiness = 20.;
+    }
+}
+
+#[test]
+fn a_keeper_has_separate_passing_and_no_stale_comparison() {
+    let now = LoanHeaderFixture::today();
+    let manager = I18nManager::new();
+    let i18n = manager.for_lang("en");
+    let mut p = PerformanceFixture::player(2, "Keeper", PlayerPositionType::Goalkeeper);
+    assert!(PlayerSkillsDto::build(&p, now, &i18n).explanation.is_none());
+    LoanHeaderFixture::improve(&mut p);
+    let dto = PlayerSkillsDto::build(&p, now, &i18n);
+    assert_eq!(dto.goalkeeping.passing.direction, 1);
+    assert_eq!(dto.technical.passing.direction, 0);
+    assert_eq!(dto.mental.decisions.direction, 1);
+    assert_eq!(dto.mental.determination.direction, 0);
+    let next = PlayerSkillsDto::build(&p, now + Duration::days(14), &i18n);
+    assert_eq!(next.mental.decisions.direction, 0);
+    assert!(next.explanation.is_none());
+}
+
+#[test]
+fn progress_arrows_explain_the_comparison_on_hover_and_to_screen_readers() {
+    let today = LoanHeaderFixture::today();
+    for query in ["", "?debug=1"] {
+        for status in ["club", "free", "retired"] {
+            let mut data = LoanHeaderFixture::world(true);
+            let slug = if status == "club" {
+                let p = data.player_mut(LOANEE).unwrap();
+                LoanHeaderFixture::improve(p);
+                p.slug()
+            } else {
+                let mut p =
+                    PerformanceFixture::player(77, "Keeper", PlayerPositionType::Goalkeeper);
+                LoanHeaderFixture::improve(&mut p);
+                let slug = p.slug();
+                if status == "free" {
+                    data.free_agents.push(p);
+                } else {
+                    p.announce_retirement(today, RetirementReason::Age);
+                    data.continents[0].countries[0].retired_players.add(p);
+                }
+                slug
+            };
+            data.reconcile_indexes();
+            let html = LoanHeaderFixture::page(data, &slug, query, "en");
+            assert!(html.contains("fm-stars"));
+            for hidden in [
+                "current_ability",
+                "potential_ability",
+                ">137<",
+                ">186<",
+                "12.35",
+                "11.40",
+                "development_comparison",
+                "blueprint",
+                "training_limit",
+                "/development",
+            ] {
+                assert!(!html.contains(hidden), "{status} {query} {hidden}");
+            }
+            let up = html.matches("aria-label=\"Increased\"").count();
+            let down = html.matches("aria-label=\"Decreased\"").count();
+            if status == "retired" {
+                assert_eq!((up, down), (0, 0));
+                assert!(!html.contains("skill-period"));
+            } else {
+                assert_eq!(up, if status == "free" { 2 } else { 1 });
+                assert_eq!(down, 1);
+                let explanation = "Arrows show changes since 19 May 2030 of at least 0.10 points or a change in the displayed rating.";
+                assert!(html.contains(&format!(
+                    r#"<span id="skill-period" hidden>{explanation}</span>"#
+                )));
+                let tooltip = format!(r#"aria-describedby="skill-period" title="{explanation}""#);
+                assert_eq!(html.matches(&tooltip).count(), up + down);
+                assert!(html.contains(">↑</span>") && html.contains(">↓</span>"));
+            }
+        }
+    }
 }

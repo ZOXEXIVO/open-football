@@ -1,5 +1,6 @@
 {% extends "player/player_layout.html" %}
 {% import "shared/rating_stars.html" as rating_stars %}
+{% import "player/get/skill.html" as skill %}
 
 {% block html_title %}{{ title }}{% if !player.team_name.is_empty() %}, {{ player.team_name }}{% endif %} | {{ i18n.t("site_name") }}{% endblock %}
 
@@ -143,74 +144,77 @@
                 <div class="fm-panel-head">
                     <h3>{{ i18n.t("attributes") }}</h3>
                 </div>
-                <div class="fm-skills-grid">
+                {% if let Some(explanation) = player.skills.explanation %}
+                <span id="skill-period" hidden>{{ explanation }}</span>
+                {% endif %}
+                <div class="fm-skills-grid fm-player-skills">
                     <div class="fm-skill-col">
                         {% if player.skills.is_goalkeeper %}
                         <h4>{{ i18n.t("goalkeeping") }}</h4>
                         <table class="fm-skills">
-                            <tr><td>{{ i18n.t("gk_aerial_reach") }}</td><td class="td_{{ player.skills.goalkeeping.aerial_reach }}">{{ player.skills.goalkeeping.aerial_reach }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_command_of_area") }}</td><td class="td_{{ player.skills.goalkeeping.command_of_area }}">{{ player.skills.goalkeeping.command_of_area }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_communication") }}</td><td class="td_{{ player.skills.goalkeeping.communication }}">{{ player.skills.goalkeeping.communication }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_eccentricity") }}</td><td class="td_{{ player.skills.goalkeeping.eccentricity }}">{{ player.skills.goalkeeping.eccentricity }}</td></tr>
-                            <tr><td>{{ i18n.t("first_touch") }}</td><td class="td_{{ player.skills.goalkeeping.first_touch }}">{{ player.skills.goalkeeping.first_touch }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_handling") }}</td><td class="td_{{ player.skills.goalkeeping.handling }}">{{ player.skills.goalkeeping.handling }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_kicking") }}</td><td class="td_{{ player.skills.goalkeeping.kicking }}">{{ player.skills.goalkeeping.kicking }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_one_on_ones") }}</td><td class="td_{{ player.skills.goalkeeping.one_on_ones }}">{{ player.skills.goalkeeping.one_on_ones }}</td></tr>
-                            <tr><td>{{ i18n.t("passing") }}</td><td class="td_{{ player.skills.goalkeeping.passing }}">{{ player.skills.goalkeeping.passing }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_punching") }}</td><td class="td_{{ player.skills.goalkeeping.punching }}">{{ player.skills.goalkeeping.punching }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_reflexes") }}</td><td class="td_{{ player.skills.goalkeeping.reflexes }}">{{ player.skills.goalkeeping.reflexes }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_rushing_out") }}</td><td class="td_{{ player.skills.goalkeeping.rushing_out }}">{{ player.skills.goalkeeping.rushing_out }}</td></tr>
-                            <tr><td>{{ i18n.t("gk_throwing") }}</td><td class="td_{{ player.skills.goalkeeping.throwing }}">{{ player.skills.goalkeeping.throwing }}</td></tr>
+                            {% call skill::row(i18n, "gk_aerial_reach", player.skills.goalkeeping.aerial_reach) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_command_of_area", player.skills.goalkeeping.command_of_area) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_communication", player.skills.goalkeeping.communication) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_eccentricity", player.skills.goalkeeping.eccentricity) %}{% endcall %}
+                            {% call skill::row(i18n, "first_touch", player.skills.goalkeeping.first_touch) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_handling", player.skills.goalkeeping.handling) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_kicking", player.skills.goalkeeping.kicking) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_one_on_ones", player.skills.goalkeeping.one_on_ones) %}{% endcall %}
+                            {% call skill::row(i18n, "passing", player.skills.goalkeeping.passing) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_punching", player.skills.goalkeeping.punching) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_reflexes", player.skills.goalkeeping.reflexes) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_rushing_out", player.skills.goalkeeping.rushing_out) %}{% endcall %}
+                            {% call skill::row(i18n, "gk_throwing", player.skills.goalkeeping.throwing) %}{% endcall %}
                         </table>
                         {% else %}
                         <h4>{{ i18n.t("technical") }}</h4>
                         <table class="fm-skills">
-                            <tr><td>{{ i18n.t("corners") }}</td><td class="td_{{ player.skills.technical.corners }}">{{ player.skills.technical.corners }}</td></tr>
-                            <tr><td>{{ i18n.t("crossing") }}</td><td class="td_{{ player.skills.technical.crossing }}">{{ player.skills.technical.crossing }}</td></tr>
-                            <tr><td>{{ i18n.t("dribbling") }}</td><td class="td_{{ player.skills.technical.dribbling }}">{{ player.skills.technical.dribbling }}</td></tr>
-                            <tr><td>{{ i18n.t("finishing") }}</td><td class="td_{{ player.skills.technical.finishing }}">{{ player.skills.technical.finishing }}</td></tr>
-                            <tr><td>{{ i18n.t("first_touch") }}</td><td class="td_{{ player.skills.technical.first_touch }}">{{ player.skills.technical.first_touch }}</td></tr>
-                            <tr><td>{{ i18n.t("free_kick_taking") }}</td><td class="td_{{ player.skills.technical.free_kick_taking }}">{{ player.skills.technical.free_kick_taking }}</td></tr>
-                            <tr><td>{{ i18n.t("heading") }}</td><td class="td_{{ player.skills.technical.heading }}">{{ player.skills.technical.heading }}</td></tr>
-                            <tr><td>{{ i18n.t("long_shots") }}</td><td class="td_{{ player.skills.technical.long_shots }}">{{ player.skills.technical.long_shots }}</td></tr>
-                            <tr><td>{{ i18n.t("long_throws") }}</td><td class="td_{{ player.skills.technical.long_throws }}">{{ player.skills.technical.long_throws }}</td></tr>
-                            <tr><td>{{ i18n.t("marking") }}</td><td class="td_{{ player.skills.technical.marking }}">{{ player.skills.technical.marking }}</td></tr>
-                            <tr><td>{{ i18n.t("passing") }}</td><td class="td_{{ player.skills.technical.passing }}">{{ player.skills.technical.passing }}</td></tr>
-                            <tr><td>{{ i18n.t("penalty_taking") }}</td><td class="td_{{ player.skills.technical.penalty_taking }}">{{ player.skills.technical.penalty_taking }}</td></tr>
-                            <tr><td>{{ i18n.t("tackling") }}</td><td class="td_{{ player.skills.technical.tackling }}">{{ player.skills.technical.tackling }}</td></tr>
-                            <tr><td>{{ i18n.t("technique") }}</td><td class="td_{{ player.skills.technical.technique }}">{{ player.skills.technical.technique }}</td></tr>
+                            {% call skill::row(i18n, "corners", player.skills.technical.corners) %}{% endcall %}
+                            {% call skill::row(i18n, "crossing", player.skills.technical.crossing) %}{% endcall %}
+                            {% call skill::row(i18n, "dribbling", player.skills.technical.dribbling) %}{% endcall %}
+                            {% call skill::row(i18n, "finishing", player.skills.technical.finishing) %}{% endcall %}
+                            {% call skill::row(i18n, "first_touch", player.skills.technical.first_touch) %}{% endcall %}
+                            {% call skill::row(i18n, "free_kick_taking", player.skills.technical.free_kick_taking) %}{% endcall %}
+                            {% call skill::row(i18n, "heading", player.skills.technical.heading) %}{% endcall %}
+                            {% call skill::row(i18n, "long_shots", player.skills.technical.long_shots) %}{% endcall %}
+                            {% call skill::row(i18n, "long_throws", player.skills.technical.long_throws) %}{% endcall %}
+                            {% call skill::row(i18n, "marking", player.skills.technical.marking) %}{% endcall %}
+                            {% call skill::row(i18n, "passing", player.skills.technical.passing) %}{% endcall %}
+                            {% call skill::row(i18n, "penalty_taking", player.skills.technical.penalty_taking) %}{% endcall %}
+                            {% call skill::row(i18n, "tackling", player.skills.technical.tackling) %}{% endcall %}
+                            {% call skill::row(i18n, "technique", player.skills.technical.technique) %}{% endcall %}
                         </table>
                         {% endif %}
                     </div>
                     <div class="fm-skill-col">
                         <h4>{{ i18n.t("mental") }}</h4>
                         <table class="fm-skills">
-                            <tr><td>{{ i18n.t("aggression") }}</td><td class="td_{{ player.skills.mental.aggression }}">{{ player.skills.mental.aggression }}</td></tr>
-                            <tr><td>{{ i18n.t("anticipation") }}</td><td class="td_{{ player.skills.mental.anticipation }}">{{ player.skills.mental.anticipation }}</td></tr>
-                            <tr><td>{{ i18n.t("bravery") }}</td><td class="td_{{ player.skills.mental.bravery }}">{{ player.skills.mental.bravery }}</td></tr>
-                            <tr><td>{{ i18n.t("composure") }}</td><td class="td_{{ player.skills.mental.composure }}">{{ player.skills.mental.composure }}</td></tr>
-                            <tr><td>{{ i18n.t("concentration") }}</td><td class="td_{{ player.skills.mental.concentration }}">{{ player.skills.mental.concentration }}</td></tr>
-                            <tr><td>{{ i18n.t("decisions") }}</td><td class="td_{{ player.skills.mental.decisions }}">{{ player.skills.mental.decisions }}</td></tr>
-                            <tr><td>{{ i18n.t("determination") }}</td><td class="td_{{ player.skills.mental.determination }}">{{ player.skills.mental.determination }}</td></tr>
-                            <tr><td>{{ i18n.t("flair") }}</td><td class="td_{{ player.skills.mental.flair }}">{{ player.skills.mental.flair }}</td></tr>
-                            <tr><td>{{ i18n.t("leadership") }}</td><td class="td_{{ player.skills.mental.leadership }}">{{ player.skills.mental.leadership }}</td></tr>
-                            <tr><td>{{ i18n.t("off_the_ball") }}</td><td class="td_{{ player.skills.mental.off_the_ball }}">{{ player.skills.mental.off_the_ball }}</td></tr>
-                            <tr><td>{{ i18n.t("positioning") }}</td><td class="td_{{ player.skills.mental.positioning }}">{{ player.skills.mental.positioning }}</td></tr>
-                            <tr><td>{{ i18n.t("teamwork") }}</td><td class="td_{{ player.skills.mental.teamwork }}">{{ player.skills.mental.teamwork }}</td></tr>
-                            <tr><td>{{ i18n.t("vision") }}</td><td class="td_{{ player.skills.mental.vision }}">{{ player.skills.mental.vision }}</td></tr>
-                            <tr><td>{{ i18n.t("work_rate") }}</td><td class="td_{{ player.skills.mental.work_rate }}">{{ player.skills.mental.work_rate }}</td></tr>
+                            {% call skill::row(i18n, "aggression", player.skills.mental.aggression) %}{% endcall %}
+                            {% call skill::row(i18n, "anticipation", player.skills.mental.anticipation) %}{% endcall %}
+                            {% call skill::row(i18n, "bravery", player.skills.mental.bravery) %}{% endcall %}
+                            {% call skill::row(i18n, "composure", player.skills.mental.composure) %}{% endcall %}
+                            {% call skill::row(i18n, "concentration", player.skills.mental.concentration) %}{% endcall %}
+                            {% call skill::row(i18n, "decisions", player.skills.mental.decisions) %}{% endcall %}
+                            {% call skill::row(i18n, "determination", player.skills.mental.determination) %}{% endcall %}
+                            {% call skill::row(i18n, "flair", player.skills.mental.flair) %}{% endcall %}
+                            {% call skill::row(i18n, "leadership", player.skills.mental.leadership) %}{% endcall %}
+                            {% call skill::row(i18n, "off_the_ball", player.skills.mental.off_the_ball) %}{% endcall %}
+                            {% call skill::row(i18n, "positioning", player.skills.mental.positioning) %}{% endcall %}
+                            {% call skill::row(i18n, "teamwork", player.skills.mental.teamwork) %}{% endcall %}
+                            {% call skill::row(i18n, "vision", player.skills.mental.vision) %}{% endcall %}
+                            {% call skill::row(i18n, "work_rate", player.skills.mental.work_rate) %}{% endcall %}
                         </table>
                     </div>
                     <div class="fm-skill-col">
                         <h4>{{ i18n.t("physical") }}</h4>
                         <table class="fm-skills">
-                            <tr><td>{{ i18n.t("acceleration") }}</td><td class="td_{{ player.skills.physical.acceleration }}">{{ player.skills.physical.acceleration }}</td></tr>
-                            <tr><td>{{ i18n.t("agility") }}</td><td class="td_{{ player.skills.physical.agility }}">{{ player.skills.physical.agility }}</td></tr>
-                            <tr><td>{{ i18n.t("jumping_reach") }}</td><td class="td_{{ player.skills.physical.jumping_reach }}">{{ player.skills.physical.jumping_reach }}</td></tr>
-                            <tr><td>{{ i18n.t("natural_fitness") }}</td><td class="td_{{ player.skills.physical.natural_fitness }}">{{ player.skills.physical.natural_fitness }}</td></tr>
-                            <tr><td>{{ i18n.t("pace") }}</td><td class="td_{{ player.skills.physical.pace }}">{{ player.skills.physical.pace }}</td></tr>
-                            <tr><td>{{ i18n.t("stamina") }}</td><td class="td_{{ player.skills.physical.stamina }}">{{ player.skills.physical.stamina }}</td></tr>
-                            <tr><td>{{ i18n.t("strength") }}</td><td class="td_{{ player.skills.physical.strength }}">{{ player.skills.physical.strength }}</td></tr>
+                            {% call skill::row(i18n, "acceleration", player.skills.physical.acceleration) %}{% endcall %}
+                            {% call skill::row(i18n, "agility", player.skills.physical.agility) %}{% endcall %}
+                            {% call skill::row(i18n, "jumping_reach", player.skills.physical.jumping_reach) %}{% endcall %}
+                            {% call skill::row(i18n, "natural_fitness", player.skills.physical.natural_fitness) %}{% endcall %}
+                            {% call skill::row(i18n, "pace", player.skills.physical.pace) %}{% endcall %}
+                            {% call skill::row(i18n, "stamina", player.skills.physical.stamina) %}{% endcall %}
+                            {% call skill::row(i18n, "strength", player.skills.physical.strength) %}{% endcall %}
                         </table>
                     </div>
                 </div>

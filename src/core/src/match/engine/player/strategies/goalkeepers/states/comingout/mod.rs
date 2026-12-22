@@ -3,8 +3,7 @@ use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperAerialClaim, KeeperRead, KeeperSweepLimit,
     ReadLevel, Reading,
 };
-use crate::r#match::goalkeepers::states::state::GoalkeeperState;
-use crate::r#match::player::keeper_motion::KeeperMotion;
+use crate::r#match::player::keeper_motion::{KeeperMotion, LowInterception};
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
@@ -40,12 +39,12 @@ impl StateProcessingHandler for GoalkeeperComingOutState {
             KeeperSweepDiag::note_exit(if ctx.ball().is_owned() { 7 } else { 5 });
             return KeeperRead::from(ctx, ReadLevel::Threat).go();
         }
-        if self.should_dive(ctx) {
+        if self.should_dive(ctx)
+            && let Some(change) = LowInterception::loose(ctx)
+        {
             #[cfg(feature = "match-logs")]
             KeeperSweepDiag::note_exit(2);
-            return Some(StateChangeResult::with_goalkeeper_state(
-                GoalkeeperState::Diving,
-            ));
+            return Some(change);
         }
         None
     }

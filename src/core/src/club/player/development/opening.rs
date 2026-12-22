@@ -1,13 +1,15 @@
 //! The player's starting levels are fixed. A later plan or change of club
 //! can move his destination but cannot turn today's gains into a new start.
+use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
-use super::skills_array::{SK_GK_AERIAL_REACH, SK_TECHNIQUE, SKILL_COUNT};
+use super::skills_array::{SK_GK_AERIAL_REACH, SK_TECHNIQUE, SKILL_COUNT, SkillKey};
 use crate::club::player::maturation::MaturationGroup;
 use crate::{Player, PlayerSkills};
 
 const TECHNICAL: usize = SK_TECHNIQUE + 1;
-const COUNT: usize = TECHNICAL + SKILL_COUNT - SK_GK_AERIAL_REACH;
-const _: () = assert!(COUNT <= u32::BITS as usize);
+const MENTAL_START: usize = TECHNICAL + SKILL_COUNT - SK_GK_AERIAL_REACH;
+const COUNT: usize = MENTAL_START + SkillKey::JUDGEMENT.len();
+const _: () = assert!(COUNT <= u64::BITS as usize);
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) enum Opening {
@@ -21,7 +23,8 @@ pub(super) enum Opening {
 pub(super) struct Strengths {
     levels: [f32; COUNT],
     /// One bit per opening attribute below the mean positive positional weight.
-    secondary: u32,
+    secondary: u64,
+    mental: f32,
     technical: f32,
     keeping: f32,
 }
@@ -44,9 +47,13 @@ impl Opening {
         let priced = prices.iter().filter(|w| **w > 0.).count();
         let mean = prices.iter().sum::<f32>() / priced.max(1) as f32;
         let mut secondary = 0;
-        let indices = (0..TECHNICAL).chain(SK_GK_AERIAL_REACH..SKILL_COUNT);
+        let targets =
+            SkillBlueprint::targets(&player.development.weights(player), player.position(), pa);
+        let indices = (0..TECHNICAL)
+            .chain(SK_GK_AERIAL_REACH..SKILL_COUNT)
+            .chain(SkillKey::JUDGEMENT.map(SkillKey::idx));
         for (slot, i) in indices.enumerate() {
-            if values[i] > ordinary.at(i) && values[i] < 20. {
+            if values[i] > ordinary.at(i) && values[i] < targets[i] {
                 levels[slot] = values[i];
                 if prices[i] < mean {
                     secondary |= 1 << slot;
@@ -59,6 +66,7 @@ impl Opening {
         Self::Ahead(Box::new(Strengths {
             levels,
             secondary,
+            mental: shares[MaturationGroup::Mental as usize],
             technical: shares[MaturationGroup::Technical as usize],
             keeping: shares[MaturationGroup::Goalkeeping as usize],
         }))
@@ -71,6 +79,8 @@ impl Strengths {
             (i, self.technical)
         } else if i >= SK_GK_AERIAL_REACH {
             (TECHNICAL + i - SK_GK_AERIAL_REACH, self.keeping)
+        } else if let Some(slot) = SkillKey::JUDGEMENT.iter().position(|k| k.idx() == i) {
+            (MENTAL_START + slot, self.mental)
         } else {
             return ordinary;
         };
@@ -92,8 +102,79 @@ impl Strengths {
         } else {
             progress
         };
+        // A judgement skill with no height above the blueprint zero
+        // was not extrapolated. Its spare room comes from scaling the
+        // whole profile. Credit only that fraction of the mature value
+        // as early relief, leaving ordinary maturation to catch up.
+        let progress = if slot >= MENTAL_START && start <= SkillBlueprint::ZERO {
+            progress * ((target - start) / target)
+        } else {
+            progress
+        };
         ordinary
             .max(start + (target - start) * progress)
             .min(target)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaling_a_low_judgement_value_still_leaves_room_without_extrapolating_it() {
+        let start = Strengths {
+            levels: [5.; COUNT],
+            secondary: 0,
+            technical: 0.5,
+            keeping: 0.5,
+            mental: 0.5,
+        };
+        let key = SkillKey::Decisions.idx();
+        let limit = start.limit(key, 0.75, 4., || 6.);
+        assert!(limit > 5. && limit < 5.5);
+        assert_eq!(start.limit(key, 1., 6., || 6.), 6.);
+        assert_eq!(start.limit(SkillKey::Passing.idx(), 0.75, 4., || 6.), 5.5);
+    }
+
+    #[test]
+    fn opening_slots_and_secondary_bits_are_distinct() {
+        let eligible = SkillKey::ALL
+            .into_iter()
+            .filter(|k| {
+                k.idx() < TECHNICAL
+                    || k.idx() >= SK_GK_AERIAL_REACH
+                    || SkillKey::JUDGEMENT.contains(k)
+            })
+            .count();
+        assert_eq!(eligible, 35);
+        for (slot, key) in SkillKey::ALL
+            .into_iter()
+            .take(TECHNICAL)
+            .chain(SkillKey::ALL.into_iter().skip(SK_GK_AERIAL_REACH))
+            .chain(SkillKey::JUDGEMENT)
+            .enumerate()
+        {
+            let mut opening = Strengths {
+                levels: [0.; COUNT],
+                secondary: 1 << slot,
+                technical: 0.5,
+                keeping: 0.5,
+                mental: 0.5,
+            };
+            opening.levels[slot] = 12.;
+            for other in SkillKey::ALL {
+                let limit = opening.limit(other.idx(), 0.75, 8., || 14.);
+                assert_eq!(limit, if key == other { 12.125 } else { 8. });
+            }
+            assert_eq!(opening.limit(key.idx(), 0.75, 8., || 11.), 8.);
+            opening.secondary = 0;
+            assert_eq!(opening.limit(key.idx(), 0.75, 8., || 14.), 13.);
+            assert_eq!(opening.limit(key.idx(), 1., 14., || 14.), 14.);
+            opening.mental = 1.;
+            opening.keeping = 1.;
+            opening.technical = 1.;
+            assert_eq!(opening.limit(key.idx(), 1., 8., || 14.), 8.);
+        }
     }
 }

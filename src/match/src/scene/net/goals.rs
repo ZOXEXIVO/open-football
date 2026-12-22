@@ -1,4 +1,5 @@
-use super::{Actors, NetPanel, Netting, Textures};
+use super::{Net, Netting, Textures};
+use crate::recording::loader::Recording;
 use crate::render::Held;
 use crate::render::asset::Handle;
 use crate::render::batch::DrawList;
@@ -13,8 +14,8 @@ use wasm_bindgen::JsValue;
 pub struct Goals {
     pub frames: DrawList,
     pub cords: DrawList,
-    panels: Vec<(NetPanel, Handle<Geometry>)>,
-    positions: Vec<[f32; 3]>,
+    nets: Vec<(Net, Vec<Handle<Geometry>>)>,
+    samples: Vec<(f64, Vec3)>,
 }
 
 impl Goals {
@@ -35,45 +36,60 @@ impl Goals {
         });
         let mut frames = DrawList::default();
         let mut cords = DrawList::default();
-        let mut panels = Vec::with_capacity(8);
-        let mut largest = 0;
+        let mut nets = Vec::with_capacity(2);
         for side in [-1., 1.] {
             for transform in Netting::posts(side) {
                 frames.add(post.clone(), frame.clone(), transform, [1.; 4]);
             }
-            for (panel, mesh) in Netting::panels(side) {
-                largest = largest.max(mesh.positions.len());
-                let geometry =
+            let (netting, meshes) = Net::new(side);
+            let mut geometry = Vec::with_capacity(meshes.len());
+            for (panel, mesh) in netting.panels.iter().zip(meshes) {
+                let handle =
                     Geometry::upload(surface, Held::Ground, &mesh, &[Attribute::Position])?;
                 cords.add(
-                    geometry.clone(),
+                    handle.clone(),
                     net.clone(),
                     Mat4::from_translation(panel.origin),
                     [1.; 4],
                 );
-                panels.push((panel, geometry));
+                geometry.push(handle);
             }
+            nets.push((netting, geometry));
         }
         Ok(Self {
             frames,
             cords,
-            panels,
-            positions: vec![[0.; 3]; largest],
+            nets,
+            samples: Vec::new(),
         })
     }
 
-    pub fn ripple(&mut self, position: Vec3, delta: f32, seeked: bool) -> Result<usize, JsValue> {
-        if delta <= 0. && !seeked {
-            return Ok(0);
+    pub(crate) fn follow(
+        &mut self,
+        recording: &Recording,
+        drawn: Option<Vec3>,
+    ) -> Result<usize, JsValue> {
+        self.ripple(drawn, Netting::history(recording))
+    }
+
+    /// The path ends at the playhead. Times are in match milliseconds.
+    pub fn ripple(
+        &mut self,
+        drawn: Option<Vec3>,
+        samples: impl IntoIterator<Item = (f64, Vec3)>,
+    ) -> Result<usize, JsValue> {
+        self.samples.clear();
+        if drawn.is_some() {
+            self.samples.extend(samples);
         }
-        let contact = Netting::inside_a_goal(position).then_some(position);
         let mut writes = 0;
-        for (panel, geometry) in &mut self.panels {
-            if panel.absorb(contact, Actors::BALL_RADIUS, delta.min(0.1)) {
-                let positions = &mut self.positions[..panel.rest.len()];
-                panel.shape(positions);
-                geometry.positions(0, positions)?;
-                writes += 1;
+        for (net, geometry) in &mut self.nets {
+            let changed = net.update(drawn, &self.samples);
+            for (i, handle) in geometry.iter().enumerate() {
+                if changed[i] {
+                    handle.positions(0, &net.panels[i].positions)?;
+                    writes += 1;
+                }
             }
         }
         Ok(writes)

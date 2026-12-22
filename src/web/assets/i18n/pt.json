@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "As setas indicam variações desde {date} de pelo menos 0,10 pontos ou uma mudança na nota exibida.",
+  "skill_increased": "Aumentou",
+  "skill_decreased": "Diminuiu",
   "assessment_provisional": "Estimativa provisória",
   "assessment_established": "Avaliação confirmada",
   "assessment_public": "Histórico público de jogos",

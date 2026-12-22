@@ -509,6 +509,17 @@ impl KeeperBody {
         (t, Self::gap(p0 + step * t, feet, head))
     }
 
+    /// Unlike a rebound, a contested touch can start inside the capsule.
+    pub(crate) fn intersects(&self, from: Vector3<f32>, to: Vector3<f32>) -> bool {
+        let start = Self::metric(from);
+        let step = Self::metric(to) - start;
+        let feet = Self::metric(self.feet);
+        let head = Self::metric(self.head);
+        Self::gap(start, feet, head) <= Self::CONTACT
+            || Self::gap(start + step, feet, head) <= Self::CONTACT
+            || Self::closest_approach(start, step, feet, head).1 <= Self::CONTACT
+    }
+
     /// Stored mixed frame → metres.
     fn metric(v: Vector3<f32>) -> Vector3<f32> {
         Vector3::new(v.x * Self::M_PER_U, v.y * Self::M_PER_U, v.z)

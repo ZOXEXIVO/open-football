@@ -14,16 +14,18 @@ pub enum GrowthSource {
     Maturation = 2,
     Ageing = 3,
     Layoff = 4,
+    Mentoring = 5,
 }
 
 impl GrowthSource {
-    pub const COUNT: usize = 5;
+    pub const COUNT: usize = 6;
     pub const ALL: [GrowthSource; Self::COUNT] = [
         GrowthSource::Sessions,
         GrowthSource::Matches,
         GrowthSource::Maturation,
         GrowthSource::Ageing,
         GrowthSource::Layoff,
+        GrowthSource::Mentoring,
     ];
 }
 
@@ -179,7 +181,7 @@ impl GrowthLedger {
     }
 
     /// The season a date belongs to, by the year it starts in July.
-    fn season_of(date: NaiveDate) -> u16 {
+    pub(super) fn season_of(date: NaiveDate) -> u16 {
         let year = if date.month() >= 7 {
             date.year()
         } else {

@@ -1,6 +1,6 @@
 //! A decision fixes the meeting point. Only the supporting foot can change
 //! the horizontal velocity. A light tick can be the tick of takeoff.
-use super::{KeeperIntent, KeeperMotion};
+use super::{KeeperIntent, KeeperMotion, LowInterception};
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::GRAVITY_PER_TICK;
 use crate::r#match::goalkeepers::states::shared::{
@@ -25,6 +25,14 @@ pub enum KeeperActionKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct CarrierChallenge {
+    pub id: u32,
+    pub since: Option<u64>,
+    pub previous_gap: Vector3<f32>,
+    pub spent: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeeperAction {
     pub kind: KeeperActionKind,
     pub start: u64,
@@ -33,6 +41,8 @@ pub struct KeeperAction {
     pub target: Vector3<f32>,
     pub axis: Vector3<f32>,
     pub support: i8,
+    /// A carrier challenge stays distinct from a loose collection through landing.
+    pub(crate) challenge: Option<CarrierChallenge>,
     pub launched: bool,
     pub landed: Option<u64>,
     pub recovered: Option<u64>,
@@ -83,9 +93,7 @@ impl KeeperAction {
                 Some((kind, target, claim.ticks))
             }
             PlayerState::Goalkeeper(GoalkeeperState::Diving) => {
-                let Some(shot) = ctx.tick_context.ball.cached_shot_target.as_ref() else {
-                    return Some((KeeperActionKind::Smother, ball.position, 1.0));
-                };
+                let shot = ctx.tick_context.ball.cached_shot_target.as_ref()?;
                 let ticks = if ball.velocity.x.abs() > 0.05 {
                     (p.position.x - ball.position.x) / ball.velocity.x
                 } else {
@@ -147,7 +155,7 @@ impl KeeperAction {
             KeeperActionKind::Dive => {
                 0.12 + spring * 0.08 + (target.z / 2.44).clamp(0.0, 1.0) * (0.12 + spring * 0.30)
             }
-            KeeperActionKind::Smother => 0.035,
+            KeeperActionKind::Smother => Self::LOW_APEX,
         };
         let duration = ticks.round().max(1.0) as u64;
         let rise = (2.0 * GRAVITY_PER_TICK * apex).sqrt();
@@ -174,6 +182,7 @@ impl KeeperAction {
             target,
             axis,
             support,
+            challenge: None,
             launched: false,
             landed: None,
             recovered: None,
@@ -183,16 +192,17 @@ impl KeeperAction {
 
     // Centre the shoulder on the line of the shot, leaving the forearm
     // free to adjust to the ball's height and curl.
+    pub(super) const LOW_APEX: f32 = 0.035;
     const DIVE_LEAD: f32 = 3.0;
 
-    fn launch(&mut self, player: &mut MatchPlayer, now: u64) {
+    pub(super) fn takeoff(&self, player: &MatchPlayer, now: u64) -> Vector3<f32> {
         let delta = KeeperMotion::flat(self.target - player.position);
         let ticks = (self.meeting.saturating_sub(now) as f32 * 0.1).max(1.0);
         let reach = match self.kind {
             KeeperActionKind::Jump => 1.0,
             KeeperActionKind::Smother => 6.0,
             KeeperActionKind::Dive => Self::DIVE_LEAD,
-            KeeperActionKind::Stand => return,
+            KeeperActionKind::Stand => return player.velocity,
         };
         let band = if self.goes_down() {
             GoalkeeperSpeedContext::Dive
@@ -204,7 +214,11 @@ impl KeeperAction {
             .goalkeeper_max_speed(player.player_attributes.condition, band);
         let wanted = self.axis * ((delta.dot(&self.axis) - reach).max(0.0) / ticks);
         let impulse = (wanted - player.velocity).cap_magnitude(cap);
-        player.velocity = (player.velocity + impulse).cap_magnitude(cap);
+        (player.velocity + impulse).cap_magnitude(cap)
+    }
+
+    fn launch(&mut self, player: &mut MatchPlayer, now: u64) {
+        player.velocity = self.takeoff(player, now);
         // A readiness hop can transfer into the first push. No new vertical
         // origin and no second push once an action is in flight.
         player.vertical_speed = self.rise;
@@ -214,17 +228,32 @@ impl KeeperAction {
 }
 
 impl KeeperMotion {
-    pub(crate) fn commit(&mut self, ctx: &StateProcessingContext) {
+    pub(crate) fn commit(&mut self, ctx: &StateProcessingContext, low: Option<&LowInterception>) {
         self.now = ctx.context.total_match_time;
         if self.action.is_some_and(|a| {
             a.kind != KeeperActionKind::Stand && a.recovered.is_none_or(|end| end > self.now)
         }) {
             return;
         }
-        let Some((kind, target, ticks)) = KeeperAction::interception(ctx) else {
-            return;
+        let action = if let Some(low) = low.filter(|_| {
+            ctx.player.state == PlayerState::Goalkeeper(GoalkeeperState::Diving)
+                && ctx.tick_context.ball.cached_shot_target.is_none()
+        }) {
+            let mut action =
+                KeeperAction::plan(ctx, KeeperActionKind::Smother, low.target, low.ticks);
+            action.challenge = low.carrier.map(|id| CarrierChallenge {
+                id,
+                since: ctx.tick_context.ball.carry_since,
+                previous_gap: ctx.tick_context.positions.ball.position - ctx.player.position,
+                spent: false,
+            });
+            action
+        } else {
+            let Some((kind, target, ticks)) = KeeperAction::interception(ctx) else {
+                return;
+            };
+            KeeperAction::plan(ctx, kind, target, ticks)
         };
-        let action = KeeperAction::plan(ctx, kind, target, ticks);
         self.support = action.support;
         self.action = Some(action);
     }

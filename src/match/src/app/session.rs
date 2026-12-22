@@ -354,10 +354,8 @@ impl Frame for Session {
         );
         squad.pose(&self.recording.playback);
         if let Some(stadium) = &mut self.stadium {
-            let playback = &self.recording.playback;
-            stadium
-                .goals
-                .ripple(squad.ball.position, playback.match_delta(), playback.seeked)?;
+            let drawn = squad.ball.drawn.filter(|_| squad.ball.on_pitch);
+            stadium.goals.follow(&self.recording, drawn)?;
         }
         self.players.contacts();
         Ok(())

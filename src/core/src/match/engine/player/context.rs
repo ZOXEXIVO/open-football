@@ -906,6 +906,8 @@ pub struct BallMetadata {
     pub ownership_duration: u32,
     /// Ticks spent on the ball, excluding its journey to the receiver.
     pub control_ticks: u32,
+    /// Identity of the controlled spell for a challenge spanning several ticks.
+    pub(crate) carry_since: Option<u64>,
     /// How the ball reached the man who last touched it — what a
     /// first-time strike is struck off (`Poise::first_time`).
     pub reception: Option<Reception>,
@@ -1112,16 +1114,14 @@ impl BallMetadata {
         self.controlled_by = field.ball.controlled_by;
         self.last_owner = field.ball.previous_owner;
         self.ownership_duration = field.ball.ownership_duration;
-        self.control_ticks = if field.ball.carry_owner.is_some()
-            && field.ball.carry_owner == field.ball.current_owner
-        {
-            field
-                .ball
-                .current_tick_cached
-                .saturating_sub(field.ball.carry_start_tick) as u32
-        } else {
-            0
-        };
+        self.carry_since = field
+            .ball
+            .carry_owner
+            .filter(|id| Some(*id) == field.ball.current_owner)
+            .map(|_| field.ball.carry_start_tick);
+        self.control_ticks = self.carry_since.map_or(0, |since| {
+            field.ball.current_tick_cached.saturating_sub(since) as u32
+        });
         self.reception = field.ball.reception;
 
         self.notified_len = field.ball.take_ball_notified_players.len().min(4) as u8;
@@ -1218,6 +1218,7 @@ impl From<&MatchField> for BallMetadata {
             notified_len: 0,
             ownership_duration: 0,
             control_ticks: 0,
+            carry_since: None,
             reception: None,
             recent_buf: [0; 5],
             recent_len: 0,

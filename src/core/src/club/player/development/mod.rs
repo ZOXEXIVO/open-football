@@ -5,9 +5,10 @@
 //! Ceilings are his potential shared out by his blueprint, at the share his
 //! age holds. Only matches open the extra share of each family, banked for
 //! his career by how well their standard fits him. Sessions can consolidate
-//! part of the technique he has earned that way. The weekly tick matures a
-//! growing body, takes what an ageing one no longer sustains and the edge an
-//! idle one loses. The ledger records every change by source for the census
+//! part of the technique, goalkeeping and judgement earned that way.
+//! The weekly tick matures a growing body, takes what an ageing one no
+//! longer sustains and the edge an idle one loses.
+//! The ledger records every change by source for the census
 //! and for the narrow read the mind takes of him.
 //!
 //! - [`blueprint`]: the profile a player develops toward, drawn once.

@@ -1,6 +1,7 @@
 //! Horizontal units are eighths of a metre per 10 ms tick. A request survives
 //! a light tick, but steering and braking advance on the physics clock.
 mod flight;
+mod low;
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::BallRoll;
 use crate::r#match::engine::goal::GOAL_WIDTH;
@@ -13,6 +14,7 @@ use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{MatchPlayer, PlayerSide, StateProcessingContext};
 pub use flight::{KeeperAction, KeeperActionKind};
+pub(crate) use low::LowInterception;
 use nalgebra::Vector3;
 
 use serde::Serialize;
@@ -35,6 +37,8 @@ pub struct KeeperMotion {
     pub intent: KeeperIntent,
     pub now: u64,
     pub action: Option<KeeperAction>,
+    /// Runner and depth when he planted. Written only on accepted footwork.
+    pub(crate) stand_off: Option<(u32, f32)>,
     request: Option<Footwork>,
 }
 
@@ -120,6 +124,7 @@ impl KeeperMotion {
             intent: KeeperIntent::Set,
             now: 0,
             action: None,
+            stand_off: None,
             request: None,
         }
     }
@@ -290,7 +295,15 @@ impl KeeperMotion {
         ))
     }
 
+    /// Forward travel remaining if he starts braking now.
+    pub(crate) fn stopping_depth(ctx: &StateProcessingContext, dir: f32) -> f32 {
+        let v = (ctx.player.velocity.x * dir).max(0.0);
+        let grip = (1.0 + ctx.context.conditions.acceleration).clamp(0.5, 1.5);
+        v * v / (2.0 * Stride::of(ctx.player).brake * grip)
+    }
+
     fn destination(
+        &mut self,
         ctx: &StateProcessingContext,
         velocity: Vector3<f32>,
     ) -> (KeeperIntent, Option<Vector3<f32>>) {
@@ -349,7 +362,9 @@ impl KeeperMotion {
         }
         match state {
             GoalkeeperState::OneOnOne => {
-                let point = KeeperOneOnOne::point(ctx, &GoalkeeperSkillProfile::from_ctx(ctx));
+                let (point, hold) =
+                    KeeperOneOnOne::plan(ctx, &GoalkeeperSkillProfile::from_ctx(ctx));
+                self.stand_off = hold;
                 let watch = ctx.tick_context.positions.ball.position - player.position;
                 // Short corrections across a dribbler's path are a set
                 // shuffle. Keep watching him while he changes direction.
@@ -409,9 +424,11 @@ impl KeeperMotion {
         } else {
             Vector3::zeros()
         };
-        let (intent, mut target) = Self::destination(ctx, velocity);
+        self.stand_off = None;
+        let (intent, mut target) = self.destination(ctx, velocity);
         if self.intent == intent
             && intent == KeeperIntent::Approach
+            && self.stand_off.is_none()
             && let Some(old) = self.request.and_then(|r| r.target)
             && target.is_some_and(|p| (p - old).norm_squared() < 1.0)
         {

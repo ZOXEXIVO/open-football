@@ -5724,6 +5724,31 @@ a.fm-seasonstep-arrow:hover {
     text-align: center;
 }
 
+.fm-player-skills .fm-skills td:last-child {
+    width: 3.2em;
+    text-align: left;
+    white-space: nowrap;
+}
+
+.fm-skill-value {
+    display: inline-block;
+    min-width: 2ch;
+    margin-right: 0.2em;
+    text-align: right;
+}
+
+.fm-skill-up,
+.fm-skill-down {
+    font-size: 0.65em;
+    font-weight: 400;
+    vertical-align: 0.2em;
+    padding: 0.3em;
+    margin: 0 -0.3em;
+}
+
+.fm-skill-up { color: #6cdba3; }
+.fm-skill-down { color: #ffa589; }
+
 /* FM2017 attribute color tiers */
 
 .td_1 {
@@ -9267,7 +9292,7 @@ html.match-scroll-locked body {
 
     .fm-player-grid-right {
         order: 1;
-        flex: 1 0 max(500px, 70%);
+        flex: 1 0 min(100%, max(500px, 70%));
     }
 
     .fp-field {
@@ -9443,6 +9468,24 @@ html.match-scroll-locked body {
 
     .fm-skills-grid .fm-skill-col:last-child {
         border-right: none;
+    }
+
+    .fm-skills-grid.fm-player-skills {
+        flex-wrap: wrap;
+    }
+
+    .fm-player-skills.fm-skills-grid .fm-skill-col {
+        flex: 1 1 158px;
+        padding: 10px 8px;
+    }
+
+    .fm-player-skills.fm-skills-grid .fm-skills td:first-child {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+
+    .fm-player-skills.fm-skills-grid .fm-skills td:last-child {
+        width: 3.2em;
     }
 
     .fm-staff-attrs {

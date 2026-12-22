@@ -1,5 +1,7 @@
 # Replay comparison
 
+The [goal netting review](netting.md) compares the weave and motion at both goals, replay behaviour and desktop performance.
+
 The [natural turf review](turf.md) compares grass at playing distance, wear at both goals, paused pans and desktop performance.
 
 The [movement and pitch review](realism.md) covers matched camera views, player and ball traces, and desktop timings for the December 16 viewer changes.

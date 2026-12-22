@@ -134,7 +134,7 @@ impl StateProcessingHandler for GoalkeeperCatchingState {
         // save falls to a striker inside the six-yard box more often than
         // anything else in football. See [`KeeperSmother`].
         if let Some(attempt) = KeeperSmother::assess(ctx) {
-            return Some(KeeperSmother::commit(ctx, &attempt));
+            return Some(KeeperSmother::commit(attempt));
         }
 
         // A penalty is a guess made at the strike, not a read. See

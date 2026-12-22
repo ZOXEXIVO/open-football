@@ -15,6 +15,7 @@ use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::player::diagnostics::keeper_census::ClaimEnd;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag::StateCensus;
+use crate::r#match::player::keeper_motion::LowInterception;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::QUEUED_SHOT_LOST;
 #[cfg(feature = "match-logs")]
@@ -399,6 +400,7 @@ pub(crate) struct ResolvedDecision {
     pub events: Option<EventCollection>,
     pub shot_reason: Option<&'static str>,
     pub dive_aim: Option<f32>,
+    pub low: Option<Box<LowInterception>>,
     /// The first claim intent any state on the way committed him to.
     pub claim_intent: Option<ClaimIntent>,
     /// The state he was tried in went in and missed.
@@ -455,9 +457,6 @@ impl DecisionResolver {
             if outcome.start_tackle_cooldown {
                 player.start_tackle_cooldown();
             }
-            if outcome.start_keeper_cooldown {
-                player.start_keeper_cooldown();
-            }
             if outcome.missed_challenge.is_some() {
                 return ResolvedDecision {
                     performer: Some(at),
@@ -484,6 +483,7 @@ impl DecisionResolver {
                 return ResolvedDecision {
                     landing: Some(next),
                     performer: acted.then_some(at),
+                    low: outcome.low,
                     events: acted.then_some(outcome.events),
                     shot_reason: outcome.shot_reason,
                     dive_aim: outcome.dive_aim,
@@ -511,6 +511,7 @@ struct TransitionOutcome {
     shot_reason: Option<&'static str>,
     chain_dive: Option<f32>,
     chain_claim: Option<ClaimIntent>,
+    low: Option<LowInterception>,
 }
 
 /// The speed cap this tick may move under, and the athlete's raw sprint
@@ -573,8 +574,7 @@ impl PlayerMatchState {
                 tick_context,
                 &state_change_result,
                 state,
-                outcome.chain_dive,
-                outcome.chain_claim,
+                &outcome,
             );
         } else {
             #[cfg(feature = "match-logs")]
@@ -626,9 +626,6 @@ impl PlayerMatchState {
 
         if state_change_result.start_tackle_cooldown {
             player.start_tackle_cooldown();
-        }
-        if state_change_result.start_keeper_cooldown {
-            player.start_keeper_cooldown();
         }
 
         // Decision commitment: a transition that merely undoes the last
@@ -711,6 +708,11 @@ impl PlayerMatchState {
             ),
             None => (new_state, None, None, None),
         };
+        let low = state_change_result
+            .low
+            .as_deref()
+            .or_else(|| resolved.as_ref()?.low.as_deref())
+            .copied();
         let shot_reason = state_change_result.shot_reason.or(chain_reason);
         if let Some(ResolvedDecision {
             performer: Some(performer),
@@ -739,6 +741,7 @@ impl PlayerMatchState {
             shot_reason,
             chain_dive,
             chain_claim,
+            low,
         }
     }
 
@@ -804,21 +807,20 @@ impl PlayerMatchState {
         tick_context: &GameTickContext,
         state_change_result: &StateProcessingResult,
         state: PlayerState,
-        chain_dive: Option<f32>,
-        chain_claim: Option<ClaimIntent>,
+        outcome: &TransitionOutcome,
     ) {
         Self::change_state(player, state);
         // A committed dive keeps the side it committed to for as long
         // as it lasts, and no longer — see `MatchPlayer::dive_aim`.
         player.dive_aim = if state == PlayerState::Goalkeeper(GoalkeeperState::Diving) {
-            state_change_result.dive_aim.or(chain_dive)
+            state_change_result.dive_aim.or(outcome.chain_dive)
         } else {
             None
         };
         // A claim lasts while he is in the states it is made in.
         match state {
             PlayerState::Goalkeeper(keeper) if keeper.is_claim() => {
-                if let Some(intent) = state_change_result.claim_intent.or(chain_claim) {
+                if let Some(intent) = state_change_result.claim_intent.or(outcome.chain_claim) {
                     player.claim_intent = Some(intent);
                 }
             }
@@ -838,12 +840,24 @@ impl PlayerMatchState {
         // for why a metric axis cannot travel inside a vector the
         // horizontal speed limits are going to normalise.
         if let Some(mut motion) = player.keeper_motion {
-            motion.commit(&StateProcessingContext {
-                player,
-                context,
-                tick_context,
-                in_state_time: player.in_state_time,
-            });
+            motion.commit(
+                &StateProcessingContext {
+                    player,
+                    context,
+                    tick_context,
+                    in_state_time: player.in_state_time,
+                },
+                outcome.low.as_ref(),
+            );
+            if motion
+                .action
+                .is_some_and(|a| a.challenge.is_some() && !a.launched)
+                && outcome.low.is_some()
+            {
+                player.start_keeper_cooldown();
+                #[cfg(feature = "match-logs")]
+                KeeperActionDiag::note(11);
+            }
             player.keeper_motion = Some(motion);
         }
         let aerial_height = tick_context.positions.ball.position.z;

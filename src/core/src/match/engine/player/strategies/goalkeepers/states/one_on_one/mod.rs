@@ -22,9 +22,6 @@ use nalgebra::Vector3;
 pub struct GoalkeeperOneOnOneState {}
 
 impl GoalkeeperOneOnOneState {
-    /// He gives the duel this long before a failed read can end it: 0.2 s,
-    /// so a stutter in the carrier's run does not send him back and forth.
-    const DISENGAGE_TICKS: u64 = 10;
     /// At the point he stands still: 2u = 25 cm.
     const SET_AT: f32 = 2.0;
 
@@ -44,9 +41,18 @@ impl StateProcessingHandler for GoalkeeperOneOnOneState {
             Self::note_exit(ctx, 0);
             return Some(change);
         }
-        if ctx.in_state_time < Self::DISENGAGE_TICKS {
-            return None;
+        if !ctx.ball().is_owned() {
+            if let Some(change) = KeeperRead::gather(ctx) {
+                Self::note_exit(ctx, 0);
+                return Some(change);
+            }
+            if KeeperRead::can_sweep(ctx) {
+                Self::note_exit(ctx, 0);
+                return KeeperRead::from(ctx, ReadLevel::LooseBall).go();
+            }
         }
+        // The wider lane and nearby last touch in lapse tolerate a stutter.
+        // A release, turn or new cover matters even on his first decision.
         let lapse = KeeperOneOnOne::lapse(ctx)?;
         Self::note_exit(ctx, lapse as usize + 1);
         KeeperRead::from(ctx, ReadLevel::Aerial).go()

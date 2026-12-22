@@ -8,11 +8,18 @@ use super::ledger::GrowthLedger;
 use super::opening::Opening;
 use super::skills_array::SKILL_COUNT;
 use super::timing::MaturationTiming;
-use super::work::MatchPreparation;
+use super::work::{DevelopmentPace, MatchPreparation};
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
 use crate::club::player::player::Player;
 use crate::utils::DateUtils;
 use chrono::NaiveDate;
+
+/// Independent of the career opening, which must survive July and moves.
+#[derive(Debug, Clone)]
+struct Comparison {
+    since: NaiveDate,
+    skills: [f32; SKILL_COUNT],
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct PlayerDevelopment {
@@ -21,8 +28,10 @@ pub struct PlayerDevelopment {
     pub football: BankedFootball,
     pub layoff: Layoff,
     pub ledger: GrowthLedger,
+    comparison: Option<Box<Comparison>>,
     pub(super) opening: Opening,
     pub(super) preparation: MatchPreparation,
+    pub(super) pace: DevelopmentPace,
 }
 
 impl PlayerDevelopment {
@@ -87,9 +96,27 @@ impl Player {
         self.draw_blueprint(opening);
     }
 
+    /// A comparison is only meaningful in its own development year.
+    pub fn development_comparison(
+        &self,
+        today: NaiveDate,
+    ) -> Option<(NaiveDate, &[f32; SKILL_COUNT])> {
+        let start = self.development.comparison.as_ref()?;
+        (!self.is_retired()
+            && start.since <= today
+            && GrowthLedger::season_of(start.since) == GrowthLedger::season_of(today))
+        .then_some((start.since, &start.skills))
+    }
+
     /// Record the opening once, before the first work or banked minute.
     /// A legacy profile can already have a blueprint and football history.
     pub(crate) fn draw_blueprint(&mut self, today: NaiveDate) {
+        if !self.is_retired() && self.development_comparison(today).is_none() {
+            self.development.comparison = Some(Box::new(Comparison {
+                since: today,
+                skills: self.skills_to_array(),
+            }));
+        }
         if !matches!(self.development.opening, Opening::Pending) {
             return;
         }

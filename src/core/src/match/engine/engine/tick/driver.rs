@@ -152,8 +152,12 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_L_PLAYER_MOVE);
 
-        if events.has_events() {
+        let dispatched = events.has_events();
+        if dispatched {
             EventDispatcher::dispatch(events, field, context, match_data, true);
+        }
+        let contact = Self::resolve_smother(field, context, tick_ctx, events, match_data);
+        if dispatched || contact {
             #[cfg(feature = "match-logs")]
             relocation.at(field, tc::STAGE_L_DISPATCH);
             // Before `handle_goal_reset`, which is what clears the flag. A
@@ -342,6 +346,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
         let t = prof_on.then(Instant::now);
         EventDispatcher::dispatch(events, field, context, match_data, true);
+        Self::resolve_smother(field, context, tick_ctx, events, match_data);
         Self::credit_aerial_duel(field);
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_DISPATCH);

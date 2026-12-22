@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "箭头表示自{date}以来属性变化至少为0.10分，或显示的整数评分发生了变化。",
+  "skill_increased": "上升",
+  "skill_decreased": "下降",
   "assessment_provisional": "初步估计",
   "assessment_established": "已确认的评估",
   "assessment_public": "公开比赛记录",

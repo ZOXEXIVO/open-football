@@ -539,7 +539,9 @@ It SHALL be booked as not completed when the first player to play it is an oppon
 
 ### Requirement: A keeper touch is possible from the body position at contact
 
-A successful hand contact SHALL be legal and reachable from the keeper's actual position, orientation, extension and height when the ball arrives. The single shot or aerial decision SHALL distinguish a hand contact, a body contact and no contact. A possible save from a set stance SHALL include the step or push he has time to make. Once committed, he SHALL have only the reach left from that movement. An attempted action alone SHALL NOT confer a touch, possession or save credit.
+A successful hand contact SHALL be legal and reachable from the keeper's actual position, orientation, extension and height when the ball arrives. The single decision for a shot, aerial claim or smother SHALL distinguish a hand contact, a body contact and no contact. A possible save from a set stance SHALL include the step or push he has time to make. Once committed, he SHALL have only the reach left from that movement. An attempted action alone SHALL NOT confer a touch, possession or save credit.
+
+A smother against a carrier SHALL be decided at most once against the player still in control when the keeper reaches the contest. The keeper's and carrier's abilities and the stretch required at that moment SHALL affect the outcome. A gather, knock-away or foul SHALL require the corresponding reachable contact. The ball SHALL remain in play under its existing control until a valid touch, release or stoppage changes it. The keeper SHALL NOT receive save credit for dispossessing a carrier.
 
 #### Scenario: The cross is just out of reach
 - **WHEN** the cross arrives above the hands he can raise at that instant, even though he could reach it at the peak of a different jump
@@ -556,3 +558,27 @@ A successful hand contact SHALL be legal and reachable from the keeper's actual 
 #### Scenario: He tips or spills the ball
 - **WHEN** the one save decision produces a tip, parry or spill
 - **THEN** the ball separates at that contact with its prescribed rebound, and there is no intervening hold or second adjudication
+
+#### Scenario: He gets his hands to a controlled ball
+- **WHEN** a keeper pushes toward a ball he cannot yet touch and wins it from the carrier with a legal hand contact
+- **THEN** the ball stays with the carrier until contact, then comes under the keeper's control once and stays with him through landing
+- **AND** the recorded contact and start of the hold agree with that instant, with no shot or save credited
+
+#### Scenario: The ball comes off him
+- **WHEN** the keeper blocks the ball at the runner's feet without gathering it
+- **THEN** it leaves from the contact point as a loose knock-away credited to the keeper with no intervening hold
+- **AND** the same commitment cannot award another challenge or an automatic gather
+
+#### Scenario: Handling is unavailable
+- **WHEN** the ball cannot legally be handled at the moment it reaches the keeper
+- **THEN** only reachable body or foot contact can stop it, with no hand reach, handling advantage or hold
+
+#### Scenario: He misses or trips the runner
+- **WHEN** a runner takes the ball beyond the committed keeper's reach
+- **THEN** the keeper gets no touch or possession and must recover before challenging again
+- **AND** a foul can be awarded only for contact with the runner, once and at the place of contact
+
+#### Scenario: The carrier releases before contact
+- **WHEN** the carrier shoots, passes or loses control after the keeper pushes off but before the challenge reaches him
+- **THEN** the previous carry cannot award a gather, block or foul against that carrier
+- **AND** the live ball is judged on its new path against the keeper's committed movement, with a single save decision for a shot and no second launch

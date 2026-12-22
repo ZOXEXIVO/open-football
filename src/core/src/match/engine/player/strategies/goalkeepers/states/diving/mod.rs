@@ -9,7 +9,7 @@ use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::keeper_census::{ClaimSite, KeeperCensus};
 use crate::r#match::player::events::PlayerEvent;
-use crate::r#match::player::keeper_motion::KeeperActionKind;
+use crate::r#match::player::keeper_motion::{KeeperActionKind, LowInterception};
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
     ConditionContext, MAX_OWNER_TRACK_DISTANCE, StateChangeResult, StateProcessingContext,
@@ -41,8 +41,9 @@ impl StateProcessingHandler for GoalkeeperDivingState {
         // A loose rebound must not turn into a second midair gather.
         if ctx.player.keeper_motion.is_some_and(|m| {
             m.loading()
-                || m.action
-                    .is_some_and(|a| a.kind == KeeperActionKind::Dive && a.flying())
+                || m.action.is_some_and(|a| {
+                    (a.kind == KeeperActionKind::Dive || a.challenge.is_some()) && a.flying()
+                })
         }) {
             return None;
         }
@@ -149,6 +150,16 @@ impl GoalkeeperDivingState {
             return false;
         }
 
+        if let Some(m) = ctx.player.keeper_motion
+            && let Some(a) = m.action.filter(|a| a.kind == KeeperActionKind::Smother)
+        {
+            let gap = ctx.tick_context.positions.ball.position - ctx.player.position;
+            if LowInterception::hand_stretch(gap, a.axis, a.extension(m.now), ctx.player.height)
+                > 1.
+            {
+                return false;
+            }
+        }
         let ball_distance = ctx.ball().distance();
         // Must be flying toward the GK or very close.
         if ball_distance > 5.0 && !ctx.ball().is_towards_player_with_angle(0.6) {

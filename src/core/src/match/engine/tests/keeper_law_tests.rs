@@ -7,18 +7,23 @@
 
 use super::goal_celebration_tests::squad;
 use super::keeper_save_contact_tests::rest_point;
+use crate::PlayerPositionType;
+use crate::r#match::MatchRng;
+use crate::r#match::engine::ball::ball::KeeperResult;
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::player::injury::{InjuryCause, InjuryGrade, MatchInjury};
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::substitutions::Substitutions;
-use crate::r#match::events::Event;
-use crate::r#match::goalkeepers::states::shared::{KeeperSmother, SmotherOutcome};
+use crate::r#match::events::{Event, EventDispatcher};
+use crate::r#match::goalkeepers::states::shared::{KeeperSmother, SmotherAttempt, SmotherOutcome};
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::goalkeepers::states::{GoalkeeperDivingState, GoalkeeperHoldingState};
 use crate::r#match::player::events::{
-    FoulCommitted, FoulSeverity, FoulSource, PlayerEvent, PlayerEventDispatcher,
+    FoulCommitted, FoulSeverity, FoulSource, PassingEventContext, PlayerEvent,
+    PlayerEventDispatcher, ShootingEventContext,
 };
 use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::strategies::players::ops::xg::ShotType;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::{
     GameTickContext, MatchContext, MatchField, MatchPlayer, MatchPlayerCollection, PlayerSide,
@@ -172,6 +177,8 @@ fn knock_away_rests(skill: f32) -> Vec<(Vector3<f32>, Vector3<f32>)> {
             skills.physical.strength = skill;
             skills.physical.balance = skill;
             field.ball.position = Vector3::new(794.0, 272.0, 0.0);
+            field.ball.kickoff_taker = None;
+            field.ball.controlled_by = Some(striker);
             field.ball.current_owner = Some(striker);
 
             let (met, away) = {
@@ -186,8 +193,14 @@ fn knock_away_rests(skill: f32) -> Vec<(Vector3<f32>, Vector3<f32>)> {
                     context: &context,
                     tick_context: &tick,
                 };
-                let attempt =
-                    KeeperSmother::assess(&ctx).expect("a striker on top of him is his to smother");
+                let attempt = SmotherAttempt {
+                    carrier_id: striker,
+                    ball: field.ball.position,
+                    hands: true,
+                    stretch: 0.6,
+                    ball_contact: true,
+                    runner_contact: true,
+                };
                 let away =
                     (0..1000).find_map(|_| match KeeperSmother::resolve(&ctx, &attempt) {
                         SmotherOutcome::Blocked(away) => Some(away),
@@ -199,6 +212,281 @@ fn knock_away_rests(skill: f32) -> Vec<(Vector3<f32>, Vector3<f32>)> {
             rest_point(&mut field, &mut context).map(|rest| (met, rest))
         })
         .collect()
+}
+
+#[test]
+fn keeper_smother_depends_on_both_players_and_the_contact_available() {
+    let score = |keeping, dribbling, hands, touch, trip| {
+        let (mut field, mut context) = kickoff();
+        context.rng = MatchRng::from_seed(843);
+        let keeper = keeper_of(&field, PlayerSide::Right);
+        let runner = outfielder_of(&field, PlayerSide::Left);
+        let p = player_mut(&mut field, keeper);
+        p.skills.goalkeeping.one_on_ones = keeping;
+        p.skills.mental.bravery = keeping;
+        p.skills.goalkeeping.handling = keeping;
+        let skills = &mut player_mut(&mut field, runner).skills;
+        skills.technical.dribbling = dribbling;
+        skills.physical.agility = dribbling;
+        skills.technical.technique = dribbling;
+        context
+            .players
+            .update_player(runner, field.get_player(runner).unwrap().clone());
+        let tick = GameTickContext::new(&field, &context.players);
+        let ctx = StateProcessingContext {
+            player: field.get_player(keeper).unwrap(),
+            context: &context,
+            tick_context: &tick,
+            in_state_time: 0,
+        };
+        let attempt = SmotherAttempt {
+            carrier_id: runner,
+            ball: Vector3::new(786., 272., 0.11),
+            hands,
+            stretch: 0.8,
+            ball_contact: touch,
+            runner_contact: trip,
+        };
+        let mut counts = [0; 4];
+        for _ in 0..4000 {
+            let i = match KeeperSmother::resolve(&ctx, &attempt) {
+                SmotherOutcome::Gathered => 0,
+                SmotherOutcome::Blocked(_) => 1,
+                SmotherOutcome::Fouled(_) => 2,
+                SmotherOutcome::Beaten => 3,
+            };
+            counts[i] += 1;
+        }
+        counts
+    };
+    let wins = |out: [i32; 4]| out[0] + out[1];
+    let legal = score(10., 10., true, true, false);
+    let body = score(10., 10., false, true, false);
+    assert!(legal[0] > 0 && body[0] == 0 && body[1] > 0 && wins(legal) > wins(body));
+    assert_eq!(legal[2] + body[2], 0);
+    let trip = score(10., 10., false, false, true);
+    assert!(trip[2] > 0 && wins(trip) == 0);
+    assert_eq!(score(10., 10., false, false, false), [0, 0, 0, 4000]);
+    assert!(wins(score(20., 10., true, true, true)) > wins(score(1., 10., true, true, true)));
+    assert!(wins(score(10., 1., true, true, true)) > wins(score(10., 20., true, true, true)));
+}
+
+#[test]
+fn keeper_smother_trip_is_booked_once_where_the_runner_was_clipped() {
+    type Engine = FootballEngine<840, 545>;
+    // The referee can play on. Replay the contact until a foul is given.
+    for seed in 0..2000 {
+        let (mut field, mut context) = kickoff();
+        context.rng = MatchRng::from_seed(seed);
+        let keeper = keeper_of(&field, PlayerSide::Right);
+        let runner = outfielder_of(&field, PlayerSide::Left);
+        for p in &mut field.players {
+            p.position = Vector3::new(400., 40., 0.);
+            p.velocity = Vector3::zeros();
+        }
+        player_mut(&mut field, keeper).position = Vector3::new(800., 272., 0.);
+        player_mut(&mut field, runner).position = Vector3::new(790., 272., 0.);
+        field.ball.position = Vector3::new(790., 272., 0.);
+        field.ball.velocity = Vector3::zeros();
+        field.ball.current_owner = Some(runner);
+        field.ball.controlled_by = Some(runner);
+        field.ball.kickoff_taker = None;
+        let tick = GameTickContext::new(&field, &context.players);
+        let mut events = EventCollection::new();
+        let mut data = ResultMatchPositionData::empty();
+        Engine::play_goalkeepers(&mut field, &mut context, &tick, &mut events);
+        assert!(!events.has_events());
+        // The ball has escaped to the side. Only the striker's leg is in reach.
+        let spot = field.get_player(keeper).unwrap().position - Vector3::x() * 2.;
+        player_mut(&mut field, runner).position = spot;
+        field.ball.position = spot + Vector3::y() * 9.;
+        Engine::resolve_smother(&mut field, &mut context, &tick, &mut events, &mut data);
+        assert!(
+            field
+                .ball
+                .keeper_contacts
+                .iter()
+                .all(|c| c.result == KeeperResult::Miss)
+        );
+        if field.get_player(keeper).unwrap().fouls_committed == 0 {
+            continue;
+        }
+        if let Some(advantage) = context.pending_advantage.as_ref() {
+            assert_eq!(advantage.spot, spot);
+            assert_eq!(advantage.fouler_id, keeper);
+            assert_eq!(advantage.source, FoulSource::KeeperSmother);
+        } else {
+            assert_eq!(
+                field
+                    .get_player(keeper)
+                    .unwrap()
+                    .statistics
+                    .zone_stats
+                    .penalty_fouls_conceded,
+                1
+            );
+        }
+        assert!(!Engine::resolve_smother(
+            &mut field,
+            &mut context,
+            &tick,
+            &mut events,
+            &mut data
+        ));
+        assert_eq!(field.get_player(keeper).unwrap().fouls_committed, 1);
+        return;
+    }
+    panic!("no trip was ever called");
+}
+
+#[test]
+fn keeper_smother_is_spent_after_a_release_restart_or_injury() {
+    type Engine = FootballEngine<840, 545>;
+    for reverse in [false, true] {
+        for case in 0..8 {
+            let (mut field, mut context) = kickoff();
+            context.rng = MatchRng::from_seed(731);
+            let keeper = keeper_of(&field, PlayerSide::Right);
+            let runner = outfielder_of(&field, PlayerSide::Left);
+            let receiver = field
+                .players
+                .iter()
+                .find(|p| {
+                    p.side == Some(PlayerSide::Left)
+                        && p.id != runner
+                        && !p.tactical_position.current_position.is_goalkeeper()
+                })
+                .unwrap()
+                .id;
+            if reverse {
+                field.players.reverse();
+            }
+            for p in &mut field.players {
+                p.position = Vector3::new(400., 40., 0.);
+                p.velocity = Vector3::zeros();
+            }
+            let p = player_mut(&mut field, keeper);
+            p.position = Vector3::new(800., 272., 0.);
+            p.transition_to(
+                PlayerState::Goalkeeper(if reverse {
+                    GoalkeeperState::Catching
+                } else {
+                    GoalkeeperState::Standing
+                }),
+                TransitionSource::Handler,
+            );
+            let p = player_mut(&mut field, runner);
+            p.position = Vector3::new(790., 272., 0.);
+            p.velocity.x = 0.32;
+            field.ball.position = p.position;
+            field.ball.current_owner = Some(runner);
+            field.ball.previous_owner = Some(runner);
+            field.ball.controlled_by = Some(runner);
+            field.ball.carry_owner = Some(runner);
+            field.ball.carry_start_tick = 27;
+            field.ball.kickoff_taker = None;
+            field.ball.velocity = Vector3::zeros();
+            let mut tick = GameTickContext::new(&field, &context.players);
+            let mut events = EventCollection::new();
+            let mut data = ResultMatchPositionData::empty();
+            let release = match case {
+                0 => Some(PlayerEvent::Shoot(ShootingEventContext {
+                    from_player_id: runner,
+                    target: Vector3::new(840., 272., 0.6),
+                    force: 1.,
+                    reason: "keeper_smother",
+                    tick: context.current_tick(),
+                    shot_type: ShotType::FootOpenPlay,
+                })),
+                1 => Some(PlayerEvent::PassTo(PassingEventContext {
+                    from_player_id: runner,
+                    to_player_id: receiver,
+                    pass_target: Vector3::new(780., 230., 0.),
+                    pass_force: 1.,
+                    reason: "keeper_smother",
+                    cross_type: None,
+                    target_is_space: true,
+                })),
+                _ => None,
+            };
+            if reverse && let Some(e) = release.clone() {
+                events.add_player_event(e);
+            }
+            Engine::play_goalkeepers(&mut field, &mut context, &tick, &mut events);
+            let p = field.get_player(keeper).unwrap();
+            let push = p.keeper_motion.unwrap().action.unwrap();
+            assert!(push.launched && !push.challenge.unwrap().spent);
+            assert_eq!(p.tackle_cooldown, 500);
+            assert_eq!(field.ball.current_owner, Some(runner));
+            if !reverse && let Some(e) = release {
+                events.add_player_event(e);
+            }
+            EventDispatcher::dispatch(&mut events, &mut field, &mut context, &mut data, true);
+            match case {
+                0 | 1 => assert_ne!(field.ball.current_owner, Some(runner)),
+                2 => field.ball.controlled_by = None,
+                3 => field.ball.kickoff_taker = Some(runner),
+                4 => player_mut(&mut field, keeper)
+                    .on_injury(InjuryGrade::Serious, context.total_match_time),
+                5 => field.ball.carry_start_tick += 1,
+                6 => {
+                    field.ball.current_owner = Some(receiver);
+                    field.ball.controlled_by = Some(receiver);
+                }
+                _ => player_mut(&mut field, keeper).take_position(PlayerPositionType::DefenderLeft),
+            }
+            assert!(!Engine::resolve_smother(
+                &mut field,
+                &mut context,
+                &tick,
+                &mut events,
+                &mut data
+            ));
+            let p = field.get_player(keeper).unwrap();
+            assert!(
+                p.keeper_motion
+                    .and_then(|m| m.action)
+                    .is_none_or(|a| a.challenge.unwrap().spent)
+            );
+            assert!(
+                field.ball.keeper_contacts.is_empty()
+                    && p.fouls_committed == 0
+                    && p.statistics.tackles == 0
+            );
+            if case == 0 {
+                for step in 1..16 {
+                    context.increment_time();
+                    if step % 2 == 1 {
+                        Engine::game_tick_light(
+                            &mut field,
+                            &mut context,
+                            &mut data,
+                            &mut tick,
+                            &mut events,
+                        );
+                    } else {
+                        Engine::game_tick_inner(
+                            &mut field,
+                            &mut context,
+                            &mut data,
+                            &mut tick,
+                            &mut events,
+                        );
+                    }
+                    let p = field.get_player(keeper).unwrap();
+                    if let Some(action) = p.keeper_motion.unwrap().action {
+                        assert_eq!(action.push, push.push);
+                        assert_eq!(action.axis, push.axis);
+                    }
+                    assert!(
+                        p.statistics.saves <= 1
+                            && p.statistics.tackles == 0
+                            && p.fouls_committed == 0
+                    );
+                }
+            }
+        }
+    }
 }
 
 #[test]

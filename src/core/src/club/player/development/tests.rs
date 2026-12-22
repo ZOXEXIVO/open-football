@@ -1,6 +1,8 @@
+mod mentoring;
 mod replay;
 
 use super::ceilings::PositionalSkillCeilings;
+use super::ledger::GrowthSource;
 use super::skills_array::*;
 use super::work::SessionWork;
 
@@ -509,6 +511,46 @@ fn overmatched() {
         b < a,
         "senior football far above him banked {b:.4}, his own standard {a:.4}"
     );
+}
+
+#[test]
+fn layoff_repayment_stops_at_twenty_and_records_only_the_remaining_gain() {
+    let now = d(2026, 8, 1);
+    let mut skills = baseline_skills();
+    skills.physical.jumping = 19.99;
+    skills.physical.stamina = 20.;
+    let mut p = make_player(
+        d(2000, 1, 1),
+        PlayerPositionType::DefenderCenter,
+        skills,
+        200,
+        person_pro(15., 15.),
+    );
+    // Both families still have 2% to recover after training this week.
+    for family in [MaturationGroup::Physical, MaturationGroup::Explosive] {
+        p.development.layoff.record(family, 0.02);
+    }
+    p.on_training_session(&passing_work(0.04), now);
+    let before = p.skills_to_array();
+    p.process_development(now);
+    let after = p.skills_to_array();
+    assert_eq!(p.skills.physical.jumping, 20.);
+    assert_eq!(p.skills.physical.stamina, 20.);
+    assert!(p.skills.physical.pace > 12.);
+    assert_eq!(p.skills.physical.match_readiness, 15.);
+    let record = p.development.ledger.this_season();
+    for family in [MaturationGroup::Physical, MaturationGroup::Explosive] {
+        let delta: f32 = SkillKey::ALL
+            .iter()
+            .map(|k| k.idx())
+            .filter(|&i| PositionalSkillCeilings::maturation_group(i) == family)
+            .map(|i| after[i] - before[i])
+            .sum();
+        let recovered = record.change(GrowthSource::Layoff, family);
+        let matured = record.change(GrowthSource::Maturation, family);
+        assert!((delta - recovered - matured).abs() < 0.0001);
+        assert_eq!(p.development.layoff.given_back(family), 0.);
+    }
 }
 
 #[test]

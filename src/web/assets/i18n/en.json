@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "Arrows show changes since {date} of at least 0.10 points or a change in the displayed rating.",
+  "skill_increased": "Increased",
+  "skill_decreased": "Decreased",
   "assessment_provisional": "Provisional estimate",
   "assessment_established": "Established assessment",
   "assessment_public": "Public match record",

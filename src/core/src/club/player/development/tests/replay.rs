@@ -216,6 +216,78 @@ fn no_work_and_spent_potential_give_no_extra_credit() {
 }
 
 #[test]
+fn setting_targets_for_a_weak_skill_cannot_give_a_free_point_or_reset_on_a_move() {
+    let date = Replay::start();
+    let mut skills = baseline_skills();
+    skills.mental.decisions = 5.;
+    skills.mental.aggression = 3.;
+    skills.technical.passing = 5.;
+    skills.technical.corners = 0.;
+    let pos = PlayerPositionType::MidfielderCenter;
+    let mut p = make_player(d(2008, 1, 15), pos, skills, 200, person_pro(20., 20.));
+    let before = p.skills_to_array();
+    let held = PositionalSkillCeilings::held_shares(&p, Replay::age(&p));
+    let original = SkillBlueprint::project(&before, &held);
+    p.draw_blueprint(date);
+    let shape = p.development.blueprint;
+    let targets = SkillBlueprint::targets(&shape.weights(), pos, 200);
+    for key in [SkillKey::Passing, SkillKey::Decisions] {
+        assert!(
+            targets[key.idx()] >= 9.,
+            "{key:?} target {}",
+            targets[key.idx()]
+        );
+    }
+    assert!(targets[SkillKey::Decisions.idx()] <= targets[SkillKey::Composure.idx()]);
+    assert_eq!(targets[SkillKey::Corners.idx()], 0.);
+    assert_eq!(targets[SkillKey::MatchReadiness.idx()], 0.);
+    for key in [
+        SkillKey::Aggression,
+        SkillKey::Bravery,
+        SkillKey::Determination,
+        SkillKey::Flair,
+        SkillKey::Leadership,
+        SkillKey::WorkRate,
+    ] {
+        assert_eq!(shape.weights()[key.idx()], original.weights()[key.idx()]);
+    }
+    assert!((SkillBlueprint::score(pos, &targets) - 200.).abs() < 1.);
+    assert_eq!(before, p.skills_to_array());
+    let mut idle = p.clone();
+    for week in 0..52 {
+        idle.process_development(date + Duration::weeks(week));
+    }
+    assert_eq!(idle.skills.mental.decisions, 5.);
+    assert_eq!(idle.skills.technical.passing, 5.);
+    Replay::season(&mut p, SkillKey::Decisions);
+    assert!(p.skills.mental.decisions > 5.);
+    p.seed_development(date + Duration::weeks(53));
+    assert_eq!(shape, p.development.blueprint);
+}
+
+#[test]
+fn a_uniform_profile_and_an_exhausted_one_need_no_redistribution() {
+    let pos = PlayerPositionType::MidfielderCenter;
+    let p = make_player(
+        d(2008, 1, 15),
+        pos,
+        baseline_skills(),
+        200,
+        person_pro(20., 20.),
+    );
+    let mut skills = p.skills_to_array();
+    let held = [0.6; MaturationGroup::COUNT];
+    let ca = p.skills.calculate_ability_for_position(pos);
+    let shape = SkillBlueprint::project(&skills, &held);
+    assert_eq!(shape.fitted(&skills, pos, ca), shape);
+    for x in skills.iter_mut().filter(|x| **x > 0.) {
+        *x = 5.;
+    }
+    let flat = SkillBlueprint::project(&skills, &held);
+    assert_eq!(flat.fitted(&skills, pos, 200), flat);
+}
+
+#[test]
 fn fitting_a_stalled_profile_preserves_order_identity_and_budget() {
     let pos = PlayerPositionType::Goalkeeper;
     let mut p = make_player(d(2005, 9, 15), pos, gk_skills(), 120, person_pro(14., 14.));
@@ -247,6 +319,46 @@ fn fitting_a_stalled_profile_preserves_order_identity_and_budget() {
 }
 
 #[test]
+fn sessions_and_games_share_a_rate_based_on_actual_skills_across_registration_and_july() {
+    let date = d(2026, 6, 30);
+    let pos = PlayerPositionType::MidfielderCenter;
+    let mut p = make_player(
+        d(2007, 1, 1),
+        pos,
+        baseline_skills(),
+        200,
+        person_pro(20., 20.),
+    );
+    let before = p.skills.ability_score_for_position(pos);
+    let mut work = SessionWork::default();
+    for key in SkillKey::ALL {
+        work.practise(key, 1.);
+    }
+    let mut stale = p.clone();
+    stale.player_attributes.current_ability = 200;
+    for player in [&mut p, &mut stale] {
+        player.on_training_session(&work, date);
+    }
+    assert_eq!(stale.skills_to_array(), p.skills_to_array());
+    let first = p.skills.ability_score_for_position(pos);
+    assert!(first > before && first < before + 4.);
+    let trained = p.skills_to_array();
+    p.seed_development(date);
+    Replay::match_at(&mut p, date, 90.);
+    assert_eq!(p.development.ledger.this_season().minutes(), 90.);
+    assert_eq!(p.skills_to_array(), trained);
+    let next = date.succ_opt().unwrap();
+    p.seed_development(next);
+    for _ in 0..10 {
+        p.on_training_session(&work, next);
+    }
+    let gain = p.skills.ability_score_for_position(pos) - first;
+    assert!(gain > 0. && gain < 0.1, "July gain {gain}");
+    assert_eq!(p.development.ledger.this_season().minutes(), 0.);
+    assert_eq!(p.development.ledger.last_season().minutes(), 90.);
+}
+
+#[test]
 fn registration_and_plan_changes_do_not_rebase_the_opening() {
     use crate::{IndividualTrainingPlan, PlayerClubContract, SkillType, TrainingFocus};
     let mut at_home = Replay::recorded(false);
@@ -271,6 +383,24 @@ fn registration_and_plan_changes_do_not_rebase_the_opening() {
         }
         assert_eq!(at_home.skills_to_array(), moving.skills_to_array());
         assert_eq!(at_home.development.ledger, moving.development.ledger);
+        let date = day.succ_opt().unwrap();
+        assert_eq!(
+            moving.development_comparison(date),
+            at_home.development_comparison(date)
+        );
+        if week < 47 {
+            assert_eq!(
+                moving.development_comparison(date).unwrap().0,
+                Replay::start()
+            );
+        }
+        for key in SkillKey::JUDGEMENT {
+            let age = DateUtils::age_in_years(moving.birth_date, date);
+            assert_eq!(
+                PositionalSkillCeilings::for_player(&moving, age).get(key),
+                PositionalSkillCeilings::for_player(&at_home, age).get(key)
+            );
+        }
         assert_eq!(moving.development.opening, initial);
         let age = DateUtils::age_in_years(moving.birth_date, day);
         let limit = |p: &Player| PositionalSkillCeilings::for_player(p, age).get(SkillKey::Marking);
@@ -344,8 +474,16 @@ fn the_adjustment_is_continuous_and_converges_on_the_mature_limit() {
         for at in [21., 25., 30., 35.] {
             let from = ceiling(&p, at);
             let base = ceiling(&ordinary, at);
+            for k in SkillKey::JUDGEMENT {
+                assert!(from.get(k) >= base.get(k) - 0.0001);
+            }
             for k in [
-                SkillKey::Decisions,
+                SkillKey::Determination,
+                SkillKey::Aggression,
+                SkillKey::Bravery,
+                SkillKey::Flair,
+                SkillKey::Leadership,
+                SkillKey::WorkRate,
                 SkillKey::Stamina,
                 SkillKey::Acceleration,
             ] {
@@ -394,6 +532,18 @@ fn sessions_use_only_a_fraction_of_room_earned_through_football() {
     use crate::club::player::development::GrowthSource;
     for (pos, skills, key, family) in [
         (
+            PlayerPositionType::DefenderCenter,
+            baseline_skills(),
+            SkillKey::Positioning,
+            MaturationGroup::Mental,
+        ),
+        (
+            PlayerPositionType::MidfielderCenter,
+            baseline_skills(),
+            SkillKey::Decisions,
+            MaturationGroup::Mental,
+        ),
+        (
             PlayerPositionType::MidfielderCenter,
             baseline_skills(),
             SkillKey::Passing,
@@ -427,6 +577,9 @@ fn sessions_use_only_a_fraction_of_room_earned_through_football() {
             values[key.idx()] = (ordinary + training) / 2.;
             p.skills.write_from_array(&values);
             let before = p.skill_level(key);
+            let mut unrelated = p.clone();
+            Replay::practise(&mut unrelated, Replay::start(), SkillKey::Tackling);
+            assert_eq!(unrelated.skill_level(key), before);
             Replay::practise(&mut p, Replay::start(), key);
             let gain = p.skill_level(key) - before;
             assert_eq!(gain > 0., share > 0.);
@@ -512,4 +665,136 @@ fn six_matches_reward_the_actual_position_only_with_minutes() {
         assert_eq!(unused.skill_level(key), initial);
         assert_eq!(unused.development.ledger.this_season().minutes(), 0.);
     }
+}
+
+#[test]
+fn keeper_judgement_with_a_known_mature_target() {
+    let pos = PlayerPositionType::Goalkeeper;
+    let mut p = make_player(d(2006, 8, 1), pos, gk_skills(), 156, person_pro(18., 18.));
+    p.skills.mental.decisions = 12.;
+    let key = SkillKey::Decisions;
+    // A flat profile scores 156 precisely at 14.
+    p.development.blueprint =
+        SkillBlueprint::project(&[12.; SkillKey::ALL.len()], &[1.; MaturationGroup::COUNT]);
+    let target = SkillBlueprint::targets(&p.development.weights(&p), pos, 156)[key.idx()];
+    assert!((target - 14.).abs() < 0.0001);
+    assert!(p.skills.calculate_ability_for_position(pos) <= 141);
+    p.draw_blueprint(Replay::start());
+    let mut ordinary = p.clone();
+    ordinary.development.opening = Opening::Ordinary;
+    let mut idle = p.clone();
+    assert_eq!(p.skill_level(key), 12.);
+    assert!(PositionalSkillCeilings::for_player(&ordinary, 20.).get(key) < 12.);
+    Replay::season(&mut ordinary, key);
+    assert!(PositionalSkillCeilings::for_player(&ordinary, 21.).get(key) < 12.);
+    Replay::season(&mut p, key);
+    assert!(
+        p.skill_level(key) >= 12.1,
+        "Decisions {}",
+        p.skill_level(key)
+    );
+    assert_eq!(ordinary.skill_level(key), 12.);
+    for week in 0..52 {
+        idle.process_development(Replay::start() + Duration::weeks(week));
+    }
+    assert_eq!(idle.skill_level(key), 12.);
+}
+
+#[test]
+fn judgement_is_available_at_the_same_rate_regardless_of_origin() {
+    let p = Replay::recorded(true);
+    let mut academy = p.clone();
+    academy.generated = true;
+    let mut recorded = p;
+    let key = SkillKey::Decisions;
+    Replay::season(&mut recorded, key);
+    Replay::season(&mut academy, key);
+    assert_eq!(recorded.skills_to_array(), academy.skills_to_array());
+    assert_eq!(recorded.development.ledger, academy.development.ledger);
+}
+
+#[test]
+fn experience_does_not_open_extra_practice_for_less_trainable_attributes() {
+    let mut p = Replay::recorded(false);
+    regular(&mut p);
+    let age = Replay::age(&p);
+    for key in [
+        SkillKey::Aggression,
+        SkillKey::Bravery,
+        SkillKey::Determination,
+        SkillKey::Flair,
+        SkillKey::Leadership,
+        SkillKey::WorkRate,
+    ] {
+        assert_eq!(
+            PositionalSkillCeilings::for_training(&p, age).get(key),
+            PositionalSkillCeilings::without_football(&p, age).get(key)
+        );
+    }
+}
+
+#[test]
+fn a_midfielder_can_learn_while_losing_speed() {
+    use crate::{IndividualTrainingPlan, TrainingFocus};
+    let mut p = make_player(
+        d(1999, 8, 1),
+        PlayerPositionType::MidfielderCenter,
+        baseline_skills(),
+        175,
+        person_pro(15., 15.),
+    );
+    regular(&mut p);
+    p.draw_blueprint(Replay::start());
+    let saved = p.development.opening.clone();
+    p.individual_training = Some(IndividualTrainingPlan {
+        player_id: p.id,
+        focus_areas: vec![TrainingFocus::MentalDevelopment],
+        intensity_modifier: 1.,
+        special_instructions: vec![],
+        started: None,
+    });
+    let key = SkillKey::Decisions;
+    let start = p.skill_level(key);
+    assert!(PositionalSkillCeilings::for_training(&p, 27.).get(key) > start + 1.);
+    // Already at his speed target, so playing cannot fill an earlier deficit.
+    p.skills.physical.pace = SkillBlueprint::targets(
+        &p.development.weights(&p),
+        p.position(),
+        p.player_attributes.potential_ability,
+    )[SkillKey::Pace.idx()];
+    let speed = p.skills.physical.pace;
+    let mut idle = p.clone();
+    for week in 0..52 {
+        let day = Replay::start() + Duration::weeks(week);
+        Replay::practise(&mut p, day, key);
+        if week < 34 {
+            Replay::match_at(&mut p, day.succ_opt().unwrap(), 90.);
+        }
+        p.process_development(day);
+        idle.process_development(day);
+    }
+    assert!(p.skill_level(key) > start);
+    assert_eq!(idle.skill_level(key), start);
+    assert!(p.skills.physical.pace < speed);
+    assert_eq!(p.development.opening, saved);
+}
+
+#[test]
+fn prepared_minutes_continue_to_count_for_keeping_after_other_families_mature() {
+    use super::super::work::MatchPreparation;
+    let mut history = MatchPreparation::default();
+    let date = Replay::start();
+    for _ in 0..50 {
+        history.train(date, 1., 1.4);
+    }
+    history.play(date, 330., 1.);
+    assert_eq!(history.experience(), 1.);
+    let craft = history.keeper_experience();
+    assert!(craft > 0. && craft < 1.);
+    history.play(date, 30., 1.);
+    assert_eq!(history.experience(), 1.);
+    assert!(history.keeper_experience() > craft && history.keeper_experience() < 1.);
+    history.play(date, 60., 1.);
+    assert_eq!(history.experience(), 1.);
+    assert!((history.keeper_experience() - 1.).abs() < 0.00001);
 }

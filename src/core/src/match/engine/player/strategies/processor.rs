@@ -19,6 +19,7 @@ use crate::r#match::player::diagnostics::forward_census::ForwardCensus;
 use crate::r#match::player::diagnostics::midfielder_census::MidfielderCensus;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag::DoorCensus;
+use crate::r#match::player::keeper_motion::LowInterception;
 use crate::r#match::player::memory::PlayerMemory;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::state::PlayerState::{Defender, Forward, Goalkeeper, Midfielder};
@@ -1236,9 +1237,7 @@ pub struct StateProcessingResult {
     /// Propagated up from the per-state `StateChangeResult`. Consumed by
     /// `state.rs` to bump `player.tackle_cooldown`.
     pub start_tackle_cooldown: bool,
-    /// …and the goalkeeper's much shorter one. See
-    /// [`StateChangeResult::start_keeper_cooldown`].
-    pub start_keeper_cooldown: bool,
+    pub(crate) low: Option<Box<LowInterception>>,
     /// The side a goalkeeper has committed a dive to. See
     /// [`StateChangeResult::dive_aim`].
     pub dive_aim: Option<f32>,
@@ -1293,7 +1292,7 @@ impl StateProcessingResult {
             velocity: None,
             events: EventCollection::new(),
             start_tackle_cooldown: false,
-            start_keeper_cooldown: false,
+            low: None,
             dive_aim: None,
             claim_intent: None,
             shot_reason: None,
@@ -1327,7 +1326,7 @@ impl StateProcessingResult {
     /// rather than a silently vanishing event.
     pub fn merge_state_change(&mut self, change: StateChangeResult) {
         self.start_tackle_cooldown = change.start_tackle_cooldown;
-        self.start_keeper_cooldown = change.start_keeper_cooldown;
+        self.low = change.low;
         self.dive_aim = change.dive_aim;
         self.claim_intent = change.claim_intent;
         self.shot_reason = change.shot_reason;
@@ -1352,16 +1351,8 @@ pub struct StateChangeResult {
     /// applied directly in the state) because `ctx.player` is an
     /// immutable borrow inside the state processor.
     pub start_tackle_cooldown: bool,
-    /// Same signal for a GOALKEEPER who has just gone to ground at a
-    /// carrier's feet. Its own flag because the two cooldowns are wildly
-    /// different lengths and for different reasons: a defender's is thirty
-    /// seconds and exists to hold the whole team's tackle COUNT down to a
-    /// realistic one, while a keeper's is a few seconds and exists only so
-    /// that a smother he loses does not repeat on the tick he gets up. Sharing
-    /// the defender's constant would leave a beaten keeper standing and
-    /// watching the next man through for half a minute.
-    /// See `MatchPlayer::start_keeper_cooldown`.
-    pub start_keeper_cooldown: bool,
+    /// Only allocated on a low dive. No contest is rolled while probing states.
+    pub(crate) low: Option<Box<LowInterception>>,
     /// **Where a goalkeeper has committed a dive to**, as a `y` on the
     /// goal line, carried with the transition into `Diving`.
     ///
@@ -1403,7 +1394,7 @@ impl StateChangeResult {
             state: None,
             events: EventCollection::new(),
             start_tackle_cooldown: false,
-            start_keeper_cooldown: false,
+            low: None,
             dive_aim: None,
             claim_intent: None,
             shot_reason: None,

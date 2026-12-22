@@ -1,4 +1,6 @@
-use crate::club::player::development::{MatchFootball, SessionWork, SkillKey};
+use crate::club::player::development::{
+    MatchFootball, PositionalSkillCeilings, SessionWork, SkillKey,
+};
 use crate::{Player, TrainingType};
 use chrono::NaiveDate;
 use std::sync::{Arc, OnceLock};
@@ -79,7 +81,23 @@ pub enum TrainingDelivery<'a> {
     },
 }
 
+/// Borrowed only for a census callback. Match prices belong to the played
+/// slot. Only positive work has a calculated limit.
+pub struct GrowthObservation<'a> {
+    pub prices: Option<&'a [f32; SkillKey::ALL.len()]>,
+    pub work: &'a [f32; SkillKey::ALL.len()],
+    pub limits: &'a PositionalSkillCeilings,
+    pub targets: [f32; SkillKey::ALL.len()],
+    pub remaining: u8,
+    pub before: &'a [f32; SkillKey::ALL.len()],
+    pub proposed: &'a [f32; SkillKey::ALL.len()],
+    /// Share of the positive proposal allowed by the pace of development.
+    pub pace_share: f32,
+    pub settled: [f32; SkillKey::ALL.len()],
+}
+
 pub trait TrainingObserver: Send + Sync {
+    fn growth(&self, _player: &Player, _work: GrowthObservation<'_>) {}
     fn planned(&self, player: &Player, opportunity: TrainingOpportunity<'_>);
     fn academy_games(&self, player: &Player, place: TrainingPlace, football: &MatchFootball);
     fn delivered(

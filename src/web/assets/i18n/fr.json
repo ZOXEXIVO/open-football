@@ -1,4 +1,7 @@
 {
+  "skill_movement_since": "Depuis le {date}, les flèches indiquent une variation d’au moins 0,10 point ou un changement de la note affichée.",
+  "skill_increased": "En hausse",
+  "skill_decreased": "En baisse",
   "assessment_provisional": "Estimation provisoire",
   "assessment_established": "Évaluation confirmée",
   "assessment_public": "Matchs observés publiquement",

@@ -7811,6 +7811,11 @@ impl PlayerEventDispatcher {
         }
 
         if let Some(team_id) = field.get_player(player_id).map(|p| p.team_id) {
+            let carrier = field
+                .ball
+                .controlled_by
+                .filter(|id| field.ball.current_owner == Some(*id));
+            Self::credit_take(player_id, carrier, field, context);
             field
                 .ball
                 .take_into_hands(player_id, team_id, context.current_tick());

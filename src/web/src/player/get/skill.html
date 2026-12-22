@@ -1,0 +1,15 @@
+{% macro row(i18n, label, rating) -%}
+<tr>
+    <td>{{ i18n.t(label) }}</td>
+    <td class="td_{{ rating.value }}">
+        <span class="fm-skill-value">{{ rating.value }}</span>
+        {%- if let Some(tooltip) = player.skills.explanation -%}
+            {%- if rating.direction > 0 -%}
+            <span class="fm-skill-up" role="img" aria-label="{{ i18n.t("skill_increased") }}" aria-describedby="skill-period" title="{{ tooltip }}">↑</span>
+            {%- else if rating.direction < 0 -%}
+            <span class="fm-skill-down" role="img" aria-label="{{ i18n.t("skill_decreased") }}" aria-describedby="skill-period" title="{{ tooltip }}">↓</span>
+            {%- endif -%}
+        {%- endif -%}
+    </td>
+</tr>
+{%- endmacro %}

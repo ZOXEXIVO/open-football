@@ -59,11 +59,23 @@ Each perimeter hoarding SHALL display a lockup of a mark (initials in a rounded 
 - **THEN** the board is shown as a plain colored panel with no advertising, rather than an empty or corrupted texture
 
 ### Requirement: Goal netting visibly moves and reads as cord, not a flat sheet
-The netting behind each goal SHALL be textured as a grid of cords rather than a flat translucent sheet, drawn thicker than a net's true scale and softened at the edges so that camera movement and ball deformation of the net mesh are visible as motion.
+
+Both goals SHALL show a continuous grid of softly edged, off-white cords with open spaces between them. At rest the spacing between adjacent cords SHALL be approximately 12 cm across the back, sides and sloping roof. Cords SHALL have enough apparent thickness to remain visible during play, with a shaded profile and small, distinct joins at close range. The pattern SHALL stay attached to the net as it stretches and recovers.
+
+#### Scenario: Looking through the back and side of a goal
+- **WHEN** a close camera looks through the back of either goal and moves around a corner towards the side and roof
+- **THEN** roughly 60 openings span the width of the back, with similarly spaced strands on the other faces and continuous edging at their joins
+- **AND** crossings have visible relief, the centres of the openings are clear and the ball and players remain visible through overlapping faces
+
+#### Scenario: The broadcast camera pans and pulls away
+- **WHEN** the camera moves from a close oblique view to normal broadcast distance and then to a wide view
+- **THEN** the net remains distinct from the white frame and play remains legible through it
+- **AND** finer strands soften smoothly as they become too small to resolve, without flashing, crawling dots, moving bands or a solid veil
 
 #### Scenario: The ball strikes the net
 - **WHEN** the goal net deforms after a shot
-- **THEN** the cord pattern on the net's surface shows the deformation moving, rather than an unchanging flat translucent plane
+- **THEN** nearby cords curve around the ball, their crossings move with the pocket and the openings change shape as the ripple passes
+- **AND** the pattern returns to its original alignment after release and settling, without sliding across the net or separating at a seam
 
 ### Requirement: Turf is painted as a mown lawn with visible mowing stripes
 Healthy turf SHALL show dense, individually oriented grass blades, most laid flat by mowing, with some upright blades and scattered pale cut tips. Where mowing reverses between passes, the pitch SHALL show alternating light and dark bands. A plain field SHALL retain directional grass texture without imposed bands. Blade relief, cut tips, worn areas and paint edges SHALL remain fixed to the turf and resolve smoothly with distance.

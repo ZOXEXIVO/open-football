@@ -43,8 +43,12 @@ impl Football {
         Ok(football)
     }
 
+    pub(crate) fn centre(drawn: Vec3) -> Vec3 {
+        drawn + Vec3::Y * Actors::BALL_RADIUS
+    }
+
     pub fn place(&mut self, drawn: Vec3, rotation: Quat) {
-        let centre = drawn + Vec3::Y * Actors::BALL_RADIUS;
+        let centre = Self::centre(drawn);
         let model = Mat4::from_scale_rotation_translation(
             Vec3::splat(Actors::BALL_RADIUS),
             rotation,
