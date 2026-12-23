@@ -2119,6 +2119,43 @@ mod unit_week_tests {
     }
 
     #[test]
+    fn two_weeks_cover_a_wingers_weaknesses() {
+        use SkillKey::*;
+        let pos = PlayerPositionType::AttackingMidfielderLeft;
+        let mut p = unit_player(pos);
+        p.skills = PlayerSkills::flat_for_ability(130);
+        p.skills.technical.tackling = 2.;
+        p.skills.technical.marking = 3.;
+        p.skills.technical.heading = 3.;
+        p.skills.mental.positioning = 3.;
+        p.skills.physical.strength = 5.;
+        let fixtures = saturdays(2);
+        let coach = StaffStub::build();
+        let mut reps = [0.; SkillKey::ALL.len()];
+        let date = fixtures[0].and_hms_opt(10, 0, 0).unwrap();
+        for session in attended(pos, &fixtures, fixtures[0].succ_opt().unwrap(), fixtures[2]) {
+            let w = PlayerTraining::train(&p, &coach, &session, date, 0.5)
+                .effects
+                .work;
+            for key in SkillKey::ALL {
+                reps[key.idx()] += w.reps(key);
+            }
+        }
+        for key in [
+            Tackling,
+            Marking,
+            Heading,
+            Positioning,
+            Strength,
+            Finishing,
+            Crossing,
+        ] {
+            assert!(reps[key.idx()] > 0., "{key:?}");
+        }
+        assert!(reps[GkAerialReach.idx()..].iter().all(|&n| n == 0.));
+    }
+
+    #[test]
     fn a_midfielders_one_match_week() {
         let week = one_week(PlayerPositionType::MidfielderCenter);
         let craft = count(&week, TrainingType::Passing)

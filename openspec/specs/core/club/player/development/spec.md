@@ -11,9 +11,11 @@ take back, and the record of every change by source.
 
 The ordinary ceiling for each attribute SHALL be the player's blueprint weight for that attribute multiplied by a base level. That base level SHALL be the level at which his blueprint scores `held_share × PA` for his position. The held share SHALL start from the maturity of the attribute's family at his fractional age, read at his own pace of maturing. Experience earned in well-prepared appearances MAY bring that family toward maturity sooner, up to full maturity. The system SHALL then reduce the share by the family's match-only share in proportion to the football he has not banked.
 
-For an existing technical or goalkeeping skill that starts above the ordinary ceiling in a developing profile, the system SHALL also account for the player's starting level. Where his potential and mature profile allow improvement, subsequent maturation and banked football SHALL open room above that starting level without requiring the ordinary ceiling to catch up first. The adjustment SHALL be bounded by the player's own mature target and converge with the ordinary ceiling at full maturity and full football. It SHALL preserve the advantage of banked football. A player's registration, transfer, loan, birthday or season rollover SHALL NOT reset his starting level.
+For an existing technical skill, goalkeeping skill or mental skill listed below that starts above the ordinary ceiling in a developing profile, the system SHALL also account for the player's starting level. Where his potential and mature profile allow improvement, subsequent maturation and banked football SHALL open room above that starting level without requiring the ordinary ceiling to catch up first. The adjustment SHALL be bounded by the player's own mature target and converge with the ordinary ceiling at full maturity and full football. It SHALL preserve the advantage of banked football. A player's registration, transfer, loan, birthday or season rollover SHALL NOT reset his starting level.
 
-Past the age ageing starts, each attribute's ceiling SHALL carry that attribute's own retention at his care, in place of its family's mean. A ceiling for a present attribute SHALL be clamped to 1..20. A ceiling change alone SHALL NOT change a technical or goalkeeping skill. An absent attribute SHALL stay absent.
+Past the age ageing starts, each attribute's ceiling SHALL carry that attribute's own retention at his care, in place of its family's mean. A ceiling for a present attribute SHALL be clamped to 1..20. A ceiling change alone SHALL NOT change a technical, goalkeeping or mental skill. An absent attribute SHALL stay absent.
+
+The eligible mental skills SHALL be Anticipation, Composure, Concentration, Decisions, Off the Ball, Positioning, Teamwork and Vision. The adjustment SHALL preserve the player's own order of strengths within the family when setting targets. Aggression, Bravery, Determination, Flair, Leadership and Work Rate SHALL retain their existing sources of learning and SHALL receive no extra opening or practice allowance.
 
 #### Scenario: A teenager's mind trails his peak
 - **WHEN** ceilings are computed for a PA 180 central midfielder who is a regular starter, at 17½ and at 28½
@@ -30,11 +32,16 @@ Past the age ageing starts, each attribute's ceiling SHALL carry that attribute'
 
 #### Scenario: A transfer cannot renew an initial advantage
 - **WHEN** identical young defenders receive the same dated work and football, and one changes club and returns on loan with no change of position or training focus
-- **THEN** their technical ceilings and skill changes agree within rounding throughout both moves
+- **THEN** their technical and eligible mental ceilings and skill changes agree within rounding throughout both moves
 
 #### Scenario: A mature specialist with no remaining room
 - **WHEN** a skill already meets or exceeds its mature target and the player continues to practise it
 - **THEN** the adjustment gives no further growth and does not cut the skill
+
+#### Scenario: The keeper reads play better than the ordinary age limit suggests
+- **WHEN** a fit 20-year-old keeper opens with Decisions 12, an ordinary limit below 12, a mature target of 14 and at least 15 ability points in reserve, and plays 34 full matches at their level with weekly Decisions work
+- **THEN** Decisions stays 12 at creation and gains at least 0.10 over the year even if the ordinary limit remains below 12
+- **AND** an identical keeper without work stays at 12 despite any change to the limit
 
 ### Requirement: Matches open the last share of each age
 
@@ -213,13 +220,10 @@ An individual training plan SHALL tilt the blueprint toward its attribute by a b
 
 ### Requirement: Attributes grow from the work done on them
 
-An attribute SHALL grow only from work:
-- training sessions that practise it;
-- match football in a position that uses it;
-- for the physical and explosive families, the maturing of a body that is still growing.
+The only sources of an attribute increase SHALL be sessions that practise it, match football in a position that uses it, physical maturation of a growing body for physical and explosive attributes, and an actual mentoring interaction for Determination. Mentoring SHALL only affect Determination among the visible skills. Its signed change SHALL respect the player's present attributes, the 1–20 scale and potential. A positive change SHALL respect remaining room and neither direction SHALL overshoot the mentor's value.
 
 Work SHALL count for more at a more plastic age, from a better session, and for a more professional, more ambitious
-and fresher player. The same work SHALL move players of different potential by the same share of their own range.
+and fresher player. Work SHALL be measured against the player’s own skill range. The pace of improvement under sustained excellent work SHALL depend on remaining ability as specified below.
 Growth SHALL slow as an attribute nears its ceiling and stop at it. An attribute a player does not have (zero) SHALL
 stay absent.
 
@@ -244,6 +248,15 @@ stay absent.
 #### Scenario: An outfielder's goalkeeping stays absent
 - **WHEN** an outfielder whose goalkeeping attributes are zero trains for a season
 - **THEN** they are still zero
+
+#### Scenario: A mentor shapes determination
+- **WHEN** a compatible mentor with higher Determination helps a player with room to improve it
+- **THEN** the actual gain is positive and recorded exactly once under mentoring, with zero minutes or practice added
+- **AND** a later influence toward a lower value records the actual negative change, leaving unrelated skills untouched
+
+#### Scenario: A capped or missing skill
+- **WHEN** mentoring would increase an absent Determination or push skill-derived current ability above potential
+- **THEN** the absent attribute remains absent and only an affordable change to a present attribute may be recorded
 
 ### Requirement: Football is banked for a career, by how well it fits him
 
@@ -391,7 +404,9 @@ Every age-dependent quantity in development SHALL be continuous in fractional ag
 ### Requirement: A player's development can be read back
 
 For the current season and the one before, the system SHALL keep each player's attribute change by source (sessions,
-matches, maturation, ageing, lay-off) and by family, the football he banked, and how well that football fitted him.
+matches, maturation, ageing, lay-off and mentoring) and by family, the football he banked, and how well that football fitted him.
+
+For each present lasting skill the system SHALL also provide its net change from a known opening value in the current development year and the actual start date of that comparison. The year starts on 1 July. A player first observed later SHALL use that later date. A move, a new training focus or a loan return SHALL preserve that comparison. A new year SHALL start a fresh comparison independently of the career's original starting levels. Missing evidence SHALL remain unknown.
 
 #### Scenario: A season adds up
 - **WHEN** a season ends
@@ -401,6 +416,11 @@ matches, maturation, ageing, lay-off) and by family, the football he banked, and
 #### Scenario: An unused player
 - **WHEN** a squad player trains all season and plays no match
 - **THEN** his record shows growth from sessions and none from matches
+
+#### Scenario: A change of club and a new development year
+- **WHEN** a player's Decisions moves from 12.10 to 12.30 before a loan and to 12.40 at the borrower by 30 June
+- **THEN** the net change since the comparison began is +0.30 within rounding
+- **AND** the next year's comparison starts before the first change of that year and leaves the previous year's source totals intact
 
 ### Requirement: A world's players start with the careers they have had
 
@@ -465,16 +485,16 @@ read among players in club squads with potential of 110 or more, by position gro
 
 ### Requirement: Remaining development is available throughout a career
 
-The opening adjustment and practice rule SHALL be available to all players with work and remaining room regardless of age, origin and squad. They SHALL respect the plasticity, retention, potential and maturity of the individual. Neither adjustment SHALL change the unaided physical maturation or the mental development curve.
+The opening adjustment and practice rule SHALL be available to all players with work and remaining room regardless of age, origin and squad. They SHALL respect the plasticity, retention, potential and maturity of the individual. They SHALL apply to the eight eligible mental skills as well as technical and goalkeeper skills. The existing base maturation curves, unaided physical maturation and individual ageing rules SHALL remain in force. A player SHALL gain no mental skill from the passage of time alone.
 
 #### Scenario: An established player earns another chance to improve
 - **WHEN** a player in his prime or a veteran has room under his retained target, remaining potential and useful football
-- **THEN** his technical or goalkeeping skills can respond to the work at his own plasticity
+- **THEN** his technical, goalkeeping or eligible mental skills can respond to the work at his own plasticity
 - **AND** reaching an age boundary does not grant, reset or withdraw credit
 
 ### Requirement: Practice can consolidate football already earned
 
-Targeted sessions SHALL be able to use a bounded portion of the extra room that a player's football has already opened in a technical or goalkeeping skill. Only football SHALL unlock that extra room. Where football opens additional room, the maximum reachable through practice alone SHALL remain below the full match ceiling. The same football SHALL NOT be banked twice. The player's record SHALL attribute each gain to the work that produced it.
+Targeted sessions SHALL be able to use a bounded portion of the extra room that a player's football has already opened in a technical, goalkeeping or eligible mental skill. Only football SHALL unlock that extra room. Where football opens additional room, the maximum reachable through practice alone SHALL remain below the full match ceiling. The same football SHALL NOT be banked twice. The player's record SHALL attribute each gain to the work that produced it.
 
 #### Scenario: A midfielder practises a pass between matches
 - **WHEN** a young midfielder with banked football is above his training limit for a player who never played, below his practice limit with that football and below his potential, and attends a passing drill
@@ -484,6 +504,11 @@ Targeted sessions SHALL be able to use a bounded portion of the extra room that 
 - **WHEN** a keeper with no football banked reaches the handling ceiling available without games and keeps training
 - **THEN** handling remains at that ceiling until age or football opens more room
 - **AND** a player who neither trains nor plays gains no technical or goalkeeping points
+
+#### Scenario: A defender consolidates positioning
+- **WHEN** a defender has earned extra room for Positioning, is above the no-match limit and below the resulting practice limit, has potential remaining and attends a positioning drill
+- **THEN** Positioning improves from the session, the player's minutes and banked football are unchanged, and the session cannot reach the full match limit
+- **AND** a drill with no Positioning work gives no direct Positioning gain
 
 ### Requirement: Young regulars develop their position's skills
 
@@ -527,3 +552,115 @@ A player SHALL be able to reach his potential in his skill-derived ability with 
 - **WHEN** identical players start in a weaker competition with different coaching and facilities
 - **THEN** players can make substantial progress there and better training accelerates it
 - **AND** playing regularly there can outperform training without playing at a large club
+
+### Requirement: Relevant mental skills respond to sustained practice and playing time
+
+The controlled comparison SHALL use the five existing country samples (764, 765, 771, 776 and 798) at 1 August 2026, seed 17 except 29 for 798. Include recorded squad players aged 17–22 whose potential exceeds opening skill-derived ability by at least 15. Select each player's highest positively weighted, present eligible mental skill in the opening position, resolving ties by the last skill in registry order. For the response test keep selected skills below 18 with at least 0.50 points of room to the original opening mature target before rebalancing weak skills. Fix eligibility before comparing treatments and report all exclusions.
+
+With weekly practice and 34 full matches per year at a fitting standard, at least 75% of each of the outfielder and keeper samples SHALL gain 0.10 raw points in year one and at least 85% SHALL gain 0.25 by year four. Each group's first-year median gain SHALL exceed the medians for identical practice with 15 minutes or zero minutes per game. Existing technical, goalkeeping, injury, ageing, role identity and potential limits SHALL still apply.
+
+#### Scenario: First-year gains survive a static rating
+- **WHEN** the selected skill rises from 12.20 to 12.35 over the first year
+- **THEN** it counts toward the 0.10 target with zero whole-rating change, regardless of any change in overall ability
+
+#### Scenario: Experience in the late twenties
+- **WHEN** a fit 27-year-old midfielder has a point of room under both applicable Decisions limits and ample potential and receives suitable minutes and decision-making work for a season
+- **THEN** Decisions increases while the same player without this work or football earns no Decisions gain
+- **AND** the development rules still allow speed to fall while judgement improves
+
+### Requirement: Weak skills can benefit from substantial remaining potential
+
+The initial blueprint SHALL allow a low, present skill used by the opening position to benefit from the remaining gap between skill-derived ability and PA. Support SHALL taper with the size of that gap and the opening strength. The adjustment SHALL preserve PA, the order of targets within families, the absence of missing skills and the existing exclusion of less trainable mental attributes. It SHALL NOT give an immediate gain, increase the global learning rate or reset on a move or a change of focus. Actual changes retain the existing sources and scale.
+
+#### Scenario: An isolated weakness at high potential
+- **WHEN** copies of the 72 ideal PA 200 prospects start at age 18 with just their positional skill or just Decisions set to 5 before projecting their targets
+- **THEN** the median difference in personal bests, paired by player against the original projection, is at least two displayed points in each selected skill under sustained ideal work
+- **AND** a mental plan can improve Decisions further while the full profile remains limited by PA
+
+#### Scenario: A uniformly weak profile and an exhausted profile
+- **WHEN** all present lasting skills start at 5 or the player has no potential left
+- **THEN** no blanket bonus is added to the existing profile and no ability is granted at creation
+
+### Requirement: Remaining ability sets a sustainable pace
+
+Under excellent training and fitting full matches the sustainable rate of earned progress SHALL rise with the gap between PA and current ability scored from actual skills. It SHALL be bounded even for the largest gaps and taper as the player approaches PA. The gap SHALL NOT grant any work, unlock a skill, change PA, or replace the need for good coaching, fitness, aptitude and appropriate football. Repeated work on the same day SHALL share this limit. A season boundary, move or prolonged period without work SHALL NOT allow a season of progress to be stored for later.
+
+#### Scenario: An outstanding prospect still takes years
+- **WHEN** the fixed ideal panel at PA 200 starts at skill-derived CA 55, 90, 110 or with all present lasting skills at 5
+- **THEN** after one season all gain at most 30 CA and remain below CA 140
+- **AND** these players keep developing across multiple seasons under those conditions
+
+#### Scenario: Comparable players have different potential
+- **WHEN** the same 72 ideal profiles at CA 110 receive PA 125, 150, 175 and 200 with no other changes
+- **THEN** each increase in potential increases the median paired first-season gain
+- **AND** only actual attribute gains count, including when recorded CA is stale
+
+### Requirement: Exceptional careers keep distinct peaks
+
+The system SHALL allow exceptional careers to realise potential through work while preserving different peak ages. For the fixed ideal careers followed from 18 through 36, at least 80% of keepers and 80% of outfielders SHALL reach their potential in rounded skill-derived ability. Compute one peak age per player as the median age of all weekly readings tied for their best rounded ability. The median of those ages SHALL fall between 26 and 31 for the outfield group and between 27 and 34 for keepers, with the keeper median at least one year later. Each group's individual peak ages SHALL span more than one completed age. These are cohort checks. No player SHALL be awarded, denied or held at an ability by a calendar deadline.
+
+The ideal panel SHALL use seed 17, eight profiles per position at each PA of 100, 150 and 200 for the existing nine career positions, neutral maturation timing and an opening ability of 55% of potential rounded to the nearest point. Each player SHALL start every senior game at their current standard, train with coaching 20 and full facilities, have professionalism and ambition 20, receive rating 8 and miss no work through random injury. These inputs are for the controlled comparison only.
+
+#### Scenario: A regular can peak below potential
+- **WHEN** a player reaches a best weekly ability of 149 against potential 150 and subsequently declines
+- **THEN** the player's peak is 149 and the career has no date at potential
+
+#### Scenario: Goalkeepers develop later without a forced birthday
+- **WHEN** the ideal and ordinary careers are compared by position
+- **THEN** the keeper group reaches its best weeks later in each comparison and the established ordinary-career bounds still hold
+- **AND** training alone, time on the bench and prolonged injury retain their existing disadvantages
+
+### Requirement: The lowest trainable ratings earn the most from comparable work
+
+Development SHALL give the greatest gain in raw skill points to the lowest present trainable ratings when useful work, ability remaining, plasticity and room to grow are comparable. The advantage SHALL diminish as the skill improves and be absent at 16 and above. It SHALL apply to outfield technique, keeper craft, the eight eligible judgement skills and trained physical and explosive skills. It SHALL NOT give extra growth to the other six mental skills, change unaided maturation or slow ageing.
+
+Where the player has potential remaining, an isolated weakness below 6 SHALL be able to earn early gains from actual practice even with a small or zero positional weight. The player's own strengths and remaining ability SHALL bound the room opened. A zero-weight attribute SHALL receive no match work in a position that does not use it. Changing a ceiling, loading a player, switching plans, a move or a season boundary SHALL NOT award points or restart development.
+
+#### Scenario: Learning the basics takes priority
+- **WHEN** three technical skills at 3, 5 and 15 receive equal positive practice with two points of usable room apiece, equal plasticity and enough potential that no gain reaches a limit
+- **THEN** the gain at 3 is greater than the gain at 5, which is greater than the positive gain at 15
+- **AND** exchanging the skills' names while holding those conditions equal preserves this ordering
+
+#### Scenario: A full-back learns Long Throws through practice
+- **WHEN** a fit 18-year-old full-back with Long Throws 3, Crossing 15, at least 40 ability points remaining and no positional weight for Long Throws receives 52 weekly crossing sessions of 60 minutes at moderate intensity and normal quality, with no individual plan
+- **THEN** Long Throws gains at least 0.10 from sessions, without changing its ability weight
+- **AND** a copy playing only in that position without practice gains nothing in Long Throws
+
+#### Scenario: No automatic correction
+- **WHEN** a skill is absent, has no applicable work, or already meets its applicable limit, or the player's scored ability has reached potential
+- **THEN** the new rules grant no gain to that skill even if its rating is the lowest
+- **AND** zero-weight practice alone cannot bypass exhaustion of potential
+
+### Requirement: Regular development improves several weaknesses together
+
+A player SHALL be able to narrow several large gaps under an ordinary training schedule while continuing to improve strengths. The comparison SHALL use raw changes within the same player, including the actual effects of positional emphasis, ceilings and the potential budget. The rules SHALL preserve target order within families, the existing bounds on ability and peak timing, and the benefits of playing and specialising. No individual match SHALL guarantee a gain.
+
+For the following one-year checks use the ordinary daily career calendar, average coaching (11) and facilities (0.50), starting every scheduled game in the opening position at a fitting standard, rating 7 and no missed work through injury. Use seed 17, no individual focus and the session mix generated for that role. The numerical thresholds are acceptance checks on fixed careers.
+
+#### Scenario: The reported winger develops both sides of his game
+- **WHEN** the recorded 1 August 2026 opening profile of player 2000487699 starts with Tackling 2, Marking 3, Heading 3, Positioning 3 and Dribbling 14, and a second copy starts with Dribbling 15 and the same potential, each projected from its own opening skills
+- **THEN** after one year each copy reaches at least 4 in Marking and gains more raw points in Marking than in Dribbling
+- **AND** Tackling, Heading and Positioning each gain at least 0.10, Dribbling also improves and remains above all four
+
+#### Scenario: A keeper develops across three areas
+- **WHEN** a fit 18-year-old keeper of potential 150 with goalkeeper Passing 3, Positioning 4 and Strength 5, all other present lasting keeper, mental and physical skills at 11, neutral timing and median character follows the same schedule
+- **THEN** each of the three weak skills gains at least 0.10 in the first year, with positive session work in each
+- **AND** the keeper retains stronger Handling than goalkeeper Passing, and no gain is credited to generic outfield passing for keeper practice
+
+#### Scenario: Progress still fits the player
+- **WHEN** the same profiles continue for four years or move club with identical work and no role change
+- **THEN** no present skill leaves the 1–20 scale, skill-derived ability stays within potential and transfers alone make no difference
+- **AND** the reported player's Dribbling remains above Marking and the keeper's Handling remains above goalkeeper Passing
+
+### Requirement: Well-rounded growth extends across recorded careers
+
+The ordinary schedule above SHALL also be tested on recorded squad players aged 17–22 with at least 15 points between potential and opening skill-derived ability in the five existing country samples on 1 August 2026. Use seed 17 for 764, 765, 771 and 776 and seed 29 for 798. Compare the same opening sets of present skills below 6 and from 14 to below 17 within each practice group. Include zero-weight skills and retain players whose weak skills never receive work or never have room.
+
+#### Scenario: Strengths and weaknesses share a season
+- **WHEN** the players with both sets in a group complete one year of ordinary training and regular play
+- **THEN** the median per-player difference between mean weak gain and mean strong gain is positive for outfield technique, keeper skills, judgement and physical skills separately
+- **AND** the comparison reports the size of each group and the two gains separately
+
+#### Scenario: Several technical weaknesses respond
+- **WHEN** outfield players in that comparison start with three or more weak technical skills and at least one technical strength
+- **THEN** at least half improve three or more of those weak skills by at least 0.10 raw points each in the first year

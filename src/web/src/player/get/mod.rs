@@ -1,12 +1,12 @@
 pub mod routes;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::player::competition::PlayerCompetitionLabel;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
 use crate::shared::potential_stars::{PotentialStarsView, StarRating};
 use crate::shared::slug::{PlayerPage, PlayerSlug};
-use crate::views::{MenuSection, SubTitleFlag};
+use crate::views::{ContractTeam, MenuSection, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, Query, State};
@@ -116,7 +116,7 @@ pub struct PlayerViewModel {
     pub id: u32,
     pub contract: Option<PlayerContractDto>,
     pub age: u8,
-    pub team_slug: String,
+    pub contract_team: Option<ContractTeam>,
     pub team_name: String,
     pub country_slug: String,
     pub country_code: String,
@@ -1000,7 +1000,7 @@ impl PlayerViewModel {
                 .as_ref()
                 .map(PlayerContractDto::from_contract),
             age: player.age(now),
-            team_slug: team.slug.clone(),
+            contract_team: ContractTeam::for_club(data, team.club_id),
             team_name: team.name.clone(),
             country_slug,
             country_code,
@@ -1042,7 +1042,7 @@ impl PlayerViewModel {
             id: player.id,
             contract: None,
             age: player.age(now),
-            team_slug: String::new(),
+            contract_team: None,
             team_name: String::new(),
             country_slug,
             country_code,

@@ -26,6 +26,9 @@ use std::cmp::Reverse;
 #[cfg(test)]
 mod audit;
 
+#[cfg(any(test, feature = "profile-census"))]
+mod trace;
+
 mod role_ages;
 
 pub use role_ages::RoleAgeTable;
@@ -618,12 +621,17 @@ struct SkillAgeProfile {
     mental_mean: f32,
     physical_mean: f32,
     technical_noise: f32,
+    technical_taper: f32,
     mental_noise: f32,
     physical_noise: f32,
     spread: f32,
 }
 
 impl SkillAgeProfile {
+    fn recorded(ca: u8, age: u32) -> Self {
+        Self::for_age(ca, age, (f32::from(ca) / 200.).clamp(0.05, 1.))
+    }
+
     fn for_age(target_ca: u8, age: u32, rep_factor: f32) -> Self {
         // Target CA drives current skill level; `skill_cap` is the hard
         // per-skill ceiling (age-based for procedural players, open for
@@ -677,6 +685,7 @@ impl SkillAgeProfile {
             mental_mean: ca_skill_target * mental_age_ratio,
             physical_mean: ca_skill_target * physical_age_ratio,
             technical_noise,
+            technical_taper: if age <= 18 { 1.75 } else { 0.0 },
             mental_noise: base_noise * 0.5,
             physical_noise: base_noise * 1.3,
             // Spread is set so high-weight attributes lift well above the
@@ -703,7 +712,14 @@ impl SkillAgeProfile {
                 SkillGroup::MatchReadiness => continue,
             };
             let pos_mean = group_mean + (weights[i] - 1.0) * self.spread;
-            let base = pos_mean + rng.normal() * noise;
+            // The common CA fit amplifies the wider youth distribution.
+            // Bound just its residual, preserving the role mean, draw order
+            // and the slope near the centre of the distribution.
+            let mut draw = rng.normal();
+            if i <= SK_TECHNIQUE && self.technical_taper > 0. {
+                draw /= (1. + self.technical_taper * draw * draw).sqrt();
+            }
+            let base = pos_mean + draw * noise;
             skills[i] = (base * AgeCurve::peak_modifier(i, age)).clamp(1.0, 20.0);
         }
         skills
@@ -1138,8 +1154,7 @@ impl PlayerGenerator {
         let mut skills = Self::generate_skills(
             primary_position,
             age,
-            rep_factor,
-            target_ca,
+            SkillAgeProfile::for_age(target_ca, age, rep_factor),
             continent_id,
             country_code,
             AgeCurve::skill_cap(age),
@@ -1247,15 +1262,12 @@ impl PlayerGenerator {
     fn generate_skills(
         primary_position: PlayerPositionType,
         age: u32,
-        rep_factor: f32,
-        target_ca: u8,
+        profile: SkillAgeProfile,
         continent_id: u32,
         country_code: &str,
         skill_cap: f32,
         rng: &mut HydrationRng,
     ) -> PlayerSkills {
-        let profile = SkillAgeProfile::for_age(target_ca, age, rep_factor);
-
         let bucket = PositionType::from_player_position(primary_position);
         let mut pos_w = PositionWeights::for_position(primary_position);
         let archetype_roll = rng.f32();
@@ -1848,7 +1860,7 @@ impl PlayerGenerator {
             record,
             age,
             primary,
-            record_ca,
+            SkillAgeProfile::recorded(record_ca, age),
             potential_ability,
             continent_id,
             country_code,
@@ -1897,22 +1909,19 @@ impl PlayerGenerator {
         .build()
     }
 
-    fn hydrate_skills(
+    fn estimate(
         record: &OdbPlayer,
         age: u32,
         primary: PlayerPositionType,
-        record_ca: u8,
-        potential_ability: u8,
+        profile: SkillAgeProfile,
         continent_id: u32,
         country_code: &str,
         rng: &mut HydrationRng,
     ) -> PlayerSkills {
-        let rep_factor = (record_ca as f32 / 200.0).clamp(0.05, 1.0);
         let mut skills = Self::generate_skills(
             primary,
             age,
-            rep_factor,
-            record_ca,
+            profile,
             continent_id,
             country_code,
             ODB_SKILL_CAP,
@@ -1923,6 +1932,29 @@ impl PlayerGenerator {
             record.height,
             record.weight,
             matches!(primary, PlayerPositionType::Goalkeeper),
+        );
+        skills
+    }
+
+    fn hydrate_skills(
+        record: &OdbPlayer,
+        age: u32,
+        primary: PlayerPositionType,
+        profile: SkillAgeProfile,
+        potential_ability: u8,
+        continent_id: u32,
+        country_code: &str,
+        rng: &mut HydrationRng,
+    ) -> PlayerSkills {
+        let record_ca = record.current_ability.min(200);
+        let mut skills = Self::estimate(
+            record,
+            age,
+            primary,
+            profile,
+            continent_id,
+            country_code,
+            rng,
         );
         // Generation above runs regardless, so the random stream — and every
         // record without attributes — hydrates exactly as before.
@@ -3860,6 +3892,44 @@ mod generator_validation_tests {
     }
 
     #[test]
+    fn young_squad_profiles_keep_their_draws_and_country_bias() {
+        let generate = |seed, code: &str, original| {
+            let mut rng = HydrationRng::from_seed(seed);
+            let mut profile = SkillAgeProfile::for_age(100, 16, 0.5);
+            if original {
+                profile.technical_taper = 0.;
+            }
+            // Compare the raw draws before the existing affinities let
+            // finishing influence composure, dribbling influence agility, etc.
+            let raw = profile.roll(16, &[1.; SKILL_COUNT], &mut HydrationRng::from_seed(seed));
+            let skills = PlayerGenerator::generate_skills(
+                PlayerPositionType::AttackingMidfielderLeft,
+                16,
+                profile,
+                3,
+                code,
+                AgeCurve::skill_cap(16),
+                &mut rng,
+            );
+            (skills, raw, rng.f32())
+        };
+        let mut country_lift = 0.;
+        let mut range = (20_f32, 0_f32);
+        for seed in 0..100 {
+            let (_, before, old) = generate(seed, "br", true);
+            let (after, revised, new) = generate(seed, "br", false);
+            let (other, _, _) = generate(seed, "cl", false);
+            assert_eq!(old, new);
+            assert_eq!(before[14..], revised[14..]);
+            let v = after.technical.dribbling;
+            range = (range.0.min(v), range.1.max(v));
+            country_lift += v - other.technical.dribbling;
+            assert!(v <= AgeCurve::skill_cap(16));
+        }
+        assert!(country_lift > 50. && range.1 - range.0 > 2.);
+    }
+
+    #[test]
     fn country_code_casing_matches_consumers() {
         // The country_bias / language / PhysicalProfile lookups all match
         // on lowercase. `CountryLoader::code_for_id` MUST return lowercase
@@ -4061,7 +4131,13 @@ mod generator_validation_tests {
             for seed in 0..300 {
                 let mut rng = HydrationRng::from_seed(seed);
                 let mut skills = PlayerGenerator::generate_skills(
-                    position, 26, 0.75, 140, 1, "it", 20.0, &mut rng,
+                    position,
+                    26,
+                    SkillAgeProfile::for_age(140, 26, 0.75),
+                    1,
+                    "it",
+                    20.0,
+                    &mut rng,
                 );
                 SkillRescaler::to_target_ca(&mut skills, position, 140);
                 assert_eq!(skills.calculate_ability_for_position(position), 140);
@@ -4408,6 +4484,7 @@ mod ability_fitting_tests {
 #[cfg(test)]
 mod odb_hydration_tests {
     use super::*;
+    use crate::DatabaseLoader;
     use crate::loaders::PlayersOdb;
     use crate::loaders::{OdbContract, OdbLoan};
     use std::collections::HashMap;
@@ -4978,7 +5055,7 @@ mod odb_hydration_tests {
     fn recorded_ca_matches_visible_skills_across_the_scale() {
         let data = empty_data();
         for code in ["GK", "DC", "DL", "WBR", "DM", "MC", "AML", "AMC", "ST"] {
-            for ca in [1, 10, 20, 60, 100, 150, 195, 200] {
+            for ca in 1..=200 {
                 let r = record(555_003, ca, ca as i16, vec![(code, 20)]);
                 let p = PlayerGenerator::generate_from_odb(&r, 1, "it", &data);
                 assert_eq!(p.player_attributes.current_ability, ca, "{code}");
@@ -4990,6 +5067,110 @@ mod odb_hydration_tests {
                 assert_eq!(p.player_attributes.potential_ability, ca, "{code}");
             }
         }
+    }
+
+    #[test]
+    fn technical_residual_preserves_the_stream_fit_and_overlay() {
+        let trials = |r: &OdbPlayer, pos, age, pa, continent, code: &str| {
+            let run = |original| {
+                let mut rng = HydrationRng::from_seed(r.id.into());
+                let mut profile = SkillAgeProfile::recorded(r.current_ability, age);
+                if original {
+                    profile.technical_taper = 0.;
+                }
+                let skills = PlayerGenerator::hydrate_skills(
+                    r, age, pos, profile, pa, continent, code, &mut rng,
+                );
+                (skills, rng.f32())
+            };
+            let (before, a) = run(true);
+            let (after, b) = run(false);
+            assert_eq!(a, b);
+            assert_eq!(
+                before.physical.match_readiness,
+                after.physical.match_readiness
+            );
+            assert!(after.calculate_ability_for_position(pos) <= pa);
+            (before, after)
+        };
+        use PlayerPositionType::*;
+        let db = DatabaseLoader::load();
+        let players = db.players_odb.as_ref().unwrap();
+        let raipan = players.records().find(|r| r.id == 2000588349).unwrap();
+        let country = db.club_by_id(raipan.club_id).unwrap().country_id;
+        let location = db.countries.iter().find(|c| c.id == country).unwrap();
+        let (old, new) = trials(
+            raipan,
+            AttackingMidfielderLeft,
+            16,
+            123,
+            location.continent_id,
+            &location.code,
+        );
+        assert!((old.technical.crossing - 18.38274).abs() < 0.0001);
+        assert!((old.technical.dribbling - 7.953709).abs() < 0.0001);
+        let t = new.technical;
+        assert!(old.technical.crossing > t.crossing && old.technical.dribbling < t.dribbling);
+        assert!(
+            (1.0..=7.).contains(&(t.crossing - t.dribbling))
+                && t.crossing < 17.
+                && t.dribbling >= 9.
+        );
+        assert_eq!(new.mental.determination, 15.);
+        assert_eq!(
+            new.calculate_ability_for_position(AttackingMidfielderLeft),
+            90
+        );
+        let adzic = players.records().find(|r| r.id == 2000241044).unwrap();
+        let (old, new) = trials(adzic, MidfielderCenter, 20, 152, 1, "it");
+        assert!(old.iter_all().eq(new.iter_all()));
+        assert!(
+            adzic
+                .recorded_skills()
+                .iter_all()
+                .take(36)
+                .eq(new.iter_all().take(36))
+        );
+        assert_eq!(new.calculate_ability_for_position(MidfielderCenter), 133);
+        let mut r = record(596_851, 97, 150, vec![("AML", 20)]);
+        r.attrs = attrs(r#"{"player":{"technical":{"cro":18}}}"#);
+        let (_, skills) = trials(&r, AttackingMidfielderLeft, 16, 150, 1, "it");
+        assert_eq!(skills.technical.crossing, 18.);
+        assert_eq!(
+            skills.calculate_ability_for_position(AttackingMidfielderLeft),
+            97
+        );
+        r.attrs = attrs(r#"{"player":{"goalkeeping":{"ref":13}}}"#);
+        let (before, after) = trials(&r, Goalkeeper, 17, 150, 1, "it");
+        assert_eq!(after.goalkeeping.reflexes, 13.);
+        assert_eq!(before.goalkeeping.handling, after.goalkeeping.handling);
+        r.current_ability = 190;
+        r.attrs = None;
+        let (_, elite) = trials(&r, Striker, 16, 200, 1, "it");
+        assert_eq!(elite.calculate_ability_for_position(Striker), 190);
+        assert!(
+            elite
+                .iter_all()
+                .take(14)
+                .any(|(_, v)| v > AgeCurve::skill_cap(16))
+        );
+    }
+
+    #[test]
+    fn unspecified_ability_comes_from_the_completed_skills() {
+        let mut r = record(740_115, 0, 180, vec![("MC", 20)]);
+        r.birth_date = NaiveDate::from_ymd_opt(WorldStart::utc_today().year() - 16, 1, 1).unwrap();
+        r.attrs = attrs(r#"{"player":{"technical":{"cro":18,"mar":3}}}"#);
+        let p = PlayerGenerator::generate_from_odb(&r, 1, "IT", &empty_data());
+        assert_eq!(
+            p.player_attributes.current_ability,
+            p.skills.calculate_ability_for_position(p.position())
+        );
+        assert_eq!(
+            (p.skills.technical.crossing, p.skills.technical.marking),
+            (18., 3.)
+        );
+        assert_eq!(p.skills.goalkeeping.reflexes, 0.);
     }
 
     #[test]
@@ -5103,6 +5284,78 @@ mod odb_hydration_tests {
 
     fn attrs(json: &str) -> Option<OdbAttrs> {
         Some(serde_json::from_str(json).expect("attrs json"))
+    }
+
+    #[test]
+    fn source_mask_and_replay_are_independent_of_hidden_ratings() {
+        let pos = PlayerPositionType::Goalkeeper;
+        let mut r = record(750_101, 100, 145, vec![("GK", 20)]);
+        for empty in [
+            None,
+            attrs("{}"),
+            attrs(r#"{"player":{"technical":{"cro":0,"dri":21}}}"#),
+        ] {
+            r.attrs = empty;
+            let [source, generated, fitted, overlaid, _] = r.skill_stages(pos, 1, "it");
+            assert!(source.iter_all().all(|(_, v)| v == 0.));
+            assert_eq!(generated.physical.match_readiness, 0.);
+            assert_eq!(fitted.calculate_ability_for_position(pos), 100);
+            assert_eq!(fitted.technical.crossing, overlaid.technical.crossing);
+        }
+        r.attrs = attrs(
+            r#"{"player":{"technical":{"fir":11,"pas":14,"cro":0,"dri":255},"mental":{"det":15}}}"#,
+        );
+        let [source, _, _, overlaid, _] = r.skill_stages(pos, 1, "it");
+        assert_eq!(source.iter_all().filter(|(_, v)| *v > 0.).count(), 5);
+        assert_eq!(
+            r.recorded_skills()
+                .iter_all()
+                .filter(|(_, v)| *v > 0.)
+                .count(),
+            3
+        );
+        assert_eq!(overlaid.goalkeeping.first_touch, 11.);
+        assert_eq!(overlaid.goalkeeping.passing, 14.);
+        let first = r.masked_skills(pos, 145, 1, "it");
+        assert_eq!(r.recorded_skills().technical.passing, 14.);
+        r.attrs = attrs(
+            r#"{"player":{"technical":{"pas":3},"mental":{"det":15},"goalkeeping":{"ref":20}}}"#,
+        );
+        let second = r.masked_skills(pos, 145, 1, "it");
+        assert!(first.iter_all().eq(second.iter_all()));
+        assert!(first.physical.match_readiness > 0.);
+        assert_eq!(
+            r.masked_skills(PlayerPositionType::Striker, 145, 1, "it")
+                .goalkeeping
+                .reflexes,
+            0.
+        );
+    }
+
+    #[test]
+    fn complete_and_sparse_sources_count_only_lasting_attributes() {
+        let players = PlayersOdb::load().unwrap();
+        for (id, count) in [(2000588349, 1), (2000241044, 36)] {
+            let r = players.records().find(|r| r.id == id).unwrap();
+            let source = r.recorded_skills();
+            assert_eq!(
+                source.iter_all().take(36).filter(|(_, v)| *v > 0.).count(),
+                count
+            );
+            assert_eq!(source.physical.match_readiness, 0.);
+            if count == 1 {
+                assert_eq!(source.mental.determination, 15.);
+                assert_eq!(
+                    (source.technical.crossing, source.technical.dribbling),
+                    (0., 0.)
+                );
+            } else {
+                assert_eq!(
+                    (source.technical.marking, source.technical.long_throws),
+                    (4., 5.)
+                );
+            }
+        }
     }
 
     #[test]

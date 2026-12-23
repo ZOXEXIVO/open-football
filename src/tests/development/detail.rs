@@ -79,7 +79,47 @@ impl Evidence {
 }
 
 #[derive(Clone, Copy, Default)]
+struct Allocation {
+    retained: f32,
+    given: f32,
+    received: f32,
+    individual: f32,
+}
+
+impl Allocation {
+    fn add(&mut self, other: Self) {
+        self.retained += other.retained;
+        self.given += other.given;
+        self.received += other.received;
+        self.individual += other.individual;
+    }
+
+    fn delivered(key: SkillKey, reps: f32, delivery: &TrainingDelivery<'_>) -> Self {
+        let fraction = |parts: &[(SkillKey, f32)]| {
+            parts
+                .iter()
+                .find(|(k, _)| *k == key)
+                .map_or(0., |(_, f)| reps * f)
+        };
+        let (change, individual) = match delivery {
+            TrainingDelivery::Academy(_, ordinary) => (reps - ordinary.reps(key), 0.),
+            TrainingDelivery::Squad { attribution, .. } => (
+                fraction(&attribution.redirected),
+                fraction(&attribution.individual),
+            ),
+        };
+        Self {
+            retained: (reps - individual - change.max(0.)).max(0.),
+            given: (-change).max(0.),
+            received: change.max(0.),
+            individual,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct Exposure {
+    allocation: Allocation,
     sessions: Evidence,
     matches: Evidence,
     priced: u32,
@@ -121,6 +161,7 @@ struct Delivery {
     team: Option<u32>,
     planned_match: Option<bool>,
     sessions: u32,
+    specialists: u32,
     quality: f32,
     reps: Skills,
     observations: Observations,
@@ -134,6 +175,7 @@ impl Default for Delivery {
             team: None,
             planned_match: None,
             sessions: 0,
+            specialists: 0,
             quality: 0.,
             reps: [0.; SkillKey::ALL.len()],
             observations: [Exposure::default(); SkillKey::ALL.len()],
@@ -179,18 +221,25 @@ impl TrainingObserver for Practice {
         work: &SessionWork,
         delivery: TrainingDelivery<'_>,
     ) {
-        let place = match delivery {
-            TrainingDelivery::Academy(place) => place,
-            TrainingDelivery::Squad { attribution, .. } => attribution.place,
+        let (place, specialist) = match &delivery {
+            TrainingDelivery::Academy(place, _) => (*place, false),
+            TrainingDelivery::Squad {
+                attribution,
+                specialist_delivered,
+            } => (attribution.place, *specialist_delivered == Some(true)),
         };
         let mut rows = self.0.lock().unwrap();
         let d = rows.entry(p.id).or_default();
         d.day = Some(date);
         d.team = place.team;
         d.sessions += 1;
+        d.specialists += u32::from(specialist);
         d.quality += work.quality();
         for k in SkillKey::ALL {
             d.reps[k.idx()] += work.reps(k);
+            d.observations[k.idx()]
+                .allocation
+                .add(Allocation::delivered(k, work.reps(k), &delivery));
         }
     }
 }
@@ -241,6 +290,7 @@ impl Reading {
     fn add(&mut self, work: &Delivery) {
         for (total, day) in self.observations.iter_mut().zip(&work.observations) {
             total.sessions.add(day.sessions);
+            total.allocation.add(day.allocation);
             total.matches.add(day.matches);
             total.priced += day.priced;
         }
@@ -315,6 +365,13 @@ impl Reading {
                 write!(out, ",{}", observation.priced).unwrap();
                 observation.sessions.write(out);
                 observation.matches.write(out);
+                let a = observation.allocation;
+                write!(
+                    out,
+                    ",{},{},{},{}",
+                    a.retained, a.given, a.received, a.individual
+                )
+                .unwrap();
             }
         }
         writeln!(
@@ -368,13 +425,13 @@ impl Detail {
             periods: run.table(
                 "intervals.txt",
                 "kind start end id age position generated pa family minutes fit sessions matches \
-                 maturation ageing layoff mentoring [key,raw0,raw1,floor0,floor1,reps,practice,limit,target,priced,session_work,match_work] \
+                 maturation ageing layoff mentoring [key,raw0,raw1,floor0,floor1,reps,practice,limit,target,priced,session_work,match_work,retained,given,received,individual] \
                  count flat visible net",
             ),
             training: run.table(
                 "practice.txt",
                 "tick date id team sessions quality_sum academy_minutes planned_match \
-                 team_played appeared_for",
+                 team_played appeared_for specialist_sessions",
             ),
             missing: run.table("issues.txt", "date id reason"),
             before: HashMap::new(),
@@ -444,8 +501,14 @@ impl Detail {
             let appearance = self.today.get(&id).map(|t| t.0);
             writeln!(
                 self.training,
-                "{date} {:?} {id} {:?} {} {} {} {:?} {played:?} {appearance:?}",
-                d.day, d.team, d.sessions, d.quality, d.academy_minutes, d.planned_match
+                "{date} {:?} {id} {:?} {} {} {} {:?} {played:?} {appearance:?} {}",
+                d.day,
+                d.team,
+                d.sessions,
+                d.quality,
+                d.academy_minutes,
+                d.planned_match,
+                d.specialists
             )
             .unwrap();
         }
@@ -464,6 +527,46 @@ impl Detail {
             }
         }
     }
+}
+
+#[test]
+fn transferred_work_is_counted_even_if_the_recipient_is_capped() {
+    use SkillKey::{Crossing, LongThrows};
+    use simulator_core::TrainingType;
+    use simulator_core::club::player::training::observation::SessionAttribution;
+    let attribution = SessionAttribution {
+        place: TrainingPlace::default(),
+        session: TrainingType::Crossing,
+        coach: 1,
+        coach_quality: 1.,
+        individual: vec![(Crossing, 2. / 6.)],
+        redirected: vec![(Crossing, -1. / 6.), (LongThrows, 1.)],
+    };
+    let delivery = TrainingDelivery::Squad {
+        attribution: &attribution,
+        specialist_delivered: None,
+    };
+    let donor = Allocation::delivered(Crossing, 0.06, &delivery);
+    let receiver = Allocation::delivered(LongThrows, 0.01, &delivery);
+    assert!((donor.retained - 0.04).abs() < 1e-7);
+    assert!((donor.individual - 0.02).abs() < 1e-7);
+    assert!((donor.given - receiver.received).abs() < 1e-7);
+    assert_eq!(receiver.retained + receiver.individual, 0.);
+    let mut total = Exposure::default();
+    total.allocation.add(receiver);
+    total.sessions.add(Evidence {
+        worked: 1,
+        blocked: 1,
+        ..Default::default()
+    });
+    assert_eq!(total.allocation.received, 0.01);
+    assert_eq!(total.sessions.gained, 0.);
+    assert_eq!(total.matches.worked, 0);
+    let mut work = SessionWork::default();
+    work.practise(Crossing, 0.05);
+    let academy = TrainingDelivery::Academy(TrainingPlace::default(), &work);
+    let given = Allocation::delivered(Crossing, 0.04, &academy);
+    assert!((given.given - receiver.received).abs() < 1e-7);
 }
 
 #[test]

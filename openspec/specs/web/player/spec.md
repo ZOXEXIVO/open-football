@@ -51,6 +51,47 @@ For the season in progress, the Statistics table SHALL show one Competition row 
 - **THEN** both friendly leagues appear first, followed by the domestic cup and continental championship, then both local leagues, then the national-team competition
 - **AND** reopening the page with the same results preserves the order and figures
 
+### Requirement: Contracted to on a player profile always identifies the Main team
+
+Whenever the player overview displays “Contracted to” in any supported language, it SHALL show the exact display name of the contracting club’s Main team and link to that team’s page in the current language. This applies to every squad, including B, Second, Reserve and all youth teams. The Main team’s name SHALL take precedence even when the club record has a different name. The title, subtitle and squad navigation SHALL retain the player’s actual assignment.
+
+The field SHALL NOT fall back to another squad. If the Main team has no usable slug, its name SHALL appear as plain text. If the Main team cannot be identified, the field SHALL show the localized unknown value without a link.
+
+#### Scenario: Alisherov plays for Fiorentina U20
+
+- **WHEN** a reader opens Nursultan Alisherov’s English overview while he is contracted to Fiorentina and assigned to Fiorentina U20
+- **THEN** the line reads “Contracted to Fiorentina” with “Fiorentina” linked to `/en/teams/fiorentina`
+- **AND** the subtitle links “Fiorentina U20” to `/en/teams/fiorentina-u20`
+
+#### Scenario: A B team has its own senior identity
+
+- **WHEN** a player is assigned to Östersund B, which has its own senior league and appears before Östersund in the club’s team list
+- **THEN** the English contract line links “Östersund” to `/en/teams/ostersund`
+- **AND** the subtitle still identifies Östersund B and History retains the player’s B-team appearances
+
+#### Scenario: A Second team and the club record have distinct names
+
+- **WHEN** a player joins the Second team “City 2” at a club recorded as “City Football Club” whose Main team is “City” with slug `city-fc`
+- **THEN** the English line reads “Contracted to City” and links to `/en/teams/city-fc`
+- **AND** the subtitle still identifies City 2
+
+#### Scenario: A player changes squads at the same club
+
+- **WHEN** a player moves between Main, Reserve and youth squads while keeping his contract
+- **THEN** the contract name and destination stay the same as the subtitle follows each move
+- **AND** changing the page language translates the label and updates the link’s language prefix
+
+#### Scenario: The Main team has no usable destination
+
+- **WHEN** only a secondary squad has a usable page
+- **THEN** the contract field shows the Main team’s name as plain text if known, or localized unknown text otherwise
+- **AND** the field contains no link
+
+#### Scenario: The overview shows another status
+
+- **WHEN** the overview shows an incoming or outgoing loan, free agency or retirement
+- **THEN** its existing status and loan direction where applicable remain intact and no “Contracted to” line is added
+
 ### Requirement: Player awards page
 The system SHALL provide, for a player, an awards page summarizing career awards: a lifetime summary (weekly/
 monthly/season/global totals), a past-12-months chart, and one block per league/competition the player has won
@@ -1009,3 +1050,29 @@ When an edition publishes an exceptional youth performance, the player's News ta
 - **WHEN** a reader opens a U20 player's published report about his four goals against Sassuolo U18 in a 7–0 Serie A U18 win
 - **THEN** the headline and body together identify the four goals and U18 match, including its competition, opponent and score
 - **AND** the report neither credits those goals to the first team nor presents speculation about interest as a confirmed approach
+
+### Requirement: Player overview shows earned attribute changes
+
+The existing player overview SHALL keep the whole-number ratings and group layout. For each visible lasting attribute with a known comparison it SHALL indicate a rise or fall when its net change since the start of the current development year reaches 0.10 points in magnitude or crosses a displayed whole-number boundary. Use the player's first known date if later than 1 July. Compare the raw values before applying the existing whole-number display rule. An absent value, unchanged value, unavailable comparison or change solely to readiness, form or ability assessments SHALL produce no indicator.
+
+The arrows SHALL scale with the ratings at approximately 65% of their font size and use a lighter weight. Each arrow SHALL provide the localized comparison date and change threshold in a tooltip and to screen readers. The overview SHALL omit the standalone explanation. The direction and attribute SHALL be understandable without colour, a mouse or a hover action in every supported language. The overview SHALL continue to hide stored current and potential ability, personal limits and coaching calculations, including in debug and embedded data. No Development tab or route SHALL be added.
+
+#### Scenario: An improved decision still shows 12
+- **WHEN** Decisions increases from 12.10 to 12.35 while Determination stays at 12.10
+- **THEN** both still display 12, only Decisions shows a rise, and a screen reader can identify the direction and comparison date
+
+#### Scenario: A small rating crossing and a small fluctuation
+- **WHEN** Passing moves from 12.98 to 13.02 and Anticipation from 12.31 to 12.34
+- **THEN** Passing displays 13 with a rise and Anticipation displays 12 without an indicator
+
+#### Scenario: Ageing and recovery
+- **WHEN** a player's Pace falls from 14.80 to 14.50 and readiness improves
+- **THEN** Pace displays 14 with a fall and no improvement is shown for readiness
+
+#### Scenario: A keeper changes club
+- **WHEN** a loanee keeper improves goalkeeper passing by 0.20 across the move but ordinary passing is unchanged
+- **THEN** the keeper's passing row marks a rise based on goalkeeper passing and the comparison keeps its original date
+
+#### Scenario: No reliable baseline
+- **WHEN** a player first enters the simulation, a new development year starts, or older data lacks comparable values
+- **THEN** the overview omits unsupported movement, preserves the existing ratings and shows no previous year's change as current

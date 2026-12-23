@@ -23,6 +23,27 @@ impl SubTitleFlag {
     }
 }
 
+/// The "Contracted to" field always uses Main, even for B and Second
+/// squads that keep their own identity in career history.
+pub struct ContractTeam {
+    pub name: String,
+    pub slug: Option<String>,
+}
+
+impl ContractTeam {
+    pub(crate) fn for_club(data: &SimulatorData, club_id: u32) -> Option<Self> {
+        let main = data.club(club_id)?.teams.main()?;
+        if main.name.trim().is_empty() {
+            return None;
+        }
+        let slug = main.slug.trim();
+        Some(Self {
+            name: main.name.clone(),
+            slug: (!slug.is_empty()).then(|| slug.to_owned()),
+        })
+    }
+}
+
 pub struct ClubCountryFlag {
     pub code: String,
     pub name: String,
@@ -675,9 +696,7 @@ impl Menus {
 mod tests {
     use super::*;
     use core::country::builder::CountryBuilder;
-    use core::league::{
-        DayMonthPeriod, LeagueCollection, LeagueGroup, LeagueSettings,
-    };
+    use core::league::{DayMonthPeriod, LeagueCollection, LeagueGroup, LeagueSettings};
 
     fn league(id: u32, slug: &str, tier: u8, level: u8, friendly: bool) -> League {
         League::new(

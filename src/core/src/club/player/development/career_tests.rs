@@ -8,6 +8,10 @@
 //! of each age stand relative to their potential, and the age curve the
 //! world generator builds veterans on.
 
+mod balance;
+mod milestones;
+use milestones::Milestones;
+
 use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
 use super::football::{FootballFit, MatchFootball, SquadRole};
@@ -997,8 +1001,12 @@ struct Career {
     rating: f32,
     marks: Vec<SeasonMark>,
     sessions: BTreeMap<String, u32>,
+    repetitions: [f32; SKILL_COUNT],
+    official_minutes: u32,
+    development_minutes: u32,
     /// `(age, CA, skill-derived CA)` at every weekly tick.
     weekly: Vec<(f32, u8, f32)>,
+    milestones: Option<Box<Milestones>>,
 }
 
 impl Career {
@@ -1034,7 +1042,11 @@ impl Career {
             rating: 6.9,
             marks: Vec::new(),
             sessions: BTreeMap::new(),
+            repetitions: [0.; SKILL_COUNT],
+            official_minutes: 0,
+            development_minutes: 0,
             weekly: Vec::new(),
+            milestones: None,
         }
     }
 
@@ -1111,6 +1123,9 @@ impl Career {
         self.player.process_match_readiness_decay(today);
         if today.weekday() == Weekday::Mon {
             self.player.process_development(today);
+            if let Some(readings) = &mut self.milestones {
+                readings.week(&self.player, today, self.development_minutes);
+            }
             self.weekly.push((
                 DateUtils::age_in_years(self.player.birth_date, today),
                 self.player.player_attributes.current_ability,
@@ -1133,6 +1148,10 @@ impl Career {
             _ => None,
         };
         if let Some((minutes, friendly)) = appearance {
+            self.development_minutes += minutes as u32;
+            if !friendly {
+                self.official_minutes += minutes as u32;
+            }
             self.player
                 .on_match_exertion_minutes_only(minutes, today, friendly);
             let standard = match (friendly, self.role) {
@@ -1193,8 +1212,12 @@ impl Career {
                 .sessions
                 .entry(format!("{:?}", session.session_type))
                 .or_default() += 1;
-            PlayerTraining::train(&self.player, &self.coach, session, at, self.club.facilities)
-                .apply_to_player(&mut self.player, today);
+            let result =
+                PlayerTraining::train(&self.player, &self.coach, session, at, self.club.facilities);
+            for key in SkillKey::ALL {
+                self.repetitions[key.idx()] += result.effects.work.reps(key);
+            }
+            result.apply_to_player(&mut self.player, today);
             self.heal();
         }
     }
@@ -3020,9 +3043,13 @@ fn high_potential_peak_table() {
                 }
                 for (environment, club, role) in scenarios {
                     let mut trial = Career::new(player.clone(), club, role, Cohort::start());
+                    trial.milestones = Milestones::observe(&trial.player, trial.date);
                     trial.fitting_opposition = environment == "ideal";
                     trial.rating = 8.;
                     let career = trial.run_to_age(36);
+                    if let Some(milestones) = &career.milestones {
+                        milestones.write(environment, &career);
+                    }
                     if ratings {
                         career.ratings("academy", environment);
                     }
@@ -3696,7 +3723,7 @@ fn a_regular_from_29_to_35() {
             for key in keys {
                 assert!(
                     (lo..=hi).contains(&lost(*key)),
-                    "{position:?} lost {:.1} {key:?} from 29 to 35",
+                    "{position:?} lost {:.5} {key:?} from 29 to 35",
                     lost(*key)
                 );
             }

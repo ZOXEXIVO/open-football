@@ -1,0 +1,11 @@
+{% macro render(team, lang, i18n) -%}
+    {{ i18n.t("contracted_to") }} {% if let Some(main) = team -%}
+        {% if let Some(slug) = main.slug -%}
+            <a href="/{{ lang }}/teams/{{ slug }}">{{ main.name }}</a>
+        {%- else -%}
+            {{ main.name }}
+        {%- endif %}
+    {%- else -%}
+        {{ i18n.t("unknown") }}
+    {%- endif %}
+{%- endmacro %}

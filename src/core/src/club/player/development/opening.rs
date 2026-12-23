@@ -92,15 +92,15 @@ impl Strengths {
         if target <= start {
             return ordinary;
         }
-        let progress = ((held - opening) / (1. - opening)).clamp(0., 1.);
+        let earned = ((held - opening) / (1. - opening)).clamp(0., 1.);
         // A strength central to the original position follows the earned
         // share directly. Ease secondary skills in later so they do not
         // erase the advantage of early maturation. Both reach the same
         // individual target when the family is fully developed.
         let progress = if self.secondary & (1 << slot) != 0 {
-            progress.powi(4)
+            earned.powi(4)
         } else {
-            progress
+            earned
         };
         // A judgement skill with no height above the blueprint zero
         // was not extrapolated. Its spare room comes from scaling the
@@ -111,6 +111,10 @@ impl Strengths {
         } else {
             progress
         };
+        // A low starting rating can use more of the progress actually
+        // earned since creation. The delay remains for secondary strengths.
+        let shortfall = ((8. - start) / 5.).clamp(0., 1.);
+        let progress = progress + shortfall * (earned - progress);
         ordinary
             .max(start + (target - start) * progress)
             .min(target)

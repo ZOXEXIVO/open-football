@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "1.9.540"
+version = "1.9.560"
 
 authors = ["Artemov Ivan (ZOXEXIVO) <zoxexivo@gmail.com>"]
 edition = "2024"
@@ -129,6 +129,7 @@ lto = "thin"
 codegen-units = 16
 
 [dev-dependencies]
+database = { path = "src/database", features = ["profile-census"] }
 web = { path = "src/web", features = ["rating-census"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

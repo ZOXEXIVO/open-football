@@ -2,6 +2,177 @@
 
 See [the calibration and season results](results.md) for before-and-after comparisons. The Rust tests below generate raw observations. The published results include summaries calculated separately. The project keeps the raw-data instructions and the comparison methods.
 
+## Reproducing the attribute profile comparison
+
+Run each ignored test in a separate process. Keep the same database, date and test instrumentation throughout. Use fresh output names. The [measured comparison](results.md#attribute-profiles-on-1-august-2026) started at `497c72303`. For the instrumented baseline use the original `SkillBlueprint::fitted` and set `SkillAgeProfile.technical_taper` to zero for all ages in the test checkout. For generation alone restore the age-dependent taper. Preserve each application's test executable as `base.exe` and `gen.exe` in the output directory. With both changes enabled save `combined.exe`. Use the build commands and executable discovery in [the panel procedure](#freeze-the-openings-and-replay-the-daily-calendar). Save the core test executables for the original and revised development as `base-core.exe` and `combined-core.exe`. Build the core comparison with `cargo test -p core --profile fast --features match-stub --lib -- career_tests::milestones::` so the comparison uses the same feature set on both sides.
+
+```powershell
+$root = 'target/development/profiles'
+$ids = 764,765,771,776,798
+foreach ($version in 'base','gen','combined') {
+    $env:SKILL_MODE = 'profiles'
+    $env:SKILL_COUNTRY = $null
+    $env:SKILL_PANEL = $null
+    $env:SKILL_DAYS = '0'
+    $env:SKILL_SEED = '17'
+    $env:SKILL_WORKERS = '16'
+    $env:SKILL_REFERENCE = if ($version -ne 'base') { "$root/base" }
+    $env:SKILL_OUT = "$root/$version"
+    & "$root/$version.exe" --ignored --exact tests::development::development_census --nocapture
+    if ($LASTEXITCODE) { throw "Opening failed for $version" }
+
+    $env:SKILL_REFERENCE = $null
+    $env:SKILL_MODE = 'paired'
+    $env:SKILL_WORKERS = '4'
+    foreach ($id in $ids) {
+        $env:SKILL_COUNTRY = "$id"
+        $env:SKILL_SEED = if ($id -eq 798) { '29' } else { '17' }
+        $env:SKILL_PANEL = if ($version -ne 'base') { "$root/base-$id" }
+        $env:SKILL_OUT = "$root/$version-$id"
+        & "$root/$version.exe" --ignored --exact tests::development::development_census --nocapture
+        if ($LASTEXITCODE) { throw "Panel failed for $version $id" }
+    }
+}
+$env:SKILL_PANEL = $null
+$env:SKILL_COUNTRY = $null
+```
+
+Check `run.txt` for database `c2a6a9a6173bda56`. The two world records in `cases.jsonl` use the ordinary replay format with country 0. Keep them outside the panel totals. In particular Adžić already occurs in 776. The original filter selects the 7,553 players once. `SKILL_PANEL` reuses that list even if a revised opening crosses the 15-point gap threshold.
+
+- `stages.txt` distinguishes the original source, unscaled estimate, first fit, overlay, missing-slot adjustment and final value. Check the stage labels and actual values together. The 36 source fields exclude readiness and keeper duplicates.
+- `profiles.txt` has the three abilities, potential, ranges and continuous costs for every opening. Subtract raw CA from PA for the budget. Subtract PA from retained cost to measure projected excess. Keep players already at PA and players whose present slots cannot score PA outside the affordability test. Run `cargo test -p database --profile fast --lib blueprint_audit -- --ignored --nocapture` for an independent opening and 1,000 academy draws.
+- `ranges.txt` counts players by source, exact age, position, CA band and coverage. The median averages the centre pair and p90 is the observation at one-based rank ⌈0.9n⌉. Use recorded CA for imports and scored CA for generated players. Separate ratings ≥18 by provenance. Key ratings have weight strictly above the mean of positive weights at that position.
+- Run `cargo test -p database --profile fast --lib calibrate_technical_taper -- --ignored --nocapture` on calibration IDs before examining the paired errors. `masked.txt` gives the mean absolute error per complete outfielder after hiding the ratings. `errors.txt` requires the reference and compares the same records and masks. Average the individual errors within each band. IDs divisible by five are held out. `floor.txt` costs a separate change to copies of complete records. Neither experiment supplies a player's actual data.
+
+### Separate openings from learning
+
+```powershell
+$env:RAYON_NUM_THREADS = '14'
+foreach ($model in 'base','combined') {
+    foreach ($source in 'base','gen') {
+        foreach ($id in @('cases') + $ids) {
+            $inputDir = if ($id -eq 'cases') { $source } else { "$source-$id" }
+            $file = if ($id -eq 'cases') { 'cases' } else { 'openings' }
+            $env:SKILL_OPENINGS = "$root/$inputDir/$file.jsonl"
+            $out = "$root/$model-$inputDir-ordinary"
+            $env:SKILL_MILESTONES = "$out.jsonl"
+            if (Test-Path -LiteralPath $env:SKILL_MILESTONES) { throw "Existing report $out" }
+            & "$root/$model-core.exe" ordinary_balance_table --ignored --nocapture --test-threads=1 |
+                Set-Content -Encoding ascii "$out.txt"
+            if ($LASTEXITCODE) { throw "Career failed for $out" }
+        }
+    }
+    $env:SKILL_OPENINGS = $null
+    $env:SKILL_LOW_START = '1'
+    $env:SKILL_RATINGS = '1'
+    foreach ($seed in 17,43) {
+        $env:SKILL_PEAK_SEED = "$seed"
+        $env:SKILL_VARY_TIMING = if ($seed -eq 43) { '1' }
+        $out = "$root/$model-peak-$seed"
+        $env:SKILL_MILESTONES = "$out.jsonl"
+        if (Test-Path -LiteralPath $env:SKILL_MILESTONES) { throw "Existing report $out" }
+        & "$root/$model-core.exe" high_potential_peak_table --ignored --nocapture --test-threads=1 |
+            Set-Content -Encoding ascii "$out.txt"
+        if ($LASTEXITCODE) { throw "Peak comparison failed for $out" }
+    }
+    $env:SKILL_MILESTONES = $null
+    $env:SKILL_LOW_START = $null
+    $env:SKILL_RATINGS = $null
+    $env:SKILL_VARY_TIMING = $null
+    $env:SKILL_PEAK_SEED = $null
+}
+$env:RAYON_NUM_THREADS = $null
+```
+
+Each JSON line appends one career. Join by ID and role for ordinary players and by ID, PA and path for ideal and other synthetic careers. Arrays follow `SkillKey::ALL` in zero-based order. For the ordinary comparison retain the baseline membership of each skill band, including 7 ≤ opening < 16 for key skills. Compare the opening, initial target and actual gain separately. Use the first and fourth calendar anniversaries in `years`. A changed limit need not indicate a changed target.
+
+Use the opening position, targets and trainable key skills with a gap of at least one throughout each career. The first Monday observation reaching each threshold includes the actual values, current targets, training and match limits, cumulative minutes and gains. Divide each gain by its original gap, clamp to 0–1 and average over that player's eligible skills. Compare paired changes in those means. Count players with at least three quarters of those skills closing half their gaps. Report empty sets, missed weeks and unreached milestones separately. The JSON peak is the first tied observation. For peak timing use the median age of all tied weeks per player in the text output. The sensitivity run changes both seed and timing.
+
+### Matched seasons for the attribute profile comparison
+
+In the same output parent, keep `reference.exe` built on the unmodified checkout and `combined.exe` from the last step. Use the same command to save `development.exe` with revised targets and the original generation taper of zero. Include `'development'` in the opening loop to check the original world's raw inputs and the prescribed comparisons independently of the generator. Compare the five pairs of `openings.jsonl` files byte for byte, first base against development and then gen against combined. Keep the original `measure-*` judgement selection for the historical thresholds. The original source for those exclusions predates the weak-skill changes. Recomputing eligibility with a new target changes that population.
+
+Run the remaining three career tables on the saved executables. Use [the season function](#judgement-mentoring-and-peak-age) with the output parent from this comparison. Each call creates a new process. Wait for one full world to finish before starting the next.
+
+```powershell
+$base = $root
+foreach ($model in 'base','combined') {
+    foreach ($test in 'career_pace_table','growth_table','high_potential_skill_table') {
+        & "$root/$model-core.exe" --ignored --nocapture --test-threads=1 $test |
+            Set-Content -Encoding ascii "$root/$model-$test.txt"
+        if ($LASTEXITCODE) { throw "Failed $model $test" }
+    }
+}
+foreach ($model in 'reference','combined') {
+    Invoke-DevelopmentCensus $model annual "$model-world" $null 17
+    foreach ($repeat in $false,$true) {
+        foreach ($country in 764,771,798) {
+            $seed = if ($repeat) { 43 } elseif ($country -eq 798) { 29 } else { 17 }
+            Invoke-DevelopmentCensus $model detail "$model-season-$country-$seed" $country $seed
+        }
+    }
+}
+```
+
+Check for 1,461 consecutive days through 1 August 2030, five August readings, missing matches, missing minutes, duplicate IDs and gaps in `sources.txt` and `issues.txt`. A memory stop or an incomplete year is a partial run. Leave the 30,000,000,000 byte process limit and system headroom check in place. The earlier interrupted `world-paced` run has a different output parent.
+
+Use the opening age and position of each interval. Require a club at both ends, complete minutes and at least 1,800 senior minutes in the interval for regulars. For the four-year youth comparison require age 17–22 at entry, all five observations and 5,400 total senior minutes. Report population counts before matching. Match recorded players by country scope, ID, year, age, primary position and PA. Exclude generated IDs from the matched outcomes. Use the 14 general technical attributes for outfielders and the 13 keeper attributes for keepers. Sum the signed changes for net growth, count exact flat profiles and any increase in displayed ratings separately. Minutes are actual non-friendly senior minutes. In the annual world, limits and work inside the interval are unobserved.
+
+## Comparing weaknesses with strengths
+
+The [ordinary career results](results.md#practice-across-the-whole-profile) use the same opening players as the prescribed drills. A prescribed drill goes straight to development. Only an ordinary squad or academy session can share repetitions. An observed season also includes selection decisions, injuries and moves.
+
+### Freeze the openings and replay the daily calendar
+
+Run these commands from the repository root in a fresh PowerShell session. Keep the executable and the output directories from each version you want to compare. For a before-and-after comparison, export the panel once with the observation code in place and the original development rules. Keep using that input for every career replay. The application exports the same fields under the new rules.
+
+```powershell
+$base = 'target/development/rounded'
+$ids = 764,765,771,776,798
+cargo test --profile fast --features match-stub --bin open_football tests::development
+$app = Get-ChildItem target/fast/build/open_football/*/out/open_football-*.exe |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$env:SKILL_MODE = 'paired'
+$env:SKILL_WORKERS = '4'
+foreach ($id in $ids) {
+    $env:SKILL_COUNTRY = "$id"
+    $env:SKILL_SEED = if ($id -eq 798) { '29' } else { '17' }
+    $env:SKILL_OUT = "$base/panel-$id"
+    & $app.FullName --ignored --exact tests::development::development_census --nocapture
+    if ($LASTEXITCODE) { throw "Census failed for $id" }
+}
+
+cargo test -p core --profile fast --lib -- career_tests::balance:: --nocapture --test-threads=1
+$core = Get-ChildItem target/fast/build/core/*/out/core-*.exe |
+    Sort-Object LastWriteTime -Descending | Select-Object -First 1
+$env:RAYON_NUM_THREADS = '20'
+foreach ($id in $ids) {
+    $env:SKILL_OPENINGS = "$base/panel-$id/openings.jsonl"
+    & $core.FullName ordinary_balance_table --ignored --nocapture --test-threads=1 |
+        Set-Content -Encoding ascii "$base/ordinary-$id.txt"
+    if ($LASTEXITCODE) { throw "Replay failed for $id" }
+}
+$env:RAYON_NUM_THREADS = $null
+$env:SKILL_OPENINGS = $null
+```
+
+Each JSON line records a real squad player from 1 August 2026 before any trial. Require age 17 through 22 and at least 15 points between potential and skill-derived ability. Verify IDs, position and opening values against the paired files. Preserve the full position list, birth date, raw attributes, character, maturation timing, football bank, potential, stored ability and recalculated ability. The separate `SKILL_PROFILES` reader has a different age and ability filter.
+
+Each player starts three independent careers at the average club with coaching 11, facilities 0.50, fitting senior opposition, rating 7 and no individual plan or time lost to injury. Starters play 90 senior minutes, substitutes 25 and unused players train without playing. The calendar also schedules friendlies. Official minutes exclude them. Read the opening, first and fourth anniversaries on the same calendar date. A missing or duplicate reading fails the replay and identifies the player, role and year.
+
+- Pool the five files by role, year and group. Each `balance` row records one player's opening position, age, ability gap, minutes and group. The opening bands are 0 < value < 6 and 14 ≤ value < 17. Keep each membership fixed. Use outfield technique or keeper craft, the eight judgement skills and physical skills including explosive attributes. Omit readiness, absent values and the other six mental skills.
+- Read weak counts in order as present, practised, zero positional weight, gained at least 0.10, exactly flat and crossed a whole rating. The next fields give the strength count, each band's mean raw gain and their difference. An empty band gives a dash for the difference. Count empty bands separately. Include unworked and blocked skills. Compute medians and the fraction above zero from individual differences, with one vote per player. For breadth, filter paired technical rows to three or more weak skills and count those with at least three gains of 0.10.
+- `wing` rows give the Marking and Dribbling comparison for every outfield position meeting those bands. Use the position column to restrict to wide roles if needed. The seed and executable fingerprint precede the rows. The paired application's `run.txt` identifies the database.
+- For the prescribed trials, use the original `measure-<country>/panel.txt` judgement exclusions described below. Keep all selected technical or keeper skills below 18. Verify both pairs of reports against the original IDs and openings. Use the career grid, peak and low-start commands below and run `cargo test -p core --profile fast --lib -- --ignored --nocapture career_pace_table` for the pace checks.
+
+### Check the work received in a simulated season
+
+Use the application command below with country 771, seed 17, four workers and `SKILL_DAYS=365`. Compare the first complete annual interval from each build. For an observation control, repeat ten days in separate directories with `SKILL_MODE=annual` and `detail`. Compare the decisions fingerprint and `players.txt` byte for byte.
+
+In detail mode each skill in `intervals.txt` now appends retained ordinary repetitions, repetitions given, repetitions received and individual additions after the two observations. Delivered repetitions equal retained plus received plus additions. The original group drill equals retained plus given. A booked specialist can deliver the original drill or an addition. The last column of `practice.txt` counts those deliveries once. It adds no repetitions. The opening target and limits describe the snapshot. Use the observed limits, proposals and settled amounts to diagnose actual work. Annual-only observations and older files leave unavailable fields unknown.
+
+## Running the season census
+
 Run the ignored application test alone. The random stream, worker pools, opening date and training observer are process-wide. The following PowerShell commands start from the repository root with the shipped database. Use a fresh output directory per process and per build.
 
 ```powershell
@@ -23,6 +194,7 @@ With a custom Cargo target directory, replace `target` in the executable lookup.
 | --- | --- | --- |
 | `detail` | Denmark 764, Germany 771, Switzerland 798 | One country per process, four workers, seeds 17, 17, 29 respectively. Repeat all three with 43. |
 | `annual` | Full international world | Clear `$env:SKILL_COUNTRY` with `$null`, set 16 workers and seed 17. This omits the detailed training observer and interval snapshots. |
+| `profiles` | [Opening provenance and projections](#reproducing-the-attribute-profile-comparison) | Use the whole world, zero days, seed 17 and 16 workers. Set `SKILL_REFERENCE` to an earlier profiles directory to compare hidden-rating errors. |
 | `paired` | 764, 765, 771, 776, 798 | One country per process, four workers and seed 17 except 29 for 798. This uses the opening squads and four 52-week blocks of prescribed work. |
 
 Compare the five paired runs together. Match players by ID and opening profile across builds. Report changes in selection separately from changes among regulars in both runs. The following test prints the ordinary career tables.

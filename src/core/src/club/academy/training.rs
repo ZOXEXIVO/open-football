@@ -123,10 +123,19 @@ impl ClubAcademy {
             work.scale_quality(environment * youth_bonus * variance);
 
             for _ in 0..sessions {
-                if let Some(reader) = reader {
-                    reader.delivered(player, date, &work, TrainingDelivery::Academy(place));
+                let mut delivered = work;
+                if !player.player_attributes.is_in_recovery() {
+                    delivered.distribute(player, None);
                 }
-                player.on_training_session(&work, date);
+                if let Some(reader) = reader {
+                    reader.delivered(
+                        player,
+                        date,
+                        &delivered,
+                        TrainingDelivery::Academy(place, &work),
+                    );
+                }
+                player.on_training_session(&delivered, date);
             }
             let games = MatchFootball {
                 minutes: Self::GAME_MINUTES * sessions as f32,
@@ -648,6 +657,73 @@ mod tests {
         };
         let (best, worst) = (grown(20), grown(1));
         assert!(best > worst, "level 20 grew {best:.2}, level 1 {worst:.2}");
+    }
+
+    #[test]
+    fn academy_work_shares_each_phase_without_an_extra_game() {
+        use SkillKey::*;
+        let start = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+        let ctx = GlobalContext::new(SimulationContext::new(start.and_hms_opt(0, 0, 0).unwrap()));
+        for age in [10, 14, 17] {
+            for pos in [PlayerPositionType::Goalkeeper, PlayerPositionType::Striker] {
+                let born = NaiveDate::from_ymd_opt(2026 - age, 1, 1).unwrap();
+                let mut p = boy(7, pos, born, 160, 120);
+                p.skills.technical.dribbling = 14.;
+                p.skills.technical.tackling = 2.;
+                p.skills.technical.marking = 3.;
+                p.skills.goalkeeping.handling = 15.;
+                p.skills.goalkeeping.passing = 3.;
+                let phase = AcademyPlayerPhase::from_age(DateUtils::age(p.birth_date, start));
+                let sessions = AcademyTier::from_level(10).sessions_for_phase(phase.index());
+                let work = PhaseWork {
+                    phase,
+                    group: pos.position_group(),
+                    technical: 1.,
+                    mental: 1.,
+                    physical: 1.,
+                    goalkeeping: 1.,
+                }
+                .session();
+                let mut w = work;
+                w.distribute(&p, None);
+                for k in SkillKey::ALL {
+                    assert!(w.reps(k) >= work.reps(k) * 0.8);
+                }
+                assert!((work.total_reps() - w.total_reps()).abs() < 1e-6);
+                if pos.is_goalkeeper() {
+                    assert!(w.reps(GkPassing) > work.reps(GkPassing));
+                    assert_eq!(w.reps(Marking), 0.);
+                } else {
+                    assert!(w.reps(Tackling) > 0. && w.reps(Marking) > 0.);
+                    assert_eq!(w.reps(GkPassing), 0.);
+                }
+                p.draw_blueprint(start);
+                let ledger = p.development.ledger;
+                let mut injured = p.clone();
+                injured.id += 1;
+                injured.player_attributes.is_injured = true;
+                let mut academy = ClubAcademy::new(10);
+                academy.players.add(p);
+                academy.players.add(injured.clone());
+                academy.train_academy_players(&ctx);
+                let healthy = &academy.players.players[0];
+                let growth = healthy
+                    .development
+                    .ledger
+                    .between(&ledger, start, start.succ_opt().unwrap())
+                    .unwrap();
+                assert_eq!(
+                    growth.minutes(),
+                    f32::from(sessions) * ClubAcademy::GAME_MINUTES
+                );
+                let absent = &academy.players.players[1];
+                assert_eq!(attributes(absent), attributes(&injured));
+                assert_eq!(
+                    absent.development.football.share(),
+                    injured.development.football.share()
+                );
+            }
+        }
     }
 
     #[test]

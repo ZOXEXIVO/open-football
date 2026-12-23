@@ -169,12 +169,17 @@ impl PlayerTraining {
         );
         Self::apply_recovery_session(&mut effects, session.session_type.clone());
 
-        let group = TrainingObservation::reader().map(|_| effects.work);
+        let ordinary = effects.work;
         let coaching =
             Self::apply_individual_plan(player, coach, session, &mut effects, date.date());
-        let attribution = group.map(|base| {
+        let protected = coaching
+            .filter(|(_, delivered)| *delivered)
+            .and_then(|_| player.current_coaching().map(|plan| plan.focus));
+        let group = Self::share_drill(player, session, ordinary, protected, &mut effects.work);
+        let attribution = TrainingObservation::reader().map(|_| {
             Box::new(SessionAttribution::new(
-                base,
+                &ordinary,
+                &group,
                 &effects.work,
                 session.session_type.clone(),
                 coach.id,
@@ -271,6 +276,40 @@ impl PlayerTraining {
         })
     }
 
+    fn recovery_family(session: &TrainingSession) -> bool {
+        matches!(
+            session.session_type,
+            TrainingType::Recovery
+                | TrainingType::LightRecovery
+                | TrainingType::Rehabilitation
+                | TrainingType::RestDay
+                | TrainingType::VideoAnalysis
+        )
+    }
+
+    fn share_drill(
+        player: &Player,
+        session: &TrainingSession,
+        ordinary: SessionWork,
+        protected: Option<SkillKey>,
+        combined: &mut SessionWork,
+    ) -> SessionWork {
+        let mut group = ordinary;
+        if session.duration_minutes > 0
+            && !Self::recovery_family(session)
+            && !player.player_attributes.is_injured
+            && !player.player_attributes.is_in_recovery()
+        {
+            group.distribute(player, protected);
+            // The coach has already resolved the booking against the original
+            // drill. Move only ordinary repetitions, before scaling the dose.
+            for key in SkillKey::ALL {
+                combined.practise(key, group.reps(key) - ordinary.reps(key));
+            }
+        }
+        group
+    }
+
     fn apply_individual_plan(
         player: &Player,
         coach: &Staff,
@@ -284,14 +323,7 @@ impl PlayerTraining {
         // Focused extra reps layered on top of the group session, so a
         // coach-assigned plan (training_direction) actually moves the
         // targeted skill. Recovery-family days carry no extra reps.
-        let is_recovery_family = matches!(
-            session.session_type,
-            TrainingType::Recovery
-                | TrainingType::LightRecovery
-                | TrainingType::Rehabilitation
-                | TrainingType::RestDay
-                | TrainingType::VideoAnalysis
-        );
+        let is_recovery_family = Self::recovery_family(session);
         if !is_recovery_family
             && let Some(plan) = player.current_coaching()
             && let Some(booking) = block
@@ -1764,6 +1796,142 @@ mod training_load_tests {
     }
 
     // ── Individual training plans ────────────────────────────────
+
+    #[test]
+    fn ordinary_work_is_conserved_in_each_group() {
+        use SkillKey::*;
+        let mut p = build_player(PlayerPositionType::DefenderLeft);
+        p.skills.technical.crossing = 15.;
+        p.skills.technical.marking = 3.;
+        p.skills.technical.heading = 3.;
+        p.skills.technical.tackling = 2.;
+        p.skills.mental.decisions = 13.;
+        p.skills.mental.positioning = 4.;
+        p.skills.mental.bravery = 2.;
+        p.skills.physical.acceleration = 3.;
+        p.skills.physical.match_readiness = 1.;
+        p.skills.goalkeeping.passing = 1.;
+        let mut work = SessionWork::default();
+        for key in [Crossing, Decisions, Stamina] {
+            work.practise(key, 0.05);
+        }
+        let ordinary = work;
+        work.distribute(&p, None);
+        for (donor, weak) in [
+            (Crossing, &[Tackling, Marking, Heading][..]),
+            (Stamina, &[Acceleration]),
+            (Decisions, &[Positioning]),
+        ] {
+            assert!(work.reps(donor) >= 0.04);
+            assert!(weak.iter().all(|&k| work.reps(k) > 0.));
+            let received = weak.iter().map(|&k| work.reps(k)).sum::<f32>();
+            assert!((work.reps(donor) + received - 0.05).abs() < 1e-7);
+        }
+        assert_eq!(work.reps(Marking), work.reps(Heading));
+        assert!(work.reps(Tackling) > work.reps(Marking));
+        for key in [MatchReadiness, Bravery, GkPassing, LongThrows] {
+            assert_eq!(work.reps(key), 0.);
+        }
+        p.player_attributes.potential_ability = 200;
+        p.birth_date = d(2010, 1, 1).date();
+        let mut again = ordinary;
+        again.distribute(&p, None);
+        for key in SkillKey::ALL {
+            assert_eq!(work.reps(key), again.reps(key));
+        }
+        let mut booked = ordinary;
+        booked.distribute(&p, Some(Crossing));
+        assert_eq!(booked.reps(Crossing), 0.05);
+        assert_eq!(booked.reps(Tackling), 0.);
+        p.skills = PlayerSkills::flat_for_ability(90);
+        again = ordinary;
+        again.distribute(&p, None);
+        for key in SkillKey::ALL {
+            assert_eq!(ordinary.reps(key), again.reps(key));
+        }
+    }
+
+    #[test]
+    fn keeper_work_stays_with_keeper_skills() {
+        use SkillKey::*;
+        let mut p = build_player(PlayerPositionType::Goalkeeper);
+        p.skills.technical.passing = 2.;
+        p.skills.technical.first_touch = 2.;
+        p.skills.goalkeeping.passing = 3.;
+        p.skills.goalkeeping.first_touch = 4.;
+        p.skills.goalkeeping.handling = 15.;
+        let mut work = SessionWork::default();
+        for k in [GkHandling, GkReflexes, GkKicking] {
+            work.practise(k, 0.05);
+        }
+        work.distribute(&p, None);
+        for k in [GkHandling, GkReflexes, GkKicking] {
+            assert!(work.reps(k) >= 0.04);
+        }
+        assert!(work.reps(GkPassing) > work.reps(GkFirstTouch));
+        assert!(work.reps(GkFirstTouch) > 0.);
+        assert_eq!(work.reps(Passing) + work.reps(FirstTouch), 0.);
+        assert!((work.total_reps() - 0.15).abs() < 1e-7);
+    }
+
+    #[test]
+    fn only_active_group_work_can_move() {
+        use SkillKey::*;
+        let mut p = build_player(PlayerPositionType::DefenderLeft);
+        p.skills.technical.crossing = 15.;
+        p.skills.technical.long_throws = 3.;
+        let mut ordinary = SessionWork::default();
+        ordinary.practise(Crossing, 0.05);
+        let mut combined = ordinary;
+        combined.practise(Crossing, 0.02);
+        let mut s = session(TrainingType::Crossing, TrainingIntensity::Moderate);
+        let shared = PlayerTraining::share_drill(&p, &s, ordinary, None, &mut combined);
+        assert!(shared.reps(LongThrows) > 0.);
+        assert!((combined.total_reps() - 0.07).abs() < 1e-7);
+        assert!((combined.reps(Crossing) - shared.reps(Crossing) - 0.02).abs() < 1e-7);
+        let a =
+            SessionAttribution::new(&ordinary, &shared, &combined, TrainingType::Crossing, 1, 1.);
+        assert_eq!(a.individual.len(), 1);
+        assert!((a.individual[0].1 * combined.reps(Crossing) - 0.02).abs() < 1e-7);
+        assert_eq!(a.redirected.len(), 2);
+        assert!(
+            a.redirected
+                .iter()
+                .map(|&(k, f)| combined.reps(k) * f)
+                .sum::<f32>()
+                .abs()
+                < 1e-7
+        );
+        for typ in [
+            TrainingType::Recovery,
+            TrainingType::Rehabilitation,
+            TrainingType::VideoAnalysis,
+            TrainingType::LightRecovery,
+            TrainingType::RestDay,
+            TrainingType::Crossing,
+        ] {
+            s.session_type = typ;
+            if s.session_type == TrainingType::Crossing {
+                s.duration_minutes = 0;
+            }
+            let mut work = ordinary;
+            PlayerTraining::share_drill(&p, &s, ordinary, None, &mut work);
+            assert_eq!(work.reps(LongThrows), 0.);
+        }
+        s.duration_minutes = 60;
+        let coach = StaffStub::build();
+        let when = d(2026, 1, 1);
+        let effects = PlayerTraining::train(&p, &coach, &s, when, 0.5).effects;
+        assert!(effects.work.reps(LongThrows) > 0.);
+        p.skills.technical.long_throws = 10.;
+        let flat = PlayerTraining::train(&p, &coach, &s, when, 0.5).effects;
+        assert_eq!(flat.work.reps(LongThrows), 0.);
+        assert!((effects.work.total_reps() - flat.work.total_reps()).abs() < 1e-7);
+        assert_eq!(effects.physical_load_units, flat.physical_load_units);
+        assert_eq!(effects.fatigue_change, flat.fatigue_change);
+        assert_eq!(effects.injury_risk, flat.injury_risk);
+        assert_eq!(effects.readiness_change, flat.readiness_change);
+    }
 
     #[test]
     fn individual_plan_focus_skill_receives_extra_reps() {

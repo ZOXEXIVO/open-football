@@ -196,3 +196,36 @@ In two ordinary one-match weeks, a fit goalkeeper attending his unit's work SHAL
 #### Scenario: An outfielder joins a team passing drill
 - **WHEN** an outfielder with absent goalkeeping skills attends the passing work
 - **THEN** his goalkeeper passing and first touch stay absent
+
+### Requirement: Squad practice reaches weaknesses outside the usual role
+
+An attended active session SHALL share existing group repetitions across the player's weakest present skills, including those absent from the ordinary drill or given zero weight in the player's position. The compatible practice groups SHALL be outfield technique for outfielders, goalkeeper skills for keepers, the eight trainable judgement skills and physical skills including explosive attributes. Only groups already practised in the session SHALL supply or receive repetitions, within their own group. Missing skills, match readiness and the six other mental attributes SHALL be excluded from redistribution.
+
+Over two ordinary one-match weeks, each skill below 6 in a group with attended ordinary work on a skill at 10 or higher SHALL receive practice. The lowest ratings SHALL take priority among equally exposed weaknesses. The distribution SHALL respond to current skills, independently of age, potential and hidden ceilings. Equal weaknesses with equal exposure SHALL share the opportunity. Uniform groups SHALL keep their original work.
+
+#### Scenario: An attacker has several weaknesses
+- **WHEN** a fit winger with Tackling 2, Marking 3, Heading 3, Positioning 3 and Strength 5 attends two ordinary weeks with technical, judgement and physical drills on strengths above 10 in each group
+- **THEN** all five weaknesses receive positive repetitions without an individual plan
+- **AND** the winger still practises shooting and crossing and receives no keeper work
+
+#### Scenario: A full-back practises a skill unused by the position
+- **WHEN** a full-back with Long Throws 3 and Crossing 15 attends crossing work with no scheduled Long Throws practice and the position gives Long Throws zero weight
+- **THEN** the delivered work includes Long Throws and retains crossing practice
+
+#### Scenario: A keeper works on distribution
+- **WHEN** a keeper with goalkeeper Passing 3, goalkeeper First Touch 4 and Handling 15 attends goalkeeper training
+- **THEN** the work covers both weak keeper skills and retains handling, reflexes and kicking
+- **AND** generic outfield passing and first touch receive none of the redirected work
+
+### Requirement: Extra coverage fits inside the original session
+
+The player SHALL retain at least 80% of each ordinary drill component. Repetitions taken from stronger skills SHALL equal repetitions reassigned within each group. Individual plan additions and booked specialist work SHALL remain intact. Total repetitions, duration, intensity, physical load, fatigue cost, injury risk and readiness effects SHALL remain unchanged by the split. The session SHALL report the actual mix once. Redistribution alone SHALL NOT count as another session, specialist visit or match.
+
+#### Scenario: A plan and a group drill coincide
+- **WHEN** a 60-minute moderate session would supply 0.05 group repetitions of a strength and an additional 0.02 from an individual plan
+- **THEN** the player keeps at least 0.04 of the group work and the full 0.02 addition, and at most 0.01 can move from that strength to weaknesses
+- **AND** the total equals the unsplit session within rounding, with one accepted report
+
+#### Scenario: A player cannot take extra practice
+- **WHEN** a session is missed, cancelled, rejected as a duplicate, of zero duration or restricted to rest, recovery, rehabilitation or video
+- **THEN** the player receives no redirected work from it and no credit to spend on a later day

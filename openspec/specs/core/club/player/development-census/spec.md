@@ -75,12 +75,17 @@ well it fitted them.
 ### Requirement: The census reports where growth came from
 
 The census SHALL report, from each player's own development record, the share of a year's attribute growth that came
-from sessions, from matches and from maturation, and what ageing and lay-offs took, by age band, position group and
+from sessions, matches and maturation, the signed contribution of mentoring, and what ageing and lay-offs took, by age band, position group and
 football played.
 
 #### Scenario: A regular and an unused player
 - **WHEN** the census prints the sources of growth for 19-to-22-year-olds
 - **THEN** regulars show a share from matches and unused players show none
+
+#### Scenario: An off-field contribution explains a residual
+- **WHEN** mentoring reduces Determination by 0.02 and practice adds 0.05 to the same player's mental family during the same interval
+- **THEN** the mental row shows both signed contributions and reconciles to +0.03 within 0.0001
+- **AND** data collected without a mentoring source identifies it as unavailable instead of assuming zero
 
 ### Requirement: The census carries guard rows
 
@@ -174,7 +179,7 @@ The census SHALL use individual match minutes or a reconstructable stint for the
 
 ### Requirement: The census distinguishes a stalled skill from an unchanged rating
 
-The census SHALL compare full-precision values with the corresponding whole-number player ratings before and after a match day, between consecutive appearances and at yearly boundaries. It SHALL report sample sizes, the share with zero raw movement, the share with a gain below 0.10 points, the share with a visible increase and the distribution of raw changes. It SHALL separate each outfield technical skill from the goalkeeper skills shown for keepers, exclude readiness and absent attributes, and distinguish a single unchanged skill from a whole unchanged family.
+The census SHALL compare full-precision values with the corresponding whole-number player ratings before and after a match day, between consecutive appearances and at yearly boundaries. It SHALL report sample sizes, the share with zero raw movement, the share with a gain below 0.10 points, the share with a visible increase and the distribution of raw changes. It SHALL report all 14 mental attributes and each lasting physical attribute for both groups alongside the existing outfield technical and keeper-specific comparisons. It SHALL exclude readiness and absent attributes, separate losses from small positive gains and distinguish a single unchanged skill from a whole unchanged family. It SHALL report whole-number crossings separately from overview progress indicators.
 
 Reports SHALL distinguish age, position, origin, minutes, match standard, practice delivered, room under the applicable training and match ceilings, and remaining potential. They SHALL distinguish zero work, zero room and positive work with available room. Where a cause is unobserved, the report SHALL mark it unknown. The report SHALL separate changes due to a match from any other work on that date and state the precision of source attribution.
 
@@ -190,6 +195,15 @@ Reports SHALL distinguish age, position, origin, minutes, match standard, practi
 #### Scenario: A keeper works on handling but cannot improve it
 - **WHEN** a goalkeeper attends handling drills and plays regularly while handling is above both applicable limits
 - **THEN** the report shows positive work, blocked handling and any gains in the other goalkeeper skills separately
+
+#### Scenario: A keeper's decisions do not change
+- **WHEN** a keeper has 1,980 senior minutes, no raw Decisions change and a gain in handling
+- **THEN** Decisions shows its own opening and closing values, training and match limits, mature target, potential remaining and available evidence of work
+- **AND** handling cannot mask a stalled mental skill, and minutes alone cannot prove which limit blocked it
+
+#### Scenario: A practice limit moves during the season
+- **WHEN** a player starts above the practice limit but has room during later drills
+- **THEN** the report distinguishes the opening limits from observations at the time of work and leaves any unobserved cause unknown
 
 ### Requirement: Controlled careers and stubbed seasons can be compared
 
@@ -212,3 +226,76 @@ The census SHALL also report four annual intervals of the ordinary simulation on
 #### Scenario: Comparing careers at every age
 - **WHEN** yearly outcomes are reported
 - **THEN** the census distinguishes players under 17, aged 17–22, aged 23–29 and aged 30 or older, including players who decline or have no remaining room
+
+### Requirement: Matched careers measure mental learning independently
+
+The census SHALL compare the same opening player, position and chosen mental skill in the five existing four-year treatments, independently of the technical or keeper comparison. At years one and four it SHALL report counts, exclusions, raw and displayed gains, medians, zero-change shares, the shares meeting the mental growth targets and paired differences by treatment for keepers and outfielders separately. It SHALL preserve the full eligible population, including those with no mature room, in the diagnostic output. The ordinary season comparison SHALL keep age, position, minutes, origin and starting ability gap available, including players who leave the sample.
+
+#### Scenario: Identical players with different minutes
+- **WHEN** copies of one 19-year-old keeper practise Decisions once per week for 52 weeks with 34 appearances at 90 minutes, 15 minutes or no playing time
+- **THEN** the first-year mental rows show the same starting value and respectively 3,060, 510 and zero minutes
+- **AND** changes in keeper reflexes and a correction of stored opening ability count toward neither Decisions nor its displayed value
+
+#### Scenario: Sparse data
+- **WHEN** a player starts at the mature target or is lost between snapshots
+- **THEN** the report identifies the reason, preserves the opening count and does not treat the missing or ineligible observation as successful progress
+
+### Requirement: The census separates low projections from slow learning
+
+The census SHALL compare isolated skills starting at 5 against uniformly weak profiles on the ideal PA 200 panel, including mental focus. It SHALL show the projected target, annual maximum, age snapshots and weekly ability attainment. The paired response comparison SHALL retain original eligibility even when rebalancing changes a target. Reports SHALL distinguish newly earned 16, 18, 19 and 20 ratings from existing strengths, and check the scale including players outside the regular sample.
+
+#### Scenario: A low target reached
+- **WHEN** a skill starting at 5 peaks at 5.85 with a target of 5.85
+- **THEN** the report shows target attainment, positive movement and an unchanged whole rating
+
+### Requirement: Peak timing distinguishes ability, potential and duration
+
+The census SHALL follow the existing ideal panel of 216 academy profiles from 18 through 36, its four comparison paths and the nine ordinary regulars. Each career SHALL report the highest weekly skill-derived current ability, its share of potential, first and last ages at that maximum, number of weeks at it, median age of the weeks at it, first age at potential if attained, and weeks at or above 98% of the player's own maximum. A maximum still held at the end SHALL be marked as such. Match ratings, readiness and form SHALL NOT substitute for ability.
+
+Group summaries SHALL distinguish treatment, position and potential. They SHALL give sample sizes, attainment counts, median and spread of individual peak ages and the first-at-potential distribution among achievers. Give each player equal weight, including those below potential in the peak summary. Record the input seed, work, opposition, ability at entry, timing, injury assumptions and observation cadence.
+
+#### Scenario: A peak with a gap
+- **WHEN** a player has weekly scores of 148, 150, 149, 150 and 147 against potential 150
+- **THEN** the first and last best readings are weeks two and four, the player spent two weeks at the maximum, and all five weeks were at least 98% of it
+- **AND** the midpoint of the ages at weeks two and four gives the median peak age, and week two gives first attainment
+
+#### Scenario: A below-potential career and a long plateau
+- **WHEN** one player spends one week at a best score below potential and another spends 100 weeks at potential
+- **THEN** each contributes one peak age to the group, only the second contributes an age at potential, and the attainment denominator includes both
+
+### Requirement: Measure development speed over multiple seasons
+
+The career census SHALL measure skill-derived ability at ages 18 through 30 on the ideal schedule. Keep the same 72 player IDs for each combination of potential and opening ability, including an all-5 profile. Report first-year gains, the range after one season, the largest annual increase and the annual medians separately for each combination.
+
+#### Scenario: Potential changes while starting ability stays fixed
+- **WHEN** the same person starts with the same skills at CA 110 in several careers
+- **THEN** the comparison pairs these careers by person and uses differences in their actual first-season gains
+
+### Requirement: The census compares the weakest skills with strengths on the same player
+
+The census SHALL retain each player's opening set of present trainable skills below 6 and strengths from 14 inclusive to 17 exclusive before applying development changes. It SHALL follow every selected skill at years one and four. It SHALL keep players with no delivered work, no mature room or no change in the denominator, show missing observations separately and preserve the existing comparisons of the highest-weighted skills.
+
+For each player and practice group, report the count of weaknesses, how many received practice, how many gained at least 0.10 and how many crossed a whole rating. Compare mean raw gain across that player's weaknesses with mean raw gain across that player's strengths in the same group. Summarise the paired differences and the share favouring weaknesses with one vote per player per group. Report the Marking and Dribbling pair separately. Identify empty groups, zero-weight skills, exact opening position, age, origin, remaining potential and both development and official minutes.
+
+#### Scenario: An average hides a stalled skill
+- **WHEN** a player opens with three weak technical skills and one strength, the weaknesses gain 1.20, 0.20 and 0, and the strength gains 0.30
+- **THEN** the report shows two of three gaining at least 0.10, one stalled skill and one paired difference of approximately +0.167
+- **AND** the stalled skill remains in the next comparison even if another weakness has since crossed 6
+
+#### Scenario: Elimoghale's first local year
+- **WHEN** a snapshot pair shows Marking moving from 3 to 3.0668466 and Dribbling from 14 to 15.104
+- **THEN** Marking counts as a small positive gain with no whole-rating change and Dribbling as a gain of 1.104 with one displayed point
+- **AND** the paired difference favours Dribbling by approximately 1.037 points, regardless of the change in overall ability
+
+### Requirement: The census accounts for redirected practice
+
+The detailed comparison SHALL distinguish ordinary repetitions retained, repetitions given up and received, individual additions and specialist delivery. It SHALL show each skill's actual work by source, applicable limits, target, proposed and settled changes where observed. The comparison SHALL distinguish a prescribed drill from the ordinary training schedule. Missing evidence SHALL remain unknown. Observation SHALL NOT affect the simulation.
+
+#### Scenario: A previously untrained skill starts receiving work
+- **WHEN** a full-back with no Long Throws work in the original plan receives 0.01 repetitions from Crossing
+- **THEN** the report shows 0.01 fewer repetitions for Crossing and 0.01 more for Long Throws, unchanged total repetitions and no additional session, specialist delivery or match credit
+- **AND** it distinguishes a blocked attempt from one that earns a fractional point
+
+#### Scenario: An annual snapshot lacks session detail
+- **WHEN** only the annual skill values, family totals and minutes are known
+- **THEN** the report gives the raw changes and leaves the individual drill and limiting cause unknown

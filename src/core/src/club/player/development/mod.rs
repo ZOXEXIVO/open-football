@@ -31,6 +31,7 @@ mod skills_array;
 mod state;
 mod tick;
 mod timing;
+mod weakness;
 mod work;
 
 pub use blueprint::SkillBlueprint;

@@ -214,6 +214,7 @@ fn journey_a02() {
         coach: 15,
         coach_quality: 0.6,
         individual: vec![],
+        redirected: vec![],
     };
     w.delivered(
         &p,

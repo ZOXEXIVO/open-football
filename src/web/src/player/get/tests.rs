@@ -2,6 +2,7 @@ use super::*;
 use crate::player::get::routes::PlayerGetRoutes;
 use crate::shared::performance_fixture::PerformanceFixture;
 use crate::{AiConfig, EventI18nManager, I18nManager, NewsI18nManager, WorkerRegistry, World};
+use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use chrono::{Duration, NaiveDate, NaiveTime};
@@ -124,11 +125,10 @@ const BORROWER_NAME: &str = "Bari U20";
 const BORROWER_SLUG: &str = "bari-u20";
 const LOANEE: u32 = 1;
 
-/// Renders the player overview through its route for one player on loan,
-/// with the loan pointing from the parent club to the borrowing club.
-struct LoanHeaderFixture;
+/// The player and staff routes share the same club and test server.
+pub(crate) struct ProfileFixture;
 
-impl LoanHeaderFixture {
+impl ProfileFixture {
     fn today() -> NaiveDate {
         NaiveDate::from_ymd_opt(2030, 6, 18).unwrap()
     }
@@ -175,6 +175,10 @@ impl LoanHeaderFixture {
 
     fn loanee() -> Player {
         let mut player = PerformanceFixture::player(LOANEE, "Loanee", PlayerPositionType::Striker);
+        player.contract = Some(PlayerClubContract::new(
+            20_000,
+            Self::today() + Duration::days(365),
+        ));
         player.contract_loan = Some(PlayerClubContract::new_loan(
             10_000,
             Self::today() + Duration::days(90),
@@ -218,6 +222,10 @@ impl LoanHeaderFixture {
                 borrower_players,
             ),
         );
+        Self::with_clubs(vec![parent, borrower])
+    }
+
+    fn with_clubs(clubs: Vec<Club>) -> SimulatorData {
         let country = Country::builder()
             .id(1)
             .code("ru".to_string())
@@ -225,7 +233,7 @@ impl LoanHeaderFixture {
             .name("Russia".to_string())
             .continent_id(1)
             .leagues(LeagueCollection::new(Vec::new()))
-            .clubs(vec![parent, borrower])
+            .clubs(clubs)
             .build()
             .unwrap();
         let mut data = SimulatorData::new(
@@ -263,18 +271,22 @@ impl LoanHeaderFixture {
     }
 
     fn page(data: SimulatorData, slug: &str, query: &str, lang: &str) -> String {
+        Self::get(
+            data,
+            PlayerGetRoutes::create(),
+            format!("/{lang}/players/{slug}{query}"),
+        )
+    }
+
+    pub(crate) fn get(data: SimulatorData, router: Router<GameAppData>, path: String) -> String {
         Builder::new_current_thread()
             .enable_all()
             .build()
             .unwrap()
             .block_on(async move {
-                let app = PlayerGetRoutes::create().with_state(Self::state(data));
-                let response = app
-                    .oneshot(
-                        Request::get(format!("/{lang}/players/{slug}{query}"))
-                            .body(Body::empty())
-                            .unwrap(),
-                    )
+                let response = router
+                    .with_state(Self::state(data))
+                    .oneshot(Request::get(path).body(Body::empty()).unwrap())
                     .await
                     .unwrap();
                 assert_eq!(response.status(), StatusCode::OK);
@@ -296,11 +308,137 @@ impl LoanHeaderFixture {
     }
 }
 
+impl ProfileFixture {
+    pub(crate) const MAIN: u32 = 10;
+    pub(crate) const U20: u32 = 11;
+
+    pub(crate) fn fiorentina() -> SimulatorData {
+        let mut player = PerformanceFixture::player(1, "Alisherov", PlayerPositionType::Striker);
+        player.contract = Some(PlayerClubContract::new(
+            110_200,
+            Self::today() + Duration::days(365),
+        ));
+        let youth = Self::team(
+            Self::U20,
+            1,
+            "Fiorentina U20",
+            "fiorentina-u20",
+            TeamType::U20,
+            vec![player],
+        );
+        let mut club = Self::club(1, "ACF Fiorentina", youth);
+        club.teams.teams.push(Self::team(
+            Self::MAIN,
+            1,
+            "Fiorentina",
+            "fiorentina",
+            TeamType::Main,
+            vec![],
+        ));
+        Self::with_clubs(vec![club])
+    }
+
+    fn contracted_overview(data: SimulatorData, lang: &str) -> String {
+        let slug = data.player(1).unwrap().slug();
+        Self::page(data, &slug, "", lang)
+    }
+
+    fn contract_line(html: &str) -> &str {
+        let line = html.split_once(r#"fm-ph-contracted">"#).unwrap().1;
+        line.split_once("</span>").unwrap().0
+    }
+}
+
+#[test]
+fn contracted_to_links_fiorentina_while_the_subtitle_links_the_u20s() {
+    for (lang, label) in [("en", "Contracted to"), ("es", "Contratado en")] {
+        let html = ProfileFixture::contracted_overview(ProfileFixture::fiorentina(), lang);
+        assert!(html.contains(&format!(
+            r#"href="/{lang}/teams/fiorentina-u20">Fiorentina U20</a>"#
+        )));
+        assert_eq!(
+            ProfileFixture::contract_line(&html),
+            format!(r#"{label} <a href="/{lang}/teams/fiorentina">Fiorentina</a>"#)
+        );
+    }
+}
+
+#[test]
+fn contracted_to_stays_with_main_when_the_player_changes_squads() {
+    let mut data = ProfileFixture::fiorentina();
+    let teams = &mut data.club_mut(1).unwrap().teams;
+    let mut destinations = vec![ProfileFixture::MAIN];
+    for (id, kind, name, slug) in [
+        (12, TeamType::B, "Viola B", "viola-b"),
+        (13, TeamType::Second, "Fiorentina 2", "fiorentina-2"),
+        (14, TeamType::Reserve, "Reserves", "reserves"),
+        (15, TeamType::U18, "Under 18", "under-18"),
+        (16, TeamType::U19, "Under 19", "under-19"),
+        (17, TeamType::U21, "Under 21", "under-21"),
+        (18, TeamType::U23, "Under 23", "under-23"),
+    ] {
+        teams
+            .teams
+            .push(ProfileFixture::team(id, 1, name, slug, kind, vec![]));
+        destinations.push(id);
+    }
+    destinations.push(ProfileFixture::U20);
+
+    let mut current = ProfileFixture::U20;
+    for next in destinations {
+        let teams = &mut data.club_mut(1).unwrap().teams;
+        let player = teams
+            .find_mut(current)
+            .unwrap()
+            .players
+            .take_player(&1)
+            .unwrap();
+        let squad = teams.find_mut(next).unwrap();
+        squad.players.add(player);
+        let title = format!(", {} |", squad.name);
+        let subtitle = format!(r#"href="/en/teams/{}">{}</a>"#, squad.slug, squad.name);
+        data.reconcile_indexes();
+        let html = ProfileFixture::contracted_overview(data.clone(), "en");
+        assert!(html.contains(&title) && html.contains(&subtitle), "{title}");
+        assert_eq!(
+            ProfileFixture::contract_line(&html),
+            r#"Contracted to <a href="/en/teams/fiorentina">Fiorentina</a>"#
+        );
+        current = next;
+    }
+}
+
+#[test]
+fn contracted_to_never_falls_back_to_the_first_squad() {
+    let mut data = ProfileFixture::fiorentina();
+    data.team_mut(ProfileFixture::MAIN).unwrap().slug = "  ".into();
+    let html = ProfileFixture::contracted_overview(data.clone(), "en");
+    assert_eq!(
+        ProfileFixture::contract_line(&html),
+        "Contracted to Fiorentina"
+    );
+
+    data.team_mut(ProfileFixture::MAIN).unwrap().name.clear();
+    let html = ProfileFixture::contracted_overview(data.clone(), "es");
+    assert_eq!(
+        ProfileFixture::contract_line(&html),
+        "Contratado en Desconocido"
+    );
+
+    data.club_mut(1).unwrap().teams.teams.pop();
+    data.reconcile_indexes();
+    let html = ProfileFixture::contracted_overview(data, "en");
+    assert_eq!(
+        ProfileFixture::contract_line(&html),
+        "Contracted to Unknown"
+    );
+}
+
 /// The regression: a loaned-in player's header names the lender and does
 /// not repeat his current team above the loan line.
 #[test]
 fn a_loaned_in_player_header_names_the_lender_and_not_the_current_team() {
-    let html = LoanHeaderFixture::render(true);
+    let html = ProfileFixture::render(true);
     let i18n = I18nManager::new().for_lang("en");
     let loan_line = format!(
         r#"<span class="fm-ph-loan-label loan-in">{}</span> <span class="fm-ph-loan-text">{} <a href="/en/teams/{PARENT_SLUG}">{PARENT_NAME}</a></span>"#,
@@ -308,14 +446,15 @@ fn a_loaned_in_player_header_names_the_lender_and_not_the_current_team() {
         i18n.t("loan_from"),
     );
     assert!(html.contains(&loan_line), "{html}");
-    LoanHeaderFixture::assert_no_current_team_line(&html, BORROWER_SLUG, BORROWER_NAME);
+    assert!(!html.contains(i18n.t("contracted_to")));
+    ProfileFixture::assert_no_current_team_line(&html, BORROWER_SLUG, BORROWER_NAME);
 }
 
 /// The sibling direction: a loaned-out player's header names the borrower
 /// and does not repeat his current team above the loan line.
 #[test]
 fn a_loaned_out_player_header_names_the_borrower_and_not_the_current_team() {
-    let html = LoanHeaderFixture::render(false);
+    let html = ProfileFixture::render(false);
     let i18n = I18nManager::new().for_lang("en");
     let loan_line = format!(
         r#"<span class="fm-ph-loan-label loan-out">{}</span> <span class="fm-ph-loan-text">{} <a href="/en/teams/{BORROWER_SLUG}">{BORROWER_NAME}</a></span>"#,
@@ -323,7 +462,27 @@ fn a_loaned_out_player_header_names_the_borrower_and_not_the_current_team() {
         i18n.t("loan_to"),
     );
     assert!(html.contains(&loan_line), "{html}");
-    LoanHeaderFixture::assert_no_current_team_line(&html, PARENT_SLUG, PARENT_NAME);
+    assert!(!html.contains(i18n.t("contracted_to")));
+    ProfileFixture::assert_no_current_team_line(&html, PARENT_SLUG, PARENT_NAME);
+}
+
+#[test]
+fn unattached_and_retired_players_have_no_contract_team() {
+    for (retired, status) in [(false, "Free Agent"), (true, "Retired")] {
+        let mut data = ProfileFixture::with_clubs(vec![]);
+        let mut player = PerformanceFixture::player(1, "Keeper", PlayerPositionType::Goalkeeper);
+        let slug = player.slug();
+        if retired {
+            player.announce_retirement(data.date.date(), RetirementReason::Age);
+            data.continents[0].countries[0].retired_players.add(player);
+        } else {
+            data.free_agents.push(player);
+        }
+        data.reconcile_indexes();
+        let html = ProfileFixture::page(data, &slug, "", "en");
+        assert!(html.contains(&format!(r#"href="">{status}</a>"#)));
+        assert!(!html.contains("Contracted to"));
+    }
 }
 
 #[test]
@@ -346,7 +505,7 @@ fn directions_compare_raw_endpoints_before_flooring() {
     assert_eq!(SkillRating::new(12.3, None).direction, 0);
 }
 
-impl LoanHeaderFixture {
+impl ProfileFixture {
     fn improve(p: &mut Player) {
         p.player_attributes.current_ability = 137;
         p.player_attributes.potential_ability = 186;
@@ -365,12 +524,12 @@ impl LoanHeaderFixture {
 
 #[test]
 fn a_keeper_has_separate_passing_and_no_stale_comparison() {
-    let now = LoanHeaderFixture::today();
+    let now = ProfileFixture::today();
     let manager = I18nManager::new();
     let i18n = manager.for_lang("en");
     let mut p = PerformanceFixture::player(2, "Keeper", PlayerPositionType::Goalkeeper);
     assert!(PlayerSkillsDto::build(&p, now, &i18n).explanation.is_none());
-    LoanHeaderFixture::improve(&mut p);
+    ProfileFixture::improve(&mut p);
     let dto = PlayerSkillsDto::build(&p, now, &i18n);
     assert_eq!(dto.goalkeeping.passing.direction, 1);
     assert_eq!(dto.technical.passing.direction, 0);
@@ -383,18 +542,18 @@ fn a_keeper_has_separate_passing_and_no_stale_comparison() {
 
 #[test]
 fn progress_arrows_explain_the_comparison_on_hover_and_to_screen_readers() {
-    let today = LoanHeaderFixture::today();
+    let today = ProfileFixture::today();
     for query in ["", "?debug=1"] {
         for status in ["club", "free", "retired"] {
-            let mut data = LoanHeaderFixture::world(true);
+            let mut data = ProfileFixture::world(true);
             let slug = if status == "club" {
                 let p = data.player_mut(LOANEE).unwrap();
-                LoanHeaderFixture::improve(p);
+                ProfileFixture::improve(p);
                 p.slug()
             } else {
                 let mut p =
                     PerformanceFixture::player(77, "Keeper", PlayerPositionType::Goalkeeper);
-                LoanHeaderFixture::improve(&mut p);
+                ProfileFixture::improve(&mut p);
                 let slug = p.slug();
                 if status == "free" {
                     data.free_agents.push(p);
@@ -405,7 +564,7 @@ fn progress_arrows_explain_the_comparison_on_hover_and_to_screen_readers() {
                 slug
             };
             data.reconcile_indexes();
-            let html = LoanHeaderFixture::page(data, &slug, query, "en");
+            let html = ProfileFixture::page(data, &slug, query, "en");
             assert!(html.contains("fm-stars"));
             for hidden in [
                 "current_ability",

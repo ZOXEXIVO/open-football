@@ -36,11 +36,14 @@ pub struct SessionAttribution {
     pub coach: u32,
     pub coach_quality: f32,
     pub individual: Vec<(SkillKey, f32)>,
+    /// Signed fractions of final repetitions, negative for the donor.
+    pub redirected: Vec<(SkillKey, f32)>,
 }
 
 impl SessionAttribution {
     pub(crate) fn new(
-        group: SessionWork,
+        ordinary: &SessionWork,
+        group: &SessionWork,
         combined: &SessionWork,
         session: TrainingType,
         coach: u32,
@@ -54,12 +57,21 @@ impl SessionAttribution {
                 (extra > 0.0).then(|| (key, extra / total))
             })
             .collect();
+        let redirected = SkillKey::ALL
+            .into_iter()
+            .filter_map(|key| {
+                let total = combined.reps(key);
+                let change = group.reps(key) - ordinary.reps(key);
+                (total > 0. && change != 0.).then(|| (key, change / total))
+            })
+            .collect();
         Self {
             place: TrainingPlace::default(),
             session,
             coach,
             coach_quality,
             individual,
+            redirected,
         }
     }
 }
@@ -74,7 +86,7 @@ pub struct TrainingOpportunity<'a> {
 }
 
 pub enum TrainingDelivery<'a> {
-    Academy(TrainingPlace),
+    Academy(TrainingPlace, &'a SessionWork),
     Squad {
         attribution: &'a SessionAttribution,
         specialist_delivered: Option<bool>,

@@ -1,4 +1,5 @@
 {% extends "layout.html" %}
+{% import "shared/contract_team.html" as contract_team %}
 
 {% block html_title %}{{ title }} - {{ staff.team_name }} | {{ i18n.t("site_name") }}{% endblock %}
 
@@ -30,7 +31,7 @@
                         <span class="fm-sp-detail">{{ i18n.t("staff_role") }}: {{ i18n.t(&staff.role_key) }}</span>
                     </div>
                     <div class="fm-sp-info-row">
-                        <span class="fm-sp-detail">{{ i18n.t("contracted_to") }} <a href="/{{ lang }}/teams/{{ staff.team_slug }}">{{ staff.team_name }}</a></span>
+                        <span class="fm-sp-detail">{% call contract_team::render(staff.contract_team, lang, i18n) %}{% endcall %}</span>
                     </div>
                     {% if let Some(contract) = staff.contract %}
                     <div class="fm-sp-info-row">

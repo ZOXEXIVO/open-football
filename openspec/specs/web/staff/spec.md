@@ -26,6 +26,26 @@ previously worked with.
   together), each with a five-step regard label, spell/match counts, whether they currently work together, how
   a past working relationship ended, and any medals/scars on record
 
+### Requirement: Contracted to on a staff profile always identifies the Main team
+
+Whenever a staff profile displays “Contracted to” in any supported language, the field SHALL show the employing club’s Main team name and link to that team’s page in the current language. This applies to every assignment, including B, Second, Reserve and youth teams. The title, subtitle and squad navigation SHALL retain the assigned team. The field SHALL NOT substitute a secondary squad if the Main team is unavailable.
+
+#### Scenario: A coach works with the under-20s
+
+- **WHEN** a reader opens the English profile of a coach assigned to Fiorentina U20
+- **THEN** the contract line reads “Contracted to Fiorentina” and links to `/en/teams/fiorentina`
+- **AND** the squad subtitle links to `/en/teams/fiorentina-u20`
+
+#### Scenario: A coach works with a B or Second team
+
+- **WHEN** the assigned squad appears first in the club’s team list and the Main team has its own display name
+- **THEN** the translated contract label precedes the Main team’s exact name and the link opens the Main team in the selected language
+
+#### Scenario: No usable Main team link
+
+- **WHEN** the Main team has no usable slug or cannot be identified
+- **THEN** the field shows the Main team’s name as plain text if known, or localized unknown text otherwise
+
 ### Requirement: Staff personal profile page
 The system SHALL provide, for a staff member, a personal/psychological profile page: personality radar (eight
 hidden traits), behavioural/coaching-style/license summary, fatigue and job satisfaction, recent performance

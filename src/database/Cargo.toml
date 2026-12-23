@@ -4,6 +4,9 @@ version.workspace = true
 authors.workspace = true
 edition.workspace = true
 
+[features]
+profile-census = []
+
 [dependencies]
 core = { path = "../core" }
 serde_json = "1.0.157"

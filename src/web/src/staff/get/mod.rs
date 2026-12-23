@@ -1,7 +1,9 @@
 pub mod routes;
+#[cfg(test)]
+mod tests;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
-use crate::views::{self, MenuSection, NeighborMenus, SubTitleFlag};
+use crate::views::{self, ContractTeam, MenuSection, NeighborMenus, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, State};
@@ -48,7 +50,7 @@ pub struct StaffViewModel {
     pub country_slug: String,
     pub country_code: String,
     pub country_name: String,
-    pub team_slug: String,
+    pub contract_team: Option<ContractTeam>,
     pub team_name: String,
     pub contract: Option<StaffContractDto>,
     pub coaching: StaffCoachingDto,
@@ -321,7 +323,7 @@ impl StaffViewModel {
             country_slug: country.map(|c| c.slug.clone()).unwrap_or_default(),
             country_code: country.map(|c| c.code.clone()).unwrap_or_default(),
             country_name: country.map(|c| c.name.clone()).unwrap_or_default(),
-            team_slug: team.slug.clone(),
+            contract_team: ContractTeam::for_club(data, team.club_id),
             team_name: team.name.clone(),
             contract,
             coaching: StaffCoachingDto::of(staff),

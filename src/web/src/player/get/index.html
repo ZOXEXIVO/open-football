@@ -1,4 +1,5 @@
 {% extends "player/player_layout.html" %}
+{% import "shared/contract_team.html" as contract_team %}
 {% import "shared/rating_stars.html" as rating_stars %}
 {% import "player/get/skill.html" as skill %}
 
@@ -47,7 +48,7 @@
                         {% else %}
                         <div class="fm-ph-meta">
                             {% if player.contract.is_some() %}
-                            <span class="fm-detail-value fm-ph-contracted">{{ i18n.t("contracted_to") }} <a href="/{{ lang }}/teams/{{ player.team_slug }}">{{ player.team_name }}</a></span>
+                            <span class="fm-detail-value fm-ph-contracted">{% call contract_team::render(player.contract_team, lang, i18n) %}{% endcall %}</span>
                             {% else %}
                             <span class="fm-detail-value fm-ph-contracted">{{ i18n.t("free_agent") }}</span>
                             {% endif %}

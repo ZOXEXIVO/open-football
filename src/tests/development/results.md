@@ -1,5 +1,325 @@
 # Player development results
 
+## Attribute profiles on 1 August 2026
+
+The original checkout `497c72303` (stub build `d9d42ffaf2725c50`) reproduced all 99,494 opening rows of `8dde0387bcbdf37e` with database `c2a6a9a6173bda56`, seed 17, 16 country workers and one global Rayon worker. The earlier interrupted run contributes just that opening. The application with observations (`512cef7e385acd4d`) reproduced the five original `df60bfbd645de18e` opening, panel and prescribed technical files byte for byte. Ten days in Germany with and without detailed observation gave identical player files and decisions `d610a2ef73cb5eae`. Both world opening processes drew 0.096610844 next.
+
+### Where the opening comes from
+
+Both players have timing +1.5 years. Raipan’s AML, AMR and ST and Adžić’s MC, AML and AMC are tied at 20 in that order. Raipan has no prior appearances or banked football. Adžić has 84 recorded appearances. His technical, mental, physical, explosive and keeper banks are 0.96562, 0.77083, 1, 1 and 0.50652. The table shows the original build. Neither profile required a whole-profile correction after flexing missing slots.
+
+| Player and field | Supplied | Estimate | CA fit | Overlay | Final | Mature target |
+|---|---:|---:|---:|---:|---:|---:|
+| Raipan, Crossing | — | 15.016 | 18.498 | 18.498 | 18.383 | 19.813 |
+| Dribbling | — | 6.497 | 8.004 | 8.004 | 7.954 | 9.094 |
+| Off the Ball | — | 5.250 | 6.468 | 6.468 | 6.427 | 6.929 |
+| Determination | 15 | 6.162 | 7.591 | 15 | 15 | 19.488 |
+| Adžić, Marking | 4 | 7.391 | 8.488 | 4 | 4 | 8.595 |
+| Long Throws | 5 | 7.930 | 9.107 | 5 | 5 | 8.595 |
+
+Raipan has one supplied outfield rating and 35 estimates. His recorded, stored and scored CA are all 90, raw 90.416, PA 123. Adžić keeps all 36 ratings including Tackling 7 and Technique 16. His recorded and stored CA are 128, scored 133, raw 133.453, PA 152. The two duplicate keeper fields and readiness are outside the 36. On copies of the 1,948 complete outfield records aged 18–29 with recorded CA 125–155, lifting technical ratings below six to six changed 1,694 ratings in 940 records, averaging 0.524 CA per affected player. For Adžić, Marking 4 → 6 and Long Throws 5 → 6 raised raw CA to 134.247. Offsetting 0.794 CA through Technique alone would lower it by 0.778.
+
+### Projection cost before any work
+
+The original Rust projections agree with the independent estimates to their published precision. Raipan’s targets cost 123 and retaining higher opening values gives 123.085. Adžić’s cost 152 and 154.382 respectively. For instance, the latter assumes Pace could fall from 14 to 13.430, Agility from 13 to 12.490 and Balance from 13 to 12.490. These differences measure competing demands on PA. No loss or actual PA breach follows from this calculation.
+
+| Original panel | Players | Retained cost > PA + 1 | > PA + 3 |
+|---|---:|---:|---:|
+| 764 | 861 | 160 | 53 |
+| 765 | 2,902 | 495 | 165 |
+| 771 | 527 | 240 | 116 |
+| 776 | 2,959 | 801 | 247 |
+| 798 | 304 | 51 | 19 |
+| Outfield | 6,715 | 1,250 | 334 |
+| Keeper | 838 | 497 | 266 |
+
+Of 3,199 sparse outfielders, 231 had a key technical range ≥10 on arrival and 894 in their targets. Across the original world 24,553 of 95,034 eligible projections missed by over one point with strengths retained (maximum 14.324). The separate 1,000 academy draws had 703 misses in 890 eligible cases (maximum 9.153). Already at potential were 4,460 and 110 respectively. Neither sample had unreachable PA or a target-only miss.
+
+### Estimating missing ratings
+
+The generator changes only technical residuals through age 18, before CA fitting. For standard normal draw z it uses z / √(1 + 1.75z²). A 0.05 grid used 582 sparse and 725 partial outfielders whose IDs are not divisible by five. At 1.40 the calibration median was 5.475 but the full opening median was 5.555. I replaced the point estimate criterion with the one-sided 95% upper bound (rank 312 of 582) before reading any held-out errors. The first passing step was 1.75, with median 5.314 and upper bound 5.486 versus 5.509 at 1.70. This choice used the full sample to detect instability, so the frequency check is descriptive. The hidden values remained separate.
+
+| Supplied slots, ages 15–18, recorded CA 80–100 | Players | Estimated technical ≥18 | Key technical range ≥10 | Median | Nearest-rank p90 |
+|---|---:|---:|---:|---:|---:|
+| 0–1 | 715 | 222 → 8 | 169 → 18 | 7.648 → 5.360 | 11.635 → 8.343 |
+| 2–35 | 951 | 89 → 3 | 40 → 4 | 4.000 → 3.922 | 8.175 → 6.982 |
+| 36 | 307 | 0 → 0 | 1 → 1 | 3 → 3 | 6 → 6 |
+
+No player in those groups had a supplied technical 18 at opening. All 307 complete controls matched in every field. The small differences from the design’s rounded percentiles come from reporting the actual nearest-rank observations here. Raipan’s revised Crossing and Dribbling were 10.988 and 7.876 before the fit, 13.843 and 9.922 after it, then 13.756 and 9.860 after the overlay and flex. Off the Ball opened at 6.572. The original 90 CA, 123 PA and Determination 15 survived. Adžić’s entire opening matched.
+
+| Masked sample | Players | Hidden key skills | Mean absolute error per player |
+|---|---:|---:|---:|
+| Calibration, 15–18 and CA 80–100 | 256 | 1,157 | 2.711 → 1.994 |
+| Held out, same band | 51 | 234 | 2.939 → 2.067 |
+| Calibration, 20–29 and CA 125–155 | 1,498 | 6,396 | 2.330 → 2.330 |
+| Held out, same band | 427 | 1,814 | 2.262 → 2.262 |
+
+All references were present, with zero excluded fields. Both runs hid every playing value except Determination. Among 96,931 recorded players all IDs, ages, primary positions and potentials matched. Skill-derived CA changed for 184. Procedural players cannot all be paired by ID because the generated squads changed. The table gives separate distributions. Keeper ranges use key keeper skills. Technical 18s count the 14 general technical fields even for keepers.
+
+| Opening population | Count | Median age | Median scored CA | Median key range | Estimated technical ≥18 | Range ≥10 |
+|---|---:|---:|---:|---:|---:|---:|
+| Recorded outfield | 86,410 | 22 | 84 | 4 | 2,316 → 847 | 2,496 → 960 |
+| Recorded keeper | 10,521 | 22 | 78 | 4 | 455 → 162 | 141 → 141 |
+| Procedural outfield | 1,522 → 1,523 | 20 | 54 | 4.972 → 4.566 | 23 → 28 | 24 → 22 |
+| Procedural keeper | 195 | 21 → 20 | 53 | 3.986 → 4.073 | 1 → 2 | 0 → 2 |
+| Academy outfield | 756 → 780 | 16 | 23 | 6.099 → 6.032 | 0 | 30 → 34 |
+| Academy keeper | 90 | 16 | 5.5 → 3 | 3.037 → 3.282 | 0 | 0 |
+
+The 50 CA 150, PA 155 strikers retained the same 17.91 average best rating and 5.30 best-minus-mean spread at the reference date. The generation-only build was `3edb013a239f732c`. With the original projection its 3,199 sparse panel outfielders had 22 opening ranges and 341 target ranges at least ten. The projected conflicts above one CA barely moved, to 1,250 outfielders and 493 keepers.
+
+### Pricing gains on frozen openings
+
+The first target-only comparison retained each opening strength, took the greater of ordinary low-skill support and the relative key target, then scaled the proposed gains together. With original generation (`3802a600698ae4f5`) all 95,034 eligible world projections met the one-point limit. The five exports were byte-identical to their original inputs and all 1,747 panel conflicts cleared. Among 3,199 sparse outfielders the count of target ranges ≥10 fell from 894 to 611. With revised generation (`ac4f0d4d229b4180`) all 95,080 eligible world players and 890 of 1,000 academy draws passed. Another 4,439 and 110 respectively were at PA. None were unreachable.
+
+The core replay (`a6a5dacda0acf6ad`) gave Raipan a Dribbling target of 12.103 instead of 9.094. He reached 9.499 after one year and 11.031 after four, with Off the Ball 6.465 and 6.700. Crossing reached 18.474 and 18.982. For Adžić the Marking and Long Throws targets fell from 8.595 to 8.038 and 8.172. He reached 6.165 and 6.087 after one year, 6.978 and 6.778 after four. His four-year gains were 0.391 and 0.194 smaller. With revised generation Raipan started at 9.860 in Dribbling and reached 10.514 and 11.834. Adžić was unchanged between openings.
+
+On original openings, 909 of 923 ordinary starters with at least three weak technical skills and a strength improved three by at least 0.10. All four median weak-minus-strong differences were positive. In the fixed ideal panel 169 of 192 outfielders and all 24 keepers reached PA. At 98%, median closure was 97.18% and 93.34%. At PA 150 and 200 respectively, 57 and 61 of 64 had key technical ranges below ten.
+
+Two earlier checks identified displacement. With the same revised openings, 41 keepers who had gained 0.10 in Decisions in the first prescribed year fell below it and none crossed the other way. Their median target fell from 9.692 to 9.519 and their gain from 0.107 to 0.092. Only 518 of 735 passed, against 559 with generation alone. The target change on original openings gave 519 against 560. A centre-back also fell outside the required one-to-three point Stamina decline from 29 to 35. These trials used the original training and match response throughout.
+
+### Keeping the role while fitting the budget
+
+A second fit protects gains already projected for the role and the player's physical development when the total cost exceeds PA. It uses the existing eighth-power price preference relative to the most expensive skill at the position. It can reserve at most one more ordinary gain before scaling. The key-skill and protected targets compete by taking the larger value. The final fraction still charges every positive gain together. The projection preserves unpriced and excluded mental weights where order and cost allow, then checks the compact targets again at the actual PA.
+
+The table separates the starting value from earned progress on the ordinary calendar. Each starter played 14,490 official minutes over four years, or 15,075 including friendlies. “Development” replays the original opening with revised targets. For Adžić the original and generation-only rows coincide, as do development and both.
+
+| Player and field | Rules | Start | Target | Year 1 | Year 4 | Four-year gain |
+|---|---|---:|---:|---:|---:|---:|
+| Raipan, Dribbling | Original | 7.954 | 9.094 | 8.060 | 8.592 | 0.639 |
+| | Generation | 9.860 | 11.661 | 10.035 | 10.879 | 1.019 |
+| | Development | 7.954 | 12.003 | 9.442 | 10.943 | 2.989 |
+| | Both | 9.860 | 12.956 | 10.523 | 11.848 | 1.988 |
+| Off the Ball | Original | 6.427 | 6.929 | 6.454 | 6.619 | 0.192 |
+| | Generation | 6.572 | 7.234 | 6.608 | 6.827 | 0.255 |
+| | Development | 6.427 | 7.029 | 6.459 | 6.659 | 0.232 |
+| | Both | 6.572 | 7.342 | 6.614 | 6.871 | 0.298 |
+| Crossing | Original | 18.383 | 19.813 | 18.494 | 19.113 | 0.730 |
+| | Generation | 13.756 | 17.275 | 14.170 | 15.684 | 1.927 |
+| | Development | 18.383 | 19.573 | 18.475 | 18.989 | 0.606 |
+| | Both | 13.756 | 17.058 | 14.048 | 15.504 | 1.748 |
+| Adžić, Marking | Original | 4 | 8.595 | 6.395 | 7.369 | 3.369 |
+| | Both | 4 | 8.044 | 6.168 | 6.983 | 2.983 |
+| Long Throws | Original | 5 | 8.595 | 6.216 | 6.972 | 1.972 |
+| | Both | 5 | 8.178 | 6.089 | 6.781 | 1.781 |
+| Technique | Original | 16 | 16.922 | 16.058 | 16.286 | 0.286 |
+| | Both | 16 | 16.759 | 16.047 | 16.234 | 0.234 |
+
+Raipan’s combined Dribbling advantage after four years splits into 1.906 at creation and 1.349 more earned. Crossing stayed higher, with a much smaller opening advantage. The original winger's projected Crossing lead fell from 10.718 to 7.570. Retaining opening strengths scored 123.055 on his frozen opening and 123.069 on the revised one. Adžić's retained score fell to 152.203. His Marking improved by almost three but finished just below a displayed seven. The original four-year skill-derived CAs were 106 and 141. With both changes they were 105 and 140.
+
+With the combined rules, the 25-minute copies played 4,025 official minutes and the unused copies trained without playing. In starter, substitute and unused order, Raipan gained 1.988 / 1.215 / 0.839 in Dribbling and 0.298 / 0.162 / 0.145 in Off the Ball. Adžić gained 2.983 / 2.787 / 2.662 in Marking and 1.781 / 1.587 / 1.471 in Long Throws.
+
+### Ideal careers at the same ability
+
+Both core executables (`b99f6f0c9df60117` and `2725ab587d10e138`) ran 1,080 careers per seed, five paths for 216 profiles. The ideal path started at 55% of PA rounded to the nearest point, with neutral timing, coaching 20, full facilities, fitting starts at rating 8, ambition and professionalism 20, no individual focus and no missed work. Each contributed 939 Mondays and 65,520 official minutes from age 18 through 36. Neither run missed a week. Every ideal player had at least one eligible skill, reached both percentage milestones and closed half the gap in at least three quarters of those skills by 98%.
+
+The table shows median player closure, with one vote per person. The change column uses individual paired changes between milestones, in percentage points. Eligibility is fixed within a career. A new target can change which skills have at least one point of room between versions. The peak column uses each player's first best week.
+
+| Seed 17, fixed timing | People | Skills | 90% | 98% | Change | At PA | Peak |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Original outfield | 192 | 2,323 | 82.23% | 97.08% | +14.92 | 99.90% | 99.85% |
+| Revised outfield | 192 | 2,342 | 82.91% | 97.17% | +14.30 | 99.90% | 99.86% |
+| Original keeper | 24 | 124 | 76.10% | 93.25% | +17.21 | 99.13% | 99.13% |
+| Revised keeper | 24 | 124 | 76.01% | 93.30% | +17.38 | 99.10% | 99.10% |
+
+At 98%, the mean of players' mean eligible ratings and gains was 14.462 / +3.720 → 14.441 / +3.726 outfield and 13.505 / +3.992 → 13.502 / +3.989 in goal. No eligible skill was flat. At PA the outfield denominator was 167 people with 2,005 skills originally and 169 with 2,052 afterwards. The remaining 25 → 23 never reached PA. All 24 keepers reached PA in both runs. No career exceeded PA.
+
+| Outfield range at 98% | Below ten out of 64 | Median range | New displayed 18 in a key technical skill |
+|---|---:|---:|---:|
+| Fixed PA 150 | 42 → 57 | 9.406 → 7.254 | 45 → 40 |
+| Fixed PA 200 | 41 → 61 | 8.361 → 5.946 | 59 → 59 |
+| Varied PA 150 | 33 → 48 | 9.871 → 7.618 | 56 → 54 |
+| Varied PA 200 | 43 → 62 | 7.609 → 5.699 | 63 → 63 |
+
+For timing, first take the median age of all weeks tied for each player's best rounded skill-derived CA. Group medians moved from 28.021 to 28.031 outfield and 29.028 to 29.119 in goal. Individual ages spanned 27.364–29.426 and 28.764–29.522. The keeper lead increased from 1.007 to 1.088 years.
+
+**Sensitivity.** Seed 43 with varied timing also had complete 90% and 98% observations and full breadth. For outfielders the eligible skill count moved from 2,296 to 2,303, median closure at 98% from 97.04% to 97.14% and paired change from +14.77 to +14.51 points. For keepers the counts were 130 → 131, closure 93.42% → 93.61% and paired change +16.29 → +16.71. PA attainment was 166 → 169 out of 192 and 24 → 24 out of 24. Peak ages moved from 28.050 to 28.026 and 28.932 to 28.999. The 0.973-year lead and the PA 150 range improved but both still miss the fixed-panel standards in this sensitivity run.
+
+### Ordinary careers across all five countries
+
+Each version replayed 7,553 players in three roles with 209 observed Mondays, no missing observations and both anniversaries. All starters received the same minutes. These medians first average each person's skills, then give one vote to each player. Both skill sets use original membership even for an estimate that moved to another band. The key band is 7 to below 16 in the trainable groups. Below six uses all present outfield technical or keeper craft skills.
+
+| Fixed band | People | Skills | Measure | Original | Generation | Development | Both |
+|---|---:|---:|---|---:|---:|---:|---:|
+| Outfield key | 6,715 | 74,251 | Target | 12.083 | 12.069 | 12.088 | 12.070 |
+| | | | Year 1 gain | 0.306 | 0.302 | 0.301 | 0.296 |
+| | | | Year 4 gain | 1.000 | 0.992 | 0.988 | 0.983 |
+| | | | Year 4 level | 11.285 | 11.263 | 11.268 | 11.245 |
+| Keeper key | 838 | 4,796 | Target | 11.844 | 11.851 | 11.889 | 11.899 |
+| | | | Year 1 gain | 0.232 | 0.234 | 0.200 | 0.200 |
+| | | | Year 4 gain | 0.884 | 0.891 | 0.821 | 0.821 |
+| | | | Year 4 level | 11.004 | 11.003 | 10.955 | 10.956 |
+| Outfield below six | 5,795 | 18,109 | Year 4 gain | 1.874 | 1.793 | 1.800 | 1.722 |
+| | | | Year 4 level | 6.881 | 6.889 | 6.803 | 6.815 |
+| Keeper below six | 678 | 2,820 | Year 4 gain | 1.912 | 1.927 | 1.760 | 1.756 |
+| | | | Year 4 level | 6.436 | 6.431 | 6.259 | 6.262 |
+
+Against original development on the same raw openings, 15,837 outfield key targets rose and 41,158 fell by more than 0.00001. Four-year gains increased in 16,681 and decreased in 37,524. For keepers 1,673 targets rose and 2,412 fell, with 1,114 larger and 2,368 smaller gains. Pricing existing strengths costs some progress elsewhere.
+
+With both changes, exactly flat four-year key readings fell from 6,417 to 4,457 outfield and from 1,108 to 656 for keepers. Of the revised flat readings, 4,043 and 656 had no higher opening target. The remaining 414 had repetitions and a higher target. The annual snapshots do not establish whether work and room coincided or how each event settled. Their cause is unknown. One keeper's Acceleration fell by 0.0000019 in every version. Neither of the two flat readings in the frozen below-six outfield group was unique to the combined version.
+
+| Starter outcome | Original | Generation | Development | Both |
+|---|---:|---:|---:|---:|
+| Outfield reaching 90% | 1,091 | 1,079 | 839 | 829 |
+| Keeper reaching 90% | 49 | 49 | 2 | 2 |
+| Outfield median CA gain / closing share of PA | 18 / 84.96% | 17 / 84.88% | 17 / 84.71% | 17 / 84.67% |
+| Keeper median CA gain / closing share of PA | 16 / 82.42% | 16 / 82.42% | 15 / 81.08% | 15 / 81.08% |
+
+The drop in ordinary 90% attainment is a regression, especially for keepers. Neither 98% nor PA was reached within four years under any version. Two outfield starters had no eligible one-point gap after the revised projection, against none before. They remain in the cohort. Median opening CA and remaining points were 68 / 33 and 65 / 34 in every version.
+
+On the original openings the year-one median weak-minus-strong difference moved from +0.097 to +0.360 for 1,782 outfield technical pairs, +0.850 to +0.808 for 75 keeper pairs, +0.00012 to +0.020 for 62 judgement pairs and +0.305 to +0.332 for 229 physical pairs. Of 923 with three or more weak technical skills, 910 → 907 improved three by at least 0.10. Reclassifying at the revised opening gives 1,001 / 75 / 61 / 231 pairs with medians +0.428 / +0.808 / +0.026 / +0.300 and 420 of 430 meeting the breadth test.
+
+### Prescribed work and earlier career checks
+
+Development alone (`7c84c720c5637135`) reproduced all five original opening files. The combined application (`aa89409f5bafb2ee`) reproduced all five generation-only openings and the generation-only annual opening. No eligible player missed either projection bound in either world. The largest retained excess was 0.99947 and the revised academy maximum was 0.98394. The count with any weight at its limit fell from 3,118 to 911 in the world and from 788 to 346 in the 1,000 academy draws. Of 3,199 sparse panel outfielders, 894 original target ranges of at least ten became 341 with generation alone, 609 with development alone and 196 with both.
+
+The table counts players gaining at least 0.10 after 52 weeks and 0.25 after 208, with identical weekly practice and 34 full matches per year. The last column gives first-year median gains with 90, 15 and zero match minutes in the combined build. The technical comparison excluded 38 outfielders already at 18. The earlier `measure-*` judgement selection excluded 48 outfielders and 29 keepers already at target plus 312 and 74 with less than 0.50 room. These exclusions stayed fixed.
+
+| Family | People | Original | Generation | Development | Both | Median 90 / 15 / 0 |
+|---|---:|---:|---:|---:|---:|---:|
+| Outfield technique | 6,677 | 5,726 / 6,632 | 5,753 / 6,636 | 5,604 / 6,575 | 5,607 / 6,579 | 0.335 / 0.158 / 0.141 |
+| Keeper craft | 838 | 743 / 836 | 746 / 836 | 735 / 833 | 737 / 832 | 0.237 / 0.061 / 0.046 |
+| Outfield judgement | 6,355 | 5,061 / 6,195 | 5,150 / 6,239 | 5,071 / 6,193 | 5,163 / 6,234 | 0.233 / 0.078 / 0.053 |
+| Keeper judgement | 735 | 560 / 694 | 559 / 692 | 569 / 692 | 570 / 692 | 0.184 / 0.043 / 0.031 |
+
+The ordinary, prescribed, ageing and ideal thresholds passed with the revised targets alone. The training split, work response, minutes, event costs for identical proposals, pace, settlement and ledger rules remain unchanged. The centre-back's Stamina loss again fell within 1–3. Replaying a session, a move or a stale stored CA gives no second budget.
+
+- In 648 pace cases the maximum first-year PA 200 gains from all fives, 55, 90 and 110 were still 6, 23, 23 and 23. The largest ending CA was 133. Every path improved again through year four. For the 72 players starting at 110 the median first-year gains at PA 125 / 150 / 175 / 200 changed from 2 / 4 / 15 / 22 to 1 / 4 / 14 / 22. Paired increments were 3 / 10 / 7.
+- Compared to the original isolated `five.txt` projections, median displayed best improvements changed from +3 to +4 for the positional skill, +2 to +2 for Decisions and +3 to +5 for Pace. All 72 mental plans improved Decisions further, with a median raw benefit of 1.855 against 1.791.
+- The seven-path PA 200 grid covered 8,064 careers. By 22, 1,024 of 1,024 elite outfield starters and 80 of 128 keepers earned a new technical or keeper 16, against 1,024 and 117. By 25 all did. Counts with a new 18 at 25 fell from 1,011 to 999 and 120 to 78. Counts gaining over three in a skill by 25 fell from 965 to 922 and 128 to 113. Among the 288 enhanced-club players at CA 110, median Decisions growth to 25 was 4.941 for starters, 3.989 in rotation and 2.866 unused, versus 5.144 / 4.190 / 2.774. Median Aggression growth stayed zero.
+- The ten-day Germany control with both changes yielded matching annual and detailed player files and decisions `edf79d95770a1cff`. The two flat Long Throws readings from the frozen below-six sample were 2000391033 and 2000455430. With revised openings they started at 7.591 and 7.310, with room and zero recorded repetitions. Both were flat with either development model.
+
+### Reproduction check
+
+A fresh combined build (`043ad9d84f40c850`) reproduced all seven opening experiment files, the four panel files for 798 and the ten-day Germany player file byte for byte. Decisions matched `edf79d95770a1cff`. Replaying both named profiles and the 304-player panel gave identical JSON records after sorting the six and 912 career rows respectively. This checks inputs, membership, raw values, targets, limits and earned gains across all three roles. The named profiles remain separate from the five-country totals.
+
+### Matched restricted seasons
+
+The original `d9d42ffaf2725c50` and combined `aa89409f5bafb2ee` stub applications each ran countries 764, 771 and 798 in separate processes, four country workers and one Rayon thread. The first set used seeds 17, 17 and 29. The repeat used 43 throughout. Every run completed 1,461 consecutive days through 1 August 2030, five snapshots and 2,192 / 5,036 / 1,860 matches respectively. There were no missing results, minutes or ledger intervals, duplicate snapshot IDs, reported observation issues, out-of-scale lasting skills or scored PA breaches. All 834,930 family totals reconciled within 0.0001. Seconds sum elapsed time across three runs. Concurrent work varied, so these are resource observations.
+
+| Set | Seconds, original → combined | Largest sampled GB | Regular player-seasons | Matched records | Original only / combined only |
+|---|---:|---:|---:|---:|---:|
+| First | 2,659 → 2,476 | 0.955 → 0.962 | 2,002 → 2,043 | 1,028 | 971 / 1,012 |
+| 43 | 2,337 → 2,296 | 0.975 → 0.958 | 2,030 → 2,053 | 1,023 | 1,007 / 1,029 |
+
+Each set opened with 16,320 players, including 1,544 keepers. In order of ages under 17, 17–22, 23–29 and 30+, the counts were 263 / 2,680 / 5,430 / 7,947. The first set closed at 2,773 / 4,025 / 1,427 / 712 → 2,720 / 4,116 / 1,441 / 722, including 707 → 698 keepers. The repeat closed at 2,746 / 4,066 / 1,443 / 731 → 2,764 / 4,052 / 1,434 / 710, including 703 → 693 keepers. The restricted populations include free agents. Their composition changes substantially under both rules.
+
+The regular threshold is 1,800 actual senior minutes and a club at each end. Before matching, remove generated IDs (3 / 3 player-seasons in the first set and 0 / 1 in the repeat). The table matches recorded players in the same year, country, age, opening position and PA. Minutes, Decisions gains and signed sums across the technical or keeper family are medians. A displayed increase counts a person once per interval.
+
+| Set and family | Matched | Minutes | Decisions | Family gain | Flat | Displayed increase |
+|---|---:|---:|---:|---:|---:|---:|
+| First outfield | 836 | 2,588 → 2,537 | 0.124 → 0.121 | 0.425 → 0.419 | 11 → 11 | 178 → 177 |
+| First keeper | 192 | 2,445 → 2,790 | 0.002 → 0.013 | 0.499 → 0.309 | 4 → 4 | 17 → 13 |
+| 43 outfield | 819 | 2,559 → 2,530 | 0.126 → 0.115 | 0.360 → 0.360 | 7 → 10 | 180 → 184 |
+| 43 keeper | 204 | 2,805 → 2,760 | 0.006 → 0.011 | 0.481 → 0.322 | 5 → 5 | 16 → 14 |
+
+For ages 17–22 at entry with five snapshots and at least 5,400 total minutes, the first set qualified 188 → 181 and the repeat 171 → 191. Among the 79 / 91 matched outfielders, four-year median minutes were 7,617 → 7,295 and 7,515 → 8,034. Median skill-derived CA gains were 8 → 7 in both. The largest single technical gain per person had median 1.376 → 1.357 and 1.148 → 1.083. Only four and five keepers were matched, at 8,715 → 9,120 and 7,230 → 8,220 minutes. Their median CA gains were 6 → 3.5 and 7 → 5 and their median best single-skill gains 1.314 → 0.720 and 1.553 → 1.074. The small samples and different minutes limit attribution.
+
+### Full world comparison in progress
+
+At the 24 December checkpoint the original `d9d42ffaf2725c50` annual run had completed **591 of 1,461 days** through 14 March 2028. It recorded 110,870 matches, no missing results, 15,972 seconds elapsed and 15.745 GB peak sampled resident memory. The first anniversary contained 192,385 players. Across the 97,770 players present at both snapshots, all 488,850 family totals reconciled within 0.0001. No opening or first-anniversary snapshot showed missing minutes, a scored PA breach or an out-of-scale lasting skill.
+
+The second interval is incomplete. The combined `aa89409f5bafb2ee` world is queued behind this run. There is no matched annual world result yet. Neither these observations nor the earlier interrupted 688-day run establish the four-season outcome.
+
+## Practice across the whole profile
+
+A low rating could get stuck even when the player practised it. The model projected only the height above 110/19, about 5.79. A low opening skill could end up with a mature target barely above its starting value. Secondary skills above the ordinary limit also had to wait for the fourth power of elapsed development. Extra repetitions did little while those limits were closed.
+
+The revised drill keeps at least 90% of every ordinary component and all individual additions. Booked work stays protected. Up to 10% moves to lower ratings within the same active practice group. The player’s current shortfall and spread determine the share, with preference for skills missing from the drill. The advantage fades to zero by 7. A uniform group supplies no transfer. Matches still use the actual position.
+
+At creation the fit allows several weaknesses to share the remaining potential, including unpriced skills. It resizes the profile at the same potential, protecting important positional strengths and physical development from the combined cost. Readiness no longer enters the order constraint on lasting physical skills. Weak secondary skills can use more of the progress earned since creation. The response to useful work rises by at most a factor of two, tapers with the same shortfall as the practice split and still ends at the applicable limit. No work is banked from an absence. An existing fitted profile keeps its original targets.
+
+### Ordinary daily careers
+
+The [reproduction procedure](README.md#comparing-weaknesses-with-strengths) starts on 1 August 2026. Countries 764, 765, 771 and 776 contributed 861, 2,902, 527 and 2,959 players at seed 17. Country 798 contributed 304 at seed 29. All 7,553 were recorded squad players aged 17–22 with at least 15 ability points remaining. Opening exports from application builds `eef8ea37fae3708c` and `df60bfbd645de18e` were byte-identical in each country. Both used database `c2a6a9a6173bda56`. The original prescribed reports also matched the earlier paced build byte for byte.
+
+Core builds `af040a3627948c58` (original), `c7c8233476f904c6` (practice split) and `94402a461e9326b2` (complete) each yielded 135,954 player, role, group and anniversary rows. Opening bands and minutes matched throughout. No readings were missing. The first experiment shared 10% of strong drill components. On its own it raised the number of practised weak technical skills from 3,296 to all 5,062 among players with both bands. Just 20 of the 923 with at least three technical weaknesses improved three by 0.10, up from 15. With the new limits and response **910 of 923** passed in year one and **922** by year four. The higher practice shares were unnecessary.
+
+Starter results below use the mean raw gain per player within each opening band. Each median difference is calculated from pairs on the same player. The two band medians can belong to different people. “Ahead” counts players whose mean weak gain exceeded their mean strength gain.
+
+| Group | Year | Players | Median weak gain | Median strength gain | Original median difference | Revised median difference | Ahead | Flat weak skills |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Outfield technique | 1 | 1,782 | 0.930 | 0.729 | −1.027 | +0.097 | 947 | 0 / 5,062 |
+| Keeper craft | 1 | 75 | 1.172 | 0.229 | −0.439 | +0.850 | 65 | 0 / 225 |
+| Judgement | 1 | 62 | 0.316 | 0.319 | −0.633 | +0.00012 | 31 | 9 / 78 |
+| Physical | 1 | 229 | 0.644 | 0.295 | −0.233 | +0.305 | 159 | 4 / 282 |
+| Outfield technique | 4 | 1,782 | 1.743 | 2.015 | −2.394 | −0.455 | 714 | 0 / 5,062 |
+| Keeper craft | 4 | 75 | 1.900 | 1.414 | −2.012 | +0.518 | 45 | 0 / 225 |
+| Judgement | 4 | 62 | 0.818 | 1.714 | −2.487 | −0.848 | 18 | 9 / 78 |
+| Physical | 4 | 229 | 1.405 | 0.772 | −0.657 | +0.556 | 157 | 0 / 282 |
+
+**Judgement was effectively tied in year one.** Only 62 players had both bands. In year four, strengths gained more in judgement and outfield technique as the early advantage faded. The mean level of the opening strengths stayed above the mean of the opening weaknesses in every paired starter row at both readings. Among the 99 outfield players with Marking below 6 and Dribbling from 14 to below 17, Marking gained more for 72 after one year and 56 after four. The original counts were zero at both readings.
+
+Include players without strengths to see how many skills still stalled. These are counts of skills for regular starters in year one. A zero-weight skill stays in the figures even if it gets no match work.
+
+| Group | Players with weak skills only / strengths only / neither | Weak skills | Zero weight | Practised | Gained ≥0.10 before → after | Flat before → after | Crossed a whole rating |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Outfield technique | 4,013 / 365 / 555 | 18,109 | 814 | 18,102 | 517 → 17,823 | 677 → 0 | 14,806 |
+| Keeper craft | 603 / 66 / 94 | 2,820 | 903 | 2,819 | 30 → 2,599 | 940 → 3 | 2,049 |
+| Judgement | 3,826 / 322 / 3,343 | 9,103 | 894 | 9,103 | 67 → 729 | 6,080 → 1,600 | 483 |
+| Physical | 1,259 / 1,956 / 4,109 | 1,832 | 185 | 1,832 | 451 → 1,745 | 773 → 43 | 1,194 |
+
+By year four, 3,959 of the 9,103 weak judgement ratings had gained 0.10, up from 1,059 originally. Another 1,596 remained exactly flat. The fit respects the order of stronger mental attributes, including those outside training. These counts alone cannot identify the cause of an individual stall.
+
+The next table gives the median paired difference for each role. Starters played 3,600 official minutes and 3,780 development minutes in year one, then 14,490 and 15,075 cumulatively by year four. The corresponding substitute totals were 1,000 and 1,180, then 4,025 and 4,610. Unused players trained with zero minutes.
+
+| Group | Year 1 starter / substitute / unused | Year 4 starter / substitute / unused |
+| --- | ---: | ---: |
+| Outfield technique | +0.097 / +0.148 / +0.173 | −0.455 / +0.019 / +0.115 |
+| Keeper craft | +0.850 / +0.915 / +0.893 | +0.518 / +0.965 / +1.094 |
+| Judgement | +0.00012 / +0.036 / +0.033 | −0.848 / −0.023 / +0.057 |
+| Physical | +0.305 / +0.275 / +0.255 | +0.556 / +0.480 / +0.435 |
+
+A larger difference can reflect slower strength growth. In every group, the median weak gain and median strength gain each ranked starters above substitutes above unused players at both readings. For example, four-year technical strength gains were 2.015, 1.297 and 1.108 respectively. The corresponding weak gains were 1.743, 1.489 and 1.355.
+
+### Examples and checks on the rest of the career
+
+For 2000487699 the recorded opening scored 81 against potential 150. A second copy changed Dribbling before fitting. Under regular starts, both retained higher Dribbling than their four opening weaknesses through the fourth anniversary.
+
+| First-year ending value | Original | Practice split | Complete |
+| --- | ---: | ---: | ---: |
+| Marking from 3, Dribbling started at 14 | 3.106 | 3.138 | 4.858 |
+| Dribbling from 14 | 15.568 | 15.543 | 15.286 |
+| Marking from 3, Dribbling started at 15 | 3.072 | 3.092 | 4.857 |
+| Dribbling from 15 | 16.615 | 16.588 | 16.345 |
+
+For the first copy Tackling rose from 2 to 3.616, Heading from 3 to 5.461 and Positioning from 3 to 3.230. The second reached 3.616, 5.455 and 3.211 respectively. The 18-year-old keeper’s distribution rose from 3 to 5.546, Positioning from 4 to 5.667 and Strength from 5 to 6.229. Handling reached 11.354. Generic outfield Passing gained nothing. The full-back test checks that 52 ordinary Crossing sessions can raise unpriced Long Throws by at least 0.10. Match-only work in that position gave zero gain.
+
+**Prescribed practice.** Use the same highest-weight keys and eligibility as the earlier five-country comparison. Each row gives the count passing 0.10 at week 52 and 0.25 at week 208. The medians use the same practice with 90, 15 and zero minutes in each of 34 annual matches.
+
+| Skill | Players | First year | Fourth year | First-year median gain at 90 / 15 / 0 minutes |
+| --- | ---: | ---: | ---: | ---: |
+| Outfield technique | 6,677 | 5,726 (85.76%) | 6,632 (99.33%) | 0.353 / 0.169 / 0.151 |
+| Keeper craft | 838 | 743 (88.66%) | 836 (99.76%) | 0.310 / 0.098 / 0.066 |
+| Outfield judgement | 6,355 | 5,061 (79.64%) | 6,195 (97.48%) | 0.233 / 0.075 / 0.051 |
+| Keeper judgement | 735 | 560 (76.19%) | 694 (94.42%) | 0.178 / 0.041 / 0.029 |
+
+Thirty-eight primary skills started at 18 or higher. The original judgement panel excluded 463 players. Against that original fit 3,349 judgement targets rose and 3,745 fell. Reselecting would admit 152 players and remove 87. The comparison retains the original panel. Keeper judgement lost ground against the previous 80.27% and 99.73%, though both revised results clear the 75% and 85% requirements. The earlier attempts that spread potential without protecting role skills also missed the keeper judgement requirement. Some faster variants compressed early and late development or reduced the cost of sitting out. Those trials were discarded.
+
+**Career checks.** The nine ordinary PA 150 starters peaked at 139–142 in skill-derived ability. The median of weekly peak ages was 29.97 for the eight outfielders and 31.97 for the keeper. In the enhanced-coaching grid at PA 200, the 1,152 copies per path had median ability 176 as starters, 167 in rotation and 161 when unused at age 25.
+
+Of the 216 ideal careers, 167 of 192 outfielders and 24 of 24 keepers reached PA. The previous outfield count was 168. Median peak ages were 28.021 and 29.028, a narrow pass on the one-year separation. Individual peak ages ranged from 27.34 to 29.42 and from 28.63 to 29.54 respectively. All weekly ability readings respected PA.
+
+For the 72 paired PA 200 profiles with one skill reset to 5, median displayed personal bests rose by three points for the positional skill and two for Decisions compared with the original `five.txt` projections. A mental plan improved the raw Decisions best in all 72, with a median additional 1.79. At PA 200 the maximum first-year gains from all fives, CA 55, 90 and 110 were 6, 23, 23 and 23 CA. The highest first-year ending ability was 133. Every path continued improving between years one and four. At CA 110 the median first-year gains for PA 125, 150, 175 and 200 were 2, 4, 15 and 22. Median paired increments were 2, 10.5 and 6.
+
+### Observed season in country 771
+
+The restricted match-stub simulation ran for 365 days to 1 August 2027 at seed 17 with four workers. Compare `df60bfbd645de18e` with the first year of `8dde0387bcbdf37e`. Both sides had the same 1,487 weak trainable ratings among 538 recorded players aged 17–22 with an annual skill interval, across all playing times and ability gaps. The same opening skill can contribute to both sources. A blocked event means the current rating met or exceeded the applicable limit when there was work.
+
+| Observation | Earlier season | Revised season |
+| --- | ---: | ---: |
+| Skills with session work | 697 | 871 |
+| Blocked session events / positive work events | 46,702 / 107,239 | 14,182 / 590,568 |
+| Skills with match work | 816 | 818 |
+| Blocked match events / positive work events | 4,003 / 13,665 | 363 / 13,296 |
+| Exactly flat skills | 1,207 | 607 |
+| Gained at least 0.10 | 70 | 764 |
+
+An event here is one skill in one session or match. Sharing a drill generates more skill observations inside the same session. Across the annual skill rows the largest absolute discrepancy between recorded repetitions and retained plus received plus individual work was below 0.00006. The ten-day observation control produced identical `players.txt` files and the same decision fingerprint `d610a2ef73cb5eae`.
+
+Player 2000332435 had 2,485 development minutes, against 2,601 in the earlier season. Marking previously rose from 3 to 3.0000005 despite 52 positive sessions and 34 matches. Now 0.882 retained repetitions plus 1.192 redirected repetitions led to 1.618 points from practice. Match work added 0.398. The skill reached 5.017. Tackling rose from 4 to 5.097 and Positioning from 3 to 5.840. Dribbling remained strongest among these four at 14.266. Selection and minutes can diverge once the simulation changes.
+
+This observed comparison ends after one year. The four-year results above are controlled careers. The earlier world run stopped after 688 days, so its later anniversaries remain unavailable. Neither the controlled example nor the earlier world observations establish the training history behind the public player page.
+
 ## Judgement and career peaks
 
 There is no single peak birthday. These measurements follow lasting skills. Match form, readiness, the first week at potential and the midpoint of a player's best weeks answer different questions. [Reproduction steps](README.md#judgement-mentoring-and-peak-age) describe the samples and the two reporting periods.

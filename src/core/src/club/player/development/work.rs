@@ -7,6 +7,8 @@ use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
 use super::ledger::GrowthSource;
 use super::skills_array::{SKILL_COUNT, SkillKey};
+use super::weakness::Weakness;
+use crate::PlayerSkills;
 use crate::club::player::maturation::SkillMaturation;
 use crate::club::player::player::Player;
 use crate::club::player::training::observation::{GrowthObservation, TrainingObservation};
@@ -232,6 +234,32 @@ impl PotentialBudget {
     }
 }
 
+impl Weakness {
+    /// Scale useful work by the player's remaining range. Experience helps
+    /// with the last part in matches, but neither source can cross the limit.
+    fn gain(
+        &self,
+        key: SkillKey,
+        value: f32,
+        target: f32,
+        ceiling: f32,
+        work: f32,
+        experience: Option<f32>,
+    ) -> f32 {
+        if value <= 0. || value >= ceiling || work <= 0. {
+            return 0.;
+        }
+        let floor = SkillBlueprint::ZERO.min(target * 0.5);
+        let range = (target - floor).max(0.5);
+        let headroom = ((ceiling - value) / (ceiling - floor).max(0.5)).clamp(0.0, 1.0);
+        let response = experience.map_or(headroom, |played| {
+            headroom + played * (headroom.sqrt() - headroom)
+        });
+        let priority = 1. + self.need(key, value);
+        (work * response * priority * range).min(ceiling - value)
+    }
+}
+
 impl Player {
     /// Turn `work` (progress per attribute before his plasticity, his
     /// absorption and his headroom) into attribute change. Each attribute
@@ -267,10 +295,25 @@ impl Player {
         };
         let absorb = Absorption::of(self);
         let before = self.skills_to_array();
+        let weaknesses = Weakness::new(&before, self.position().is_goalkeeper());
+        let score = SkillBlueprint::score(self.position(), &before);
+        let remaining = self
+            .player_attributes
+            .potential_ability
+            .saturating_sub(score.round().clamp(1., 200.) as u8);
+        let experience = prices.map(|_| self.development.preparation.experience());
+        let position = self.position();
         let mut after = before;
         for i in 0..SKILL_COUNT {
             let value = before[i];
             if work[i] <= 0.0 || value <= 0.0 || PositionalSkillCeilings::is_condition(i) {
+                continue;
+            }
+            // Unpriced gains alone would otherwise bypass the budget.
+            if remaining == 0
+                && (PlayerSkills::ability_weights(position)[i] == 0.
+                    || weaknesses.need(SkillKey::ALL[i], value) > 0.)
+            {
                 continue;
             }
             let ceiling = ceilings.at(i);
@@ -278,25 +321,14 @@ impl Player {
                 continue;
             }
             let target = (level * weights[i]).clamp(1.0, 20.0);
-            let floor = SkillBlueprint::ZERO.min(target * 0.5);
-            let range = (target - floor).max(0.5);
-            let headroom = ((ceiling - value) / (ceiling - floor).max(0.5)).clamp(0.0, 1.0);
             let plasticity = SkillMaturation::plasticity(
                 maturity_age - SkillMaturation::attribute_shift(i),
                 PositionalSkillCeilings::maturation_group(i),
             );
-            // Experienced regulars can polish a skill close to its limit.
-            // Both rates slow to zero at the same individual ceiling.
-            let response = if source == GrowthSource::Matches {
-                let experience = self.development.preparation.experience();
-                headroom + experience * (headroom.sqrt() - headroom)
-            } else {
-                headroom
-            };
-            let progress = work[i] * plasticity * absorb * response;
-            after[i] = (value + progress * range).min(ceiling);
+            let effort = work[i] * plasticity * absorb;
+            after[i] = value
+                + weaknesses.gain(SkillKey::ALL[i], value, target, ceiling, effort, experience);
         }
-        let score = SkillBlueprint::score(self.position(), &before);
         let gap = (f32::from(self.player_attributes.potential_ability) - score.max(1.)).max(0.);
         let wanted = SkillBlueprint::score(self.position(), &after) - score;
         let fraction =
@@ -311,10 +343,6 @@ impl Player {
         }
         self.settle(before, earned, source);
         if let Some(observer) = TrainingObservation::reader() {
-            let remaining = self
-                .player_attributes
-                .potential_ability
-                .saturating_sub(score.round().clamp(1., 200.) as u8);
             observer.growth(
                 self,
                 GrowthObservation {
@@ -352,8 +380,39 @@ impl Player {
 
 #[cfg(test)]
 mod tests {
-    use super::DevelopmentPace;
+    use super::{DevelopmentPace, SKILL_COUNT, SkillKey, Weakness};
     use chrono::{Duration, NaiveDate};
+
+    #[test]
+    fn comparable_work_favours_the_lowest_rating_regardless_of_skill_name() {
+        use SkillKey::*;
+        for keys in [
+            [Marking, Dribbling, Heading],
+            [Heading, Marking, Dribbling],
+            [Dribbling, Heading, Marking],
+            [Positioning, Decisions, Vision],
+            [Strength, Pace, Agility],
+            [GkPassing, GkReflexes, GkHandling],
+        ] {
+            let mut values = [12.; SKILL_COUNT];
+            for (key, v) in keys.into_iter().zip([3., 5., 15.]) {
+                values[key.idx()] = v;
+            }
+            let needs = Weakness::new(&values, keys[0] == GkPassing);
+            let [low, mid, high] = keys.map(|key| {
+                let v = values[key.idx()];
+                let gain = |work, limit| needs.gain(key, v, v + 2., limit, work, None);
+                assert_eq!(gain(0., v + 2.), 0.);
+                assert_eq!(gain(0.02, v), 0.);
+                assert!(gain(0.02, v + 0.1) < gain(0.02, v + 2.));
+                assert_eq!(gain(100., v + 2.), 2.);
+                gain(0.02, v + 2.)
+            });
+            assert!(low > mid && mid > high && high > 0.);
+            assert_eq!(needs.need(keys[0], 16.), 0.);
+            assert_eq!(needs.gain(keys[0], 0., 5., 3., 1., None), 0.);
+        }
+    }
 
     #[test]
     fn more_room_and_sustained_football_raise_the_rate_without_granting_work() {

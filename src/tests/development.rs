@@ -1,6 +1,7 @@
 //! Run one census per process. Generation, the random seed and observers are global.
 mod comparison;
 mod detail;
+mod profiles;
 mod season;
 
 use chrono::{Datelike, Days, NaiveDate};
@@ -188,6 +189,10 @@ async fn development_census() {
     let run = Run::settings();
     let mut world = run.world();
     run.metadata(&world);
+    if run.mode == "profiles" {
+        profiles::Profiles::run(&run, &world);
+        return;
+    }
     if run.mode == "paired" {
         comparison::Comparison::run(&run, &world);
         return;
@@ -216,6 +221,9 @@ async fn development_census() {
         progress.completed(&run, day, through, &season);
     }
     season.finish(&world);
+    if run.days == 0 {
+        println!("next_draw={}", RandomEngine::gen_f32());
+    }
 }
 
 #[test]

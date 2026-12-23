@@ -62,3 +62,17 @@ game from the development phase, and physical work added in the professional pha
 #### Scenario: A better academy, more growth
 - **WHEN** two identical 14-year-olds spend a season at academies of the highest and the lowest level
 - **THEN** the first gains more
+
+### Requirement: Academy sessions cover weaknesses within each phase
+
+Each attended academy session SHALL apply the squad practice rule for weak skills to its existing phase work. The redistribution SHALL retain at least 80% of each original component, conserve repetitions within each active practice group and respect the distinction between keeper and outfield work. It SHALL preserve the phase emphasis, session count, quality, physical load and minutes of small-sided games. Equivalent work and player profiles SHALL produce the same allocation across the academy and squad.
+
+#### Scenario: A young attacker needs defensive basics
+- **WHEN** a development-phase attacker with Dribbling 14, Tackling 2 and Marking 3 completes a week of academy sessions that ordinarily practise Dribbling and omit both defensive skills
+- **THEN** both weaknesses receive technical repetitions and the attacker retains the attacking work within the stated bound
+- **AND** each session has the original total and the week banks only its scheduled games
+
+#### Scenario: A phase has no compatible work
+- **WHEN** a phase offers no work in a practice group or the player misses the week through injury
+- **THEN** the absent group or missed week supplies no redistributed repetitions
+- **AND** returning to training or graduating grants no accumulated practice or immediate skill increase
