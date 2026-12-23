@@ -6,6 +6,7 @@ use super::football::BankedFootball;
 use super::layoff::Layoff;
 use super::ledger::GrowthLedger;
 use super::opening::Opening;
+use super::physical::PhysicalPotential;
 use super::skills_array::SKILL_COUNT;
 use super::timing::MaturationTiming;
 use super::work::{DevelopmentPace, MatchPreparation};
@@ -30,6 +31,7 @@ pub struct PlayerDevelopment {
     pub ledger: GrowthLedger,
     comparison: Option<Box<Comparison>>,
     pub(super) opening: Opening,
+    pub(super) physical: PhysicalPotential,
     pub(super) preparation: MatchPreparation,
     pub(super) pace: DevelopmentPace,
 }
@@ -121,15 +123,19 @@ impl Player {
             return;
         }
         let age = DateUtils::age_in_years(self.birth_date, today);
-        if !self.development.blueprint.is_drawn() {
+        let projected = (!self.development.blueprint.is_drawn()).then(|| {
             let skills = self.skills_to_array();
             let held = PositionalSkillCeilings::held_shares(self, age);
-            self.development.blueprint = SkillBlueprint::project(&skills, &held).fitted(
+            let projected = SkillBlueprint::project(&skills, &held);
+            self.development.physical = PhysicalPotential::new(&skills, self.development.age(age));
+            self.development.blueprint = projected.fitted(
                 &skills,
                 self.position(),
                 self.player_attributes.potential_ability,
+                &self.development.physical,
             );
-        }
-        self.development.opening = Opening::record(self, age);
+            projected
+        });
+        self.development.opening = Opening::record(self, age, projected);
     }
 }

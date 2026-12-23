@@ -2,7 +2,9 @@
 //! can move his destination but cannot turn today's gains into a new start.
 use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
-use super::skills_array::{SK_GK_AERIAL_REACH, SK_TECHNIQUE, SKILL_COUNT, SkillKey};
+use super::skills_array::{
+    SK_ACCELERATION, SK_GK_AERIAL_REACH, SK_MATCH_READINESS, SK_TECHNIQUE, SKILL_COUNT, SkillKey,
+};
 use crate::club::player::maturation::MaturationGroup;
 use crate::{Player, PlayerSkills};
 
@@ -27,10 +29,11 @@ pub(super) struct Strengths {
     mental: f32,
     technical: f32,
     keeping: f32,
+    keeper_pressure: f32,
 }
 
 impl Opening {
-    pub fn record(player: &Player, age: f32) -> Self {
+    pub fn record(player: &Player, age: f32, projected: Option<SkillBlueprint>) -> Self {
         let pa = player.player_attributes.potential_ability;
         if player
             .skills
@@ -60,7 +63,10 @@ impl Opening {
                 }
             }
         }
-        if levels.iter().all(|v| *v == 0.) {
+        let keeper_pressure = projected
+            .filter(|_| player.position().is_goalkeeper())
+            .map_or(0., |shape| Self::keeper_pressure(player, &values, shape));
+        if keeper_pressure == 0. && levels.iter().all(|v| *v == 0.) {
             return Self::Ordinary;
         }
         Self::Ahead(Box::new(Strengths {
@@ -69,11 +75,37 @@ impl Opening {
             mental: shares[MaturationGroup::Mental as usize],
             technical: shares[MaturationGroup::Technical as usize],
             keeping: shares[MaturationGroup::Goalkeeping as usize],
+            keeper_pressure,
         }))
+    }
+
+    /// A young keeper can already have an adult body. Measure how much
+    /// keeping that body costs relative to the ability still to earn.
+    fn keeper_pressure(player: &Player, values: &[f32; SKILL_COUNT], shape: SkillBlueprint) -> f32 {
+        let pos = player.position();
+        let pa = player.player_attributes.potential_ability;
+        let mut projected = SkillBlueprint::targets(&shape.weights(), pos, pa);
+        for i in SK_ACCELERATION..SK_MATCH_READINESS {
+            projected[i] = projected[i].max(values[i]);
+        }
+        let cost = SkillBlueprint::score(pos, &projected) - f32::from(pa);
+        let room = f32::from(pa) - SkillBlueprint::score(pos, values);
+        (4. * cost / room).clamp(0., 1.)
     }
 }
 
 impl Strengths {
+    /// A smaller remaining craft budget can be learned sooner through
+    /// matches. Only football beyond the opening and unaided curve counts.
+    /// The extra share vanishes at maturity, without moving the target.
+    pub fn keeper_share(&self, held: f32, unplayed: f32, mature: f32) -> f32 {
+        if self.keeping >= 1. || self.keeper_pressure <= 0. {
+            return held;
+        }
+        let played = (held - self.keeping.max(unplayed)).max(0.);
+        held + self.keeper_pressure * played * (mature - held).max(0.) / (1. - self.keeping)
+    }
+
     pub fn limit(&self, i: usize, held: f32, ordinary: f32, mature: impl FnOnce() -> f32) -> f32 {
         let (slot, opening) = if i < TECHNICAL {
             (i, self.technical)
@@ -126,12 +158,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn keeper_progress_needs_football_and_cannot_offset_ageing() {
+        let start = Strengths {
+            levels: [10.; COUNT],
+            secondary: 0,
+            technical: 0.6,
+            keeping: 0.5,
+            mental: 0.5,
+            keeper_pressure: 1.,
+        };
+        assert_eq!(start.keeper_share(0.5, 0.4, 1.), 0.5);
+        assert_eq!(start.keeper_share(0.6, 0.6, 1.), 0.6);
+        assert_eq!(start.keeper_share(1., 0.7, 1.), 1.);
+        assert_eq!(start.keeper_share(0.9, 0.63, 0.9), 0.9);
+        let mut last = 0.5;
+        for step in 1..=50 {
+            let held = 0.5 + step as f32 * 0.01;
+            let earned = start.keeper_share(held, 0.6, 1.);
+            assert!(earned >= held && earned >= last && earned <= 1.);
+            if held > 0.6 && held < 1. {
+                assert!(earned > held);
+            }
+            last = earned;
+        }
+    }
+
+    #[test]
     fn scaling_a_low_judgement_value_still_leaves_room_without_extrapolating_it() {
         let start = Strengths {
             levels: [5.; COUNT],
             secondary: 0,
             technical: 0.5,
             keeping: 0.5,
+            keeper_pressure: 0.,
             mental: 0.5,
         };
         let key = SkillKey::Decisions.idx();
@@ -164,6 +223,7 @@ mod tests {
                 secondary: 1 << slot,
                 technical: 0.5,
                 keeping: 0.5,
+                keeper_pressure: 0.,
                 mental: 0.5,
             };
             opening.levels[slot] = 12.;

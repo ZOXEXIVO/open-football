@@ -1,6 +1,7 @@
 //! Who a player is growing into: his own profile, projected to maturity.
 
 use super::ceilings::PositionalSkillCeilings;
+use super::physical::PhysicalPotential;
 use super::skills_array::{SKILL_COUNT, SkillKey};
 use super::weakness::Weakness;
 use crate::club::player::maturation::MaturationGroup;
@@ -81,6 +82,7 @@ impl SkillBlueprint {
         skills: &[f32; SKILL_COUNT],
         position: PlayerPositionType,
         potential: u8,
+        physical: &PhysicalPotential,
     ) -> Self {
         let start = Self::score(position, skills).round().max(1.);
         let room = (f32::from(potential) - start) / 19.;
@@ -125,7 +127,7 @@ impl SkillBlueprint {
             shape.preserve_role(&original, skills, &eligible, position, potential);
         }
         let proposed = original.key_targets(&shape, skills, position, potential, room);
-        shape.affordable(skills, &proposed, position, potential)
+        shape.affordable(skills, &proposed, position, potential, physical)
     }
 
     /// Both allowances start at the same ordinary projection. Take the
@@ -230,6 +232,7 @@ impl SkillBlueprint {
         proposed: &[f32; SKILL_COUNT],
         position: PlayerPositionType,
         potential: u8,
+        physical: &PhysicalPotential,
     ) -> Self {
         let pa = f32::from(potential);
         let score = |values: &[f32; SKILL_COUNT]| Self::score(position, values);
@@ -243,6 +246,8 @@ impl SkillBlueprint {
             proposed[i].max(opening[i])
         });
         self.protect_gains(&mut retained, opening, position, potential, pa - raw);
+        physical.fit(opening, &mut retained, pa - raw);
+        Self::fund_craft(&mut retained, position, pa);
         let cost = score(&retained) - raw;
         if cost <= 0. {
             return self;
@@ -274,7 +279,7 @@ impl SkillBlueprint {
                 (w * Self::SCALE).round() as u8
             });
             if keep {
-                self.keep_bounds(&mut weights, opening, position);
+                self.keep_bounds(&mut weights, opening, position, level);
             }
             let shape = Self { weights };
             let targets = Self::targets(&shape.weights(), position, potential);
@@ -291,8 +296,38 @@ impl SkillBlueprint {
         best
     }
 
-    /// Keep the ordinary weights for unpriced skills and the six mental
-    /// attributes outside judgement wherever the new ordering permits it.
+    /// A physical bound can leave some ability unallocated. Give the
+    /// player's craft a common fraction of the distance to its upper
+    /// bound. Scaling individual gains up instead can reverse their order.
+    fn fund_craft(targets: &mut [f32; SKILL_COUNT], position: PlayerPositionType, pa: f32) {
+        let score = Self::score(position, targets);
+        if score >= pa - 0.001 {
+            return;
+        }
+        let craft = if position.is_goalkeeper() {
+            MaturationGroup::Goalkeeping
+        } else {
+            MaturationGroup::Technical
+        };
+        let full = SkillKey::ALL.map(|k| {
+            let i = k.idx();
+            if targets[i] > 0. && PositionalSkillCeilings::maturation_group(i) == craft {
+                20.
+            } else {
+                targets[i]
+            }
+        });
+        let available = Self::score(position, &full) - score;
+        if available > 0. {
+            let fraction = ((pa - score) / available).min(1.);
+            for (value, limit) in targets.iter_mut().zip(full) {
+                *value += fraction * (limit - *value);
+            }
+        }
+    }
+
+    /// Keep ordinary weights for unpriced nonphysical skills and the six
+    /// mental attributes outside judgement wherever ordering permits it.
     /// If this would rely on a decline to pay for growth, the next pass
     /// encodes the whole retained profile together.
     fn keep_bounds(
@@ -300,11 +335,22 @@ impl SkillBlueprint {
         weights: &mut [u8; SKILL_COUNT],
         opening: &[f32; SKILL_COUNT],
         position: PlayerPositionType,
+        level: f32,
     ) {
         let family = PositionalSkillCeilings::maturation_group;
         let prices = PlayerSkills::ability_weights(position);
         let fixed = SkillKey::ALL.map(|k| {
-            prices[k.idx()] == 0.
+            // A keeper speciality can reach 20 before the rest of his
+            // craft matures. Preserve its slope when the full 20 fits.
+            let specialist = position.is_goalkeeper()
+                && family(k.idx()) == MaturationGroup::Goalkeeping
+                && f32::from(self.weights[k.idx()]) * level >= 20. * Self::SCALE;
+            (prices[k.idx()] == 0.
+                && !matches!(
+                    family(k.idx()),
+                    MaturationGroup::Physical | MaturationGroup::Explosive
+                ))
+                || specialist
                 || (family(k.idx()) == MaturationGroup::Mental && !SkillKey::JUDGEMENT.contains(&k))
         });
         for i in 0..SKILL_COUNT {
@@ -689,9 +735,10 @@ mod tests {
         assert_eq!(raised[Passing.idx()], 0.);
         assert_eq!(raised[GkEccentricity.idx()], original[GkEccentricity.idx()]);
         let ca = SkillBlueprint::score(position, &x).round() as u8;
-        assert_eq!(shape.fitted(&x, position, ca), shape);
+        let physical = PhysicalPotential::new(&x, 18.);
+        assert_eq!(shape.fitted(&x, position, ca, &physical), shape);
         for pa in ca + 1..=200 {
-            let fitted = shape.fitted(&x, position, pa);
+            let fitted = shape.fitted(&x, position, pa, &physical);
             let actual = SkillBlueprint::targets(&fitted.weights(), position, pa);
             assert_eq!(actual[Passing.idx()], 0.);
             assert!(actual[GkAerialReach.idx()] >= actual[GkReflexes.idx()]);
@@ -705,9 +752,12 @@ mod tests {
         let mut sparse = [0.; SKILL_COUNT];
         sparse[GkHandling.idx()] = 5.;
         let only = SkillBlueprint::project(&sparse, &[1.; MaturationGroup::COUNT]);
-        assert_eq!(only.affordable(&sparse, &sparse, position, 200), only);
         assert_eq!(
-            SkillBlueprint::default().fitted(&[0.; SKILL_COUNT], position, 200),
+            only.affordable(&sparse, &sparse, position, 200, &physical),
+            only
+        );
+        assert_eq!(
+            SkillBlueprint::default().fitted(&[0.; SKILL_COUNT], position, 200, &physical),
             SkillBlueprint::default()
         );
     }
@@ -740,7 +790,11 @@ mod tests {
             let position = player.position();
             let pa = player.player_attributes.potential_ability;
             let blueprint = SkillBlueprint::project(&values, &held);
-            for shape in [blueprint, blueprint.fitted(&values, position, pa)] {
+            let physical = PhysicalPotential::new(&values, age);
+            for shape in [
+                blueprint,
+                blueprint.fitted(&values, position, pa, &physical),
+            ] {
                 let targets = SkillBlueprint::targets(&shape.weights(), position, pa);
                 for a in 0..SKILL_COUNT {
                     for b in 0..SKILL_COUNT {

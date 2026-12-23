@@ -1,6 +1,7 @@
 //! Opening profiles from the German census. Keep the saved work history
 //! independent of later changes to the database and squad selection.
 use super::super::opening::Opening;
+use super::super::physical::PhysicalPotential;
 use super::{baseline_skills, d, gk_skills, make_player, person_pro, positions, regular};
 use crate::club::player::development::{
     FootballFit, MatchFootball, PositionalSkillCeilings, SessionWork, SkillBlueprint, SkillKey,
@@ -279,12 +280,16 @@ fn a_uniform_profile_and_an_exhausted_one_need_no_redistribution() {
     let held = [0.6; MaturationGroup::COUNT];
     let ca = p.skills.calculate_ability_for_position(pos);
     let shape = SkillBlueprint::project(&skills, &held);
-    assert_eq!(shape.fitted(&skills, pos, ca), shape);
+    let physical = PhysicalPotential::new(&skills, 18.);
+    assert_eq!(shape.fitted(&skills, pos, ca, &physical), shape);
     for x in skills.iter_mut().filter(|x| **x > 0.) {
         *x = 5.;
     }
     let flat = SkillBlueprint::project(&skills, &held);
-    assert_eq!(flat.fitted(&skills, pos, 200), flat);
+    assert_eq!(
+        flat.fitted(&skills, pos, 200, &PhysicalPotential::default()),
+        flat
+    );
 }
 
 #[test]
@@ -300,7 +305,8 @@ fn fitting_a_stalled_profile_preserves_order_identity_and_budget() {
     let pa = p.player_attributes.potential_ability;
     let original = SkillBlueprint::project(&values, &held);
     let at = |b: SkillBlueprint| SkillBlueprint::targets(&b.weights(), pos, pa);
-    let fitted = original.fitted(&values, pos, pa);
+    let physical = PhysicalPotential::new(&values, 21.);
+    let fitted = original.fitted(&values, pos, pa, &physical);
     let targets = at(fitted);
     let reflexes = SkillKey::GkReflexes.idx();
     assert!(at(original)[reflexes] <= values[reflexes]);
@@ -313,9 +319,10 @@ fn fitting_a_stalled_profile_preserves_order_identity_and_budget() {
     assert!(targets[kicking] > targets[handling] && targets[handling] >= targets[reflexes]);
     let mut specialist = values;
     specialist.swap(kicking, handling);
-    let other = at(SkillBlueprint::project(&specialist, &held).fitted(&specialist, pos, pa));
+    let other =
+        at(SkillBlueprint::project(&specialist, &held).fitted(&specialist, pos, pa, &physical));
     assert!(other[handling] > other[kicking]);
-    assert_eq!(original, original.fitted(&values, pos, 1));
+    assert_eq!(original, original.fitted(&values, pos, 1, &physical));
 }
 
 #[test]

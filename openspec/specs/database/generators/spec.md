@@ -247,3 +247,49 @@ When the database identifies a simulated club as a player's employer and omits t
 
 - **WHEN** one record has no club or loan and another has a simulated owner and a current loan to a different club
 - **THEN** the first player opens unattached and the second opens only at the borrower, with employment at his parent covering the spell
+
+### Requirement: Missing ratings form a plausible profile at the recorded ability
+
+A new world SHALL limit extreme differences among estimated technical skills for the player's age, ability and exact position. It SHALL retain individual variation and distinct role strengths. It SHALL respect the existing CA fit, recorded-value protection, potential limit, age caps where applicable, and independent potential draw. A low supplied value SHALL NOT by itself trigger replacement or an upward adjustment. Player IDs SHALL NOT select exceptions to these rules.
+
+For the following opening checks use 1 August 2026, seed 17 and the reference database identified by the development census. Define a key skill by a scoring weight above the arithmetic mean of the positive weights for the exact primary position. The key technical range is the maximum minus minimum raw rating across present key technical skills. Count source coverage over the 36 lasting outfield fields before filling missing values.
+
+#### Scenario: An attacking midfielder with one supplied rating
+- **WHEN** record 2000588349 opens at age 16 with CA 90, PA band −7, Determination 15 and equally rated AML, AMR and ST in that order
+- **THEN** the primary position remains AML, stored and scored CA are both 90, resolved PA is 123 and Determination remains 15
+- **AND** Crossing remains above Dribbling by at least 1 and at most 7 raw points, Crossing is below 17 and Dribbling is at least 9
+
+#### Scenario: A complete central midfielder has two unusual ratings
+- **WHEN** record 2000241044 opens with all 36 lasting outfield attributes supplied, recorded CA 128 and PA band −8
+- **THEN** all 36 ratings retain their source values, including Marking 4, Long Throws 5, Tackling 7 and Technique 16
+- **AND** the MC profile scores 133 within the existing tolerance, stored CA is 128 and resolved PA is 152
+
+#### Scenario: A high estimate comes beside a supplied speciality
+- **WHEN** a young player has a supplied Crossing of 18 and several missing values that can absorb the CA difference within their permitted range
+- **THEN** Crossing remains 18 and only missing values move to meet the recorded ability
+- **AND** if the remaining difference instead requires the existing whole-profile correction, that correction retains its existing tolerance and PA limit
+
+#### Scenario: Repeating world creation
+- **WHEN** the same source, date and ID are imported twice, or only the PA band changes without constraining the fit
+- **THEN** the opening ratings, personality and body metrics agree, and no new variation comes from future potential
+- **AND** missing CA still derives from the completed skills, readiness remains separate and absent keeper skills remain absent
+
+### Requirement: Generated variety survives calibration against complete profiles
+
+The opening comparison SHALL use fixed players and raw scores. It SHALL reduce extreme estimates without suppressing specialities. The comparison SHALL distinguish recorded, estimated and wholly procedural profiles. A missing reference population SHALL be reported as unverified.
+
+#### Scenario: Young outfielders at comparable recorded ability
+- **WHEN** the reference opening includes the same outfielders aged 15–18 with recorded CA 80–100 inclusive
+- **THEN** among the 715 with zero or one supplied field, at most 5% have any estimated technical rating of 18 or higher, at most 5% have a key technical range of at least 10 and the median range is between 2 and 5.5 inclusive
+- **AND** among the 951 with 2–35 supplied fields, at most 5% have an estimated technical rating of 18 or higher, with supplied high ratings counted separately
+- **AND** the 307 complete controls retain their original import results
+
+#### Scenario: A known profile is hidden for comparison
+- **WHEN** the reference world's complete outfield records with IDs divisible by five are imported again with all playing ratings except Determination hidden, preserving other inputs
+- **THEN** the mean absolute error against hidden key technical ratings is lower than the original generator's for ages 15–18 at recorded CA 80–100
+- **AND** for ages 20–29 at recorded CA 125–155 the error increases by no more than 0.10 raw points, averaging first within each player then across players in each cohort
+
+#### Scenario: Mature specialists and generated squads
+- **WHEN** the existing 50 CA 150, PA 155 striker records without ratings are imported at the reference date
+- **THEN** their mean highest lasting outfield skill exceeds 16.5 and the mean difference between each player's best and average lasting skill exceeds 3
+- **AND** procedurally filled squad players retain their role and age constraints, country tendencies and variation, including the age ceiling when it prevents a young player reaching the requested CA

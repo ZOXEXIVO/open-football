@@ -299,3 +299,55 @@ The detailed comparison SHALL distinguish ordinary repetitions retained, repetit
 #### Scenario: An annual snapshot lacks session detail
 - **WHEN** only the annual skill values, family totals and minutes are known
 - **THEN** the report gives the raw changes and leaves the individual drill and limiting cause unknown
+
+### Requirement: The census explains how an opening rating was obtained
+
+The reference comparison SHALL fix the 1 August 2026 opening, seed 17 and shipped database fingerprint `c2a6a9a6173bda56`. It SHALL report source coverage and the unadjusted, fitted and final raw values for the two reported players. Distinguish supplied values, estimates, shared keeper fields, changes made to reconcile ability, absent skills and readiness. Report recorded CA, stored CA, scored CA, resolved PA and primary position separately. Keep this information in opt-in diagnostics only.
+
+For the comparison population report counts, medians, nearest-rank 90th percentiles and the frequency of technical ratings at least 18 and key technical ranges at least 10. Separate source coverage of 0–1, 2–35 and 36 valid lasting outfield ratings. Give exact position, age and ability bands, with keepers, procedural squad players and academy entrants separate. For hidden ratings use the original supplied values as the accuracy reference. Exclude missing fields from error calculations and show the number excluded.
+
+#### Scenario: An apparently recorded player has generated skills
+- **WHEN** player 2000588349 enters the reference opening with only Determination supplied
+- **THEN** the report shows the supplied field and the estimated Crossing and Dribbling before and after the CA fit and overlay
+- **AND** he counts in the sparse cohort even though he is a named database player
+
+#### Scenario: A real weakness is raised for comparison
+- **WHEN** the census compares complete outfield profiles aged 18–29 with recorded CA 125–155 to copies with each supplied technical rating below 6 lifted to 6
+- **THEN** it reports the affected players and ratings, the increase in unrounded CA before offsets and the equivalent cost of holding that ability constant
+- **AND** it shows the original and alternative values for 2000241044 and verifies that the comparison changes no actual opening or future random draw
+
+#### Scenario: A held-out rating is hidden
+- **WHEN** complete outfield profiles are masked for the generator comparison
+- **THEN** both versions receive identical records, masks and player IDs and the report gives per-player errors, cohort sizes and paired changes
+- **AND** a missing reference snapshot, different database or changed membership is identified before any threshold is declared met
+
+### Requirement: The census distinguishes target quality from progress at the same ability
+
+The comparison SHALL separate changed opening skills, projected targets and actual gains. For each frozen opening report the score at its unfocused mature targets and the score after retaining every higher opening rating, including scores above 200 before rounding or clipping. Record the affordable room, the largest shortfalls and the number of cases outside the one-point projection tolerance. A projected conflict SHALL be reported separately from an actual PA breach.
+
+Use the five established country panels with their original dates and seeds, add both reported players explicitly and include the existing ordinary and ideal career panels. Compare unchanged rules, revised generation alone, revised development on identical openings and the combined change. Show the effect on actual ratings, strengths and specialities as well as target attainment. Keep the existing below-6 comparison and report key skills starting from 7 to below 16 separately.
+
+#### Scenario: Only the starting ratings change
+- **WHEN** a new opening has Dribbling 10 instead of 8 and both players subsequently gain 1
+- **THEN** the difference at creation is 2 and the difference in earned gain is zero
+- **AND** replaying the old raw opening with the new development rules isolates the effect of development
+
+#### Scenario: An apparently affordable target assumes a loss
+- **WHEN** a player of potential 152 has targets worth 152 but the higher of opening and target at each skill would score 154.38
+- **THEN** the comparison reports a 2.38-point excess within rounding and identifies the opening strengths responsible
+- **AND** the excess is neither a loss the player suffered nor a measured increase in ability
+
+#### Scenario: A career passes an ability milestone
+- **WHEN** the weekly score reaches 90%, 98% or 100% of potential for the first time, or reaches the career's highest weekly score
+- **THEN** the report shows the date, actual skill vector, fixed opening targets, current limits where observed, raw and displayed gains, gap closed per skill and fraction of eligible key skills closing at least half the gap
+- **AND** a skill starting at 8, targeting 12 and currently at 11 closes 75% even if another skill is already above target
+
+#### Scenario: A career falls short or a target moves
+- **WHEN** a player falls short of a milestone, has no eligible skills, changes role or plan, loses speed to age or has a missing observation
+- **THEN** the report preserves the original player count and eligibility, identifies the applicable case and shows any target movement separately
+- **AND** it compares the same players at both milestones with one vote per player, reports non-attainment and empty groups explicitly and never counts missing evidence as success
+
+#### Scenario: Restricted and complete simulations differ
+- **WHEN** the comparison includes prescribed careers, restricted stub seasons and a whole-world run
+- **THEN** each result identifies its inputs, coverage, completed days, minutes and missing data, with partial runs marked incomplete
+- **AND** enabling observation leaves player outcomes and simulation decisions unchanged

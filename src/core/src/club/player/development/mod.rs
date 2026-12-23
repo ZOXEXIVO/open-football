@@ -26,6 +26,7 @@ mod layoff;
 mod ledger;
 mod mentoring;
 mod opening;
+mod physical;
 mod session;
 mod skills_array;
 mod state;

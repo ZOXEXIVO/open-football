@@ -3089,6 +3089,22 @@ fn high_potential_peak_table() {
     }
 }
 
+#[test]
+fn a_keeper_can_earn_elite_reflexes_before_the_rest_of_his_craft_matures() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let keeper = Prospect::academy(100_001, PlayerPositionType::Goalkeeper, 200, 110, 12.);
+    let reflexes = SkillKey::GkReflexes.idx();
+    let run = |role| Career::new(keeper.clone(), Club::ELITE, role, Cohort::start()).run_to_age(22);
+    let starter = run(Role::Starter);
+    let unused = run(Role::Unused);
+    let young = starter.mark_at(18);
+    let developed = starter.mark_at(22);
+    assert!(young.skills[reflexes] < 16.);
+    assert!(developed.skills[reflexes] >= 18.);
+    assert!(developed.skills[reflexes] > unused.mark_at(22).skills[reflexes]);
+    assert!(developed.skill_ca < developed.pa);
+}
+
 /// Seven daily seasons for identical copies of 18-year-olds. Keep the raw
 /// attributes so a newly displayed 16 can be distinguished from an existing
 /// strength, and from a move from 15.0 to 15.9.

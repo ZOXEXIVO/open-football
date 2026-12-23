@@ -664,3 +664,81 @@ The ordinary schedule above SHALL also be tested on recorded squad players aged 
 #### Scenario: Several technical weaknesses respond
 - **WHEN** outfield players in that comparison start with three or more weak technical skills and at least one technical strength
 - **THEN** at least half improve three or more of those weak skills by at least 0.10 raw points each in the first year
+
+### Requirement: Personal targets account for strengths a player already has
+
+For a player starting below potential with an attainable PA, newly established mature targets without an individual plan SHALL fit the player's potential both on their own and when higher opening values are retained. The system SHALL use the opening position's unrounded scoring scale for this comparison, including the endpoints. Each score SHALL be within one CA point of PA. This tolerance applies only to projected profiles. Actual rounded ability SHALL never exceed PA.
+
+A key skill has a scoring weight above the mean of all positive weights at the exact primary position. The projection SHALL make room for an unusually low key skill relative to that player's stronger skills in the same family, including weaknesses at or above 7. The allowance SHALL diminish with remaining potential and disappear by rating 16. It SHALL preserve the order of targets within maturation families, allow specialisation and leave absent skills absent. The six mental attributes outside the existing judgement group, readiness and unaided physical maturation SHALL receive no new allowance.
+
+#### Scenario: An opening strength is already above its projection
+- **WHEN** a young midfielder starts with Pace 14 and a preliminary projection would require Pace to fall below 14 to fit all the proposed gains
+- **THEN** the final targets together with the higher opening values fit PA within one point and no skill is reduced at creation
+- **AND** the same check holds for the frozen reference openings, generated squad and academy fixtures, including keepers and PA 200 cases
+
+#### Scenario: The original winger is projected independently of the generator fix
+- **WHEN** the frozen 1 August 2026 opening of 2000588349 with Crossing 18.38, Dribbling 7.95, Off the Ball 6.43, scored CA 90 and PA 123 receives its first projection without an individual plan
+- **THEN** the mature Dribbling target is at least 11, the Crossing target remains higher and their difference is at most 8 raw points
+- **AND** Off the Ball has a mature target at least 0.25 raw points above its opening and all actual ratings remain unchanged until earned changes occur
+
+#### Scenario: Several weaker skills compete for the same potential
+- **WHEN** a player has several low key skills, a strong speciality, a low non-key skill and little potential remaining
+- **THEN** the combined allowance respects the same budget, keeps the speciality above the weaker skills in its family and preserves the existing opportunity for basic practice in a low non-key skill
+- **AND** a uniform family receives no extra allowance from relative weakness, and an exhausted player receives no additional gain
+
+#### Scenario: Existing careers and changes of circumstances
+- **WHEN** a player with established targets is loaded, transferred, loaned, promoted or passes into a new season without changing position or focus
+- **THEN** the existing targets, career opening and earned history survive, with no free gain or deduction
+- **AND** a different position or focus can change applicable limits but cannot start a second career opening or reset remaining potential
+
+### Requirement: Earned progress reaches the player's own key skills near potential
+
+Training and meaningful appearances SHALL let a developing player close gaps to individual targets across outfield technique or keeper craft, the eight trainable judgement skills and trained physical skills including speed. Progress SHALL remain conditional on work for that skill, plasticity, the applicable training or match limit, existing pace and remaining ability. An improvement in CA alone SHALL NOT grant skill points. There is no common minimum at PA.
+
+Use the existing seed 17 ideal career panel of 216 profiles from ages 18 through 36, with no individual plan. For each present key skill in these groups whose initial mature target exceeds its opening by at least 1, measure the share of the gap closed as `(current − opening) / (target − opening)` bounded to 0–1. Use the same opening, target and skills at every reading within a career. Compute each player's mean across eligible skills and retain players with no gains. Use the first weekly readings at or above 90% and 98% of PA in rounded skill-derived ability. Report non-attainment separately.
+
+#### Scenario: A prospect approaches potential
+- **WHEN** the same ideal careers reach both milestones
+- **THEN** separately for outfielders and keepers, the median player closes at least 80% of the measured gap by 98% of PA and the median paired change from 90% to 98% is positive
+- **AND** in each group at least 75% of these players close at least half the opening gap in at least three quarters of their eligible key skills
+- **AND** the established attainment, peak timing, minutes, injury, position identity and ageing checks still hold, including at least 80% reaching PA in each group
+
+#### Scenario: A high-level player still has a speciality
+- **WHEN** the ideal outfielders at PA 150 and 200 first reach 98% of PA
+- **THEN** in each potential band at least 85% have a range below 10 raw points across their present key technical skills
+- **AND** the median range is at least 2 points, the group can still earn new displayed 18s at PA 200 and a weakness outside the key skills need not disappear
+
+#### Scenario: The two reported players have ordinary careers
+- **WHEN** the frozen original openings of 2000588349 and 2000241044 follow four years of the existing ordinary starter calendar with coaching 11, facilities 0.50, fitting opposition, rating 7, no focus and no injuries
+- **THEN** the winger gains at least 0.5 raw points in Dribbling and 0.10 in Off the Ball and retains stronger Crossing
+- **AND** the midfielder gains at least one raw point each in Marking and Long Throws while both remain below Technique
+- **AND** with the revised generator both players still improve in those same skills, with opening differences reported separately from earned progress
+
+#### Scenario: A key skill receives no useful work
+- **WHEN** an absent skill, a skill without applicable work, a skill at its effective ceiling or a player already at PA would benefit from the new preference
+- **THEN** the preference provides no gain, including for a zero-cost skill
+- **AND** a club change, stale stored ability, repeated same-day work or a period of inactivity cannot bypass those limits
+
+#### Scenario: A keeper practises distribution while another player ages
+- **WHEN** a keeper below his passing target receives eligible goalkeeper passing work and a veteran receives judgement practice while his speed declines
+- **THEN** the keeper's progress applies to goalkeeper Passing and gives no extra generic Passing
+- **AND** judgement can improve without compensating the veteran's natural speed loss, changing session load, crediting extra minutes or duplicating a growth source
+
+### Requirement: Physical peaks stay personal throughout a career
+
+Newly projected players SHALL have a separate upper bound for each lasting physical rating, based on its opening value and the maturation remaining in its family. Physical development SHALL draw from the same potential as other skills. Training focus, a move or a new season SHALL NOT reset those bounds. The existing maturation and ageing curves SHALL continue to apply. An attribute ageing more slowly SHALL NOT gain extra room from another attribute's decline.
+
+#### Scenario: Equal potential and different physical ability
+- **WHEN** two otherwise similar teenagers have different opening speed and stamina and receive the same work
+- **THEN** each can improve within his own limits, with the weaker athlete retaining a lower ceiling even under a fitness plan
+- **AND** neither gains skills when the profile is established
+
+#### Scenario: Strength holds longer than speed
+- **WHEN** a regularly playing prospect matures and continues playing into his thirties
+- **THEN** speed matures before strength and declines earlier, with no sudden change at the thirtieth birthday
+- **AND** the loss of stamina cannot lift strength above the player's attainable peak
+
+#### Scenario: A keeper already has a mature body
+- **WHEN** retaining a keeper's physical strengths reduces the ability available for his craft
+- **THEN** useful football can open a greater share of his affordable keeper targets while training alone receives no extra match credit
+- **AND** an exceptional skill can reach its limit before the whole family matures without raising PA or offsetting late-career decline

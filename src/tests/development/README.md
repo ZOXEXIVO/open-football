@@ -46,6 +46,8 @@ Check `run.txt` for database `c2a6a9a6173bda56`. The two world records in `cases
 
 ### Separate openings from learning
 
+For the [keeper and physical limits follow-up](results.md#follow-up-on-keeper-development-and-individual-physical-limits), replay the same five `gen` panels with the core from `64c9fae37` and the new core, using distinct model names. Use seed 17 and fixed timing for the peak comparison. No season census is needed for these tables. Select keepers by opening position and count each starter once at the first 90% milestone. For net keeper progress, sum the 13 signed keeper gains for each player before taking the median. For Pace and Strength, group by each raw opening rating below 7 or at least 14 and read year four on that same set. For the age curves, select `ratings` rows for the ideal path and take medians by position group and age, excluding the target row.
+
 ```powershell
 $env:RAYON_NUM_THREADS = '14'
 foreach ($model in 'base','combined') {

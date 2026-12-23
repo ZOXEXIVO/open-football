@@ -214,11 +214,65 @@ The regular threshold is 1,800 actual senior minutes and a club at each end. Bef
 
 For ages 17–22 at entry with five snapshots and at least 5,400 total minutes, the first set qualified 188 → 181 and the repeat 171 → 191. Among the 79 / 91 matched outfielders, four-year median minutes were 7,617 → 7,295 and 7,515 → 8,034. Median skill-derived CA gains were 8 → 7 in both. The largest single technical gain per person had median 1.376 → 1.357 and 1.148 → 1.083. Only four and five keepers were matched, at 8,715 → 9,120 and 7,230 → 8,220 minutes. Their median CA gains were 6 → 3.5 and 7 → 5 and their median best single-skill gains 1.314 → 0.720 and 1.553 → 1.074. The small samples and different minutes limit attribution.
 
-### Full world comparison in progress
+### Full world comparison stopped early
 
-At the 24 December checkpoint the original `d9d42ffaf2725c50` annual run had completed **591 of 1,461 days** through 14 March 2028. It recorded 110,870 matches, no missing results, 15,972 seconds elapsed and 15.745 GB peak sampled resident memory. The first anniversary contained 192,385 players. Across the 97,770 players present at both snapshots, all 488,850 family totals reconciled within 0.0001. No opening or first-anniversary snapshot showed missing minutes, a scored PA breach or an out-of-scale lasting skill.
+The original `d9d42ffaf2725c50` annual run stopped at the user's request after **611 of 1,461 days** through 3 April 2028. It recorded 113,505 matches, no missing results, 16,573 seconds elapsed and 15.745 GB peak sampled resident memory. The first anniversary contained 192,385 players. Across the 97,770 players present at both snapshots, all 488,850 family totals reconciled within 0.0001. No opening or first-anniversary snapshot showed missing minutes, a scored PA breach or an out-of-scale lasting skill.
 
-The second interval is incomplete. The combined `aa89409f5bafb2ee` world is queued behind this run. There is no matched annual world result yet. Neither these observations nor the earlier interrupted 688-day run establish the four-season outcome.
+Only the first annual interval is complete. The combined `aa89409f5bafb2ee` world was cancelled before it started. No matched full-world outcome is available. The earlier interrupted 688-day run remains separate.
+
+### What the comparisons tell us
+
+The strongest evidence supports the change to estimated youth ratings. The held-out teenage error fell about 30%. With the original development model, 49 of 838 ordinary keepers reached 90% of PA on each set of openings. With the revised development model, just 2 of 838 reached that milestone on either set. The median closing share of PA moved from 82.42% to 81.08%. The drop was especially pronounced among players approaching 90%.
+
+The loss goes beyond that threshold. In the two restricted samples the median net keeper skill gain fell by 38% and 33%. In the first sample, median minutes rose. Different match opportunities may contribute, but the fixed-calendar result also shows a slowdown at equal minutes. The ideal careers still achieved strong gap closure. That measures progress toward each version's own targets and cannot establish equal growth in absolute ratings.
+
+Even the improved weak-versus-strong difference needs care. On the same original outfield openings, the median first-year gain across weak technical skills fell from 0.930 to 0.898, while the median gain across strengths fell from 0.729 to 0.429. The larger relative advantage coexists with slower growth in both bands. Raipan's Dribbling is a clear individual improvement. The ordinary panel gives little evidence of a general acceleration of weak skills.
+
+### Follow-up on keeper development and individual physical limits
+
+The replay with build `8031f237f7e1e65f` uses the same revised openings, calendars and three roles as the earlier combined run. The two versions had identical starting skills for all 838 keepers. The comparison below concerns controlled careers. The restricted and full-world observations above predate this follow-up.
+
+The earlier projection let some keepers finance skill gains with physical losses that never happened. Charging for the body they already had narrowed their remaining keeper targets. Of the 49 original starters reaching 90%, all 49 had this problem. Their mean keeper skill gains over four years, weighted by positional CA cost, went from 8.45 points originally to 5.74 after pricing and 7.53 here. Thirty of the original 49 reached 90% again, along with eight others.
+
+The new fit preserves the slope of a keeper speciality that can reach 20 early when the budget permits. Where keeping existing physical strengths consumes some remaining ability, meaningful football opens a greater share of the affordable keeper targets. The adjustment reaches full strength when the cost is a quarter of the remaining ability. It gives no extra room without football and fades at the age-adjusted upper limit. Training still consolidates the same fraction of match progress.
+
+| Four years, 838 keeper starters | Previous combined | Follow-up |
+|---|---:|---:|
+| Reached 90% of PA | 2 | 38 |
+| Median share of PA at year four | 81.08% | 82.05% |
+| Median CA gain | 15 | 16 |
+| Median gain summed across keeper skills | 12.18 | 12.92 |
+| Median Reflexes gain | 1.43 | 1.59 |
+| Median Handling gain | 1.00 | 1.12 |
+| Pace gain of at least 0.10 | 240 | 518 |
+
+Median keeper skill gains for substitutes went from 7.10 to 7.11 and for unused keepers from 6.15 to 5.95. Among 6,715 outfield starters, 90% attainment moved from 829 to 820. Their median CA gain remained 17. No starter reached 98% in four years. On the original frozen cases Raipan gained 2.879 in Dribbling and 0.228 in Off the Ball and retained stronger Crossing. Adžić gained 2.894 in Marking and 1.720 in Long Throws.
+
+**Physical development.** Each lasting physical attribute receives a separate bound at the first projection. Its maximum gain is `1.5 + opening × (0.15 + remaining family maturation)`. The limit rounds to tenths and stops at 20. The actual target competes for PA and can be lower. A developing body can reserve up to a quarter of its remaining physical maturation share times the opening rating, reduced proportionally for less than 60 CA left. Released capacity goes to technique or keeper skills. A change of club or training plan cannot raise the bound.
+
+| Opening rating across 7,553 starters | Players | Median after four years | Largest gain before | Largest gain now |
+|---|---:|---:|---:|---:|
+| Pace below 7 | 381 | 6.97 | 3.47 | 2.68 |
+| Pace 14 or higher | 581 | 15.09 | 4.68 | 4.68 |
+| Strength below 7 | 787 | 6.66 | 5.78 | 2.79 |
+| Strength 14 or higher | 280 | 15.60 | 4.65 | 4.65 |
+
+Of the 381 slower players, 361 gained at least 0.10 in Pace. None exceeded 8.69 at year four. Keeper 2000478998 started with Pace 3, Strength 1, Handling 13 and Reflexes 13. He finished at 4.87, 2.75, 13.69 and 13.70. Before this follow-up he finished at 6.47, 6.78, 13.51 and 13.51. The seed 17 projection audit had zero misses beyond one CA among 95,080 eligible opening players and 890 eligible academy intakes, including with existing strengths retained.
+
+**Ageing and keeper experience.** In the first trial (`7e04ab6fc84c48b0`), ideal outfielders' median Strength rose from 12.28 at 30 to 12.69 at 35. A stamina loss was raising the limit for strength. Each physical rating now also respects its own retained peak after 27. This change alone (`825cdba66f17eafc`) left all 22,659 ordinary career records unchanged, but the median ideal peak ages of 27.935 and 28.860 were only 0.925 years apart. The final model uses 420 effective, well-prepared appearances for keeper experience instead of 405. Other families stay at 330. All 38 ordinary keepers who had reached 90% still did so.
+
+With seed 17 and fixed timing, the median peak age was 27.935 for outfielders and 29.095 for keepers, a 1.160-year gap. All 216 ideal careers reached 98% of PA. At that milestone, median closure of the individual key skill gaps was 97.17% for outfielders and 93.11% for keepers. In total 169 of 192 outfielders and 24 of 24 keepers reached PA. No week exceeded PA. The table shows group medians on the same careers at each age.
+
+| Group and rating | 18 | 22 | 27 | 30 | 35 |
+|---|---:|---:|---:|---:|---:|
+| Outfield Pace | 13.10 | 15.26 | 15.26 | 14.77 | 12.54 |
+| Outfield Stamina | 11.02 | 13.93 | 14.97 | 14.61 | 12.51 |
+| Outfield Strength | 9.23 | 11.33 | 12.19 | 12.18 | 11.88 |
+| Keeper Pace | 13.35 | 14.11 | 14.10 | 13.73 | 11.88 |
+| Keeper Strength | 11.78 | 13.46 | 14.23 | 14.23 | 13.82 |
+| Keeper Reflexes | 9.98 | 13.39 | 15.50 | 15.79 | 15.74 |
+
+In the separate 8,064-career PA 200 grid, 75 of 128 elite keeper starters earned a new displayed keeper 18 by age 22, up from 4. By 25 the count rose from 78 to 119. Among 1,024 elite outfield starters the count with a new technical 18 by 25 fell from 999 to 968. The varied timing figures in the earlier section apply only to the earlier builds.
 
 ## Practice across the whole profile
 

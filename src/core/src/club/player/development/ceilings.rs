@@ -136,15 +136,24 @@ impl PositionalSkillCeilings {
             });
             let aged = SkillMaturation::aged_attribute(maturity_age, i, keep);
             let ordinary = level * weights[i];
-            let limit = match &player.development.opening {
-                Opening::Ahead(start) => start.limit(i, held[group], ordinary, || {
-                    let full = *peak
-                        .get_or_insert_with(|| SkillBlueprint::level(position, potential, weights));
-                    full * weights[i]
-                }),
-                _ => ordinary,
+            let target = || {
+                let full = *peak
+                    .get_or_insert_with(|| SkillBlueprint::level(position, potential, weights));
+                full * weights[i]
             };
-            arr[i] = (limit * aged).clamp(1.0, 20.0);
+            arr[i] = if (SK_ACCELERATION..SK_MATCH_READINESS).contains(&i) {
+                let maximum = player
+                    .development
+                    .physical
+                    .aged_limit(i, maturity_age, keep, target);
+                (ordinary * aged).clamp(1., maximum)
+            } else {
+                let limit = match &player.development.opening {
+                    Opening::Ahead(start) => start.limit(i, held[group], ordinary, target),
+                    _ => ordinary,
+                };
+                (limit * aged).clamp(1., 20.)
+            };
         }
         PositionalSkillCeilings { arr }
     }
@@ -164,8 +173,21 @@ impl PositionalSkillCeilings {
             } else {
                 experience
             };
-            SkillMaturation::experienced_ratio(age, group, experience)
-                * (1.0 - SkillMaturation::match_share(group) * (1.0 - football.of(group)))
+            let matches = SkillMaturation::match_share(group);
+            let held = SkillMaturation::experienced_ratio(age, group, experience)
+                * (1.0 - matches * (1.0 - football.of(group)));
+            if group == MaturationGroup::Goalkeeping
+                && player.position().is_goalkeeper()
+                && let Opening::Ahead(start) = &player.development.opening
+            {
+                start.keeper_share(
+                    held,
+                    SkillMaturation::ratio(age, group) * (1. - matches),
+                    SkillMaturation::experienced_ratio(age, group, 1.),
+                )
+            } else {
+                held
+            }
         })
     }
 

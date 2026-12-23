@@ -80,9 +80,9 @@ impl MatchPreparation {
     // seasons. These are effective games after fit, preparation and
     // absorption, so a difficult spell can take considerably longer.
     const CAREER_GAMES: f32 = 330.;
-    // About two further seasons of well-prepared appearances. This
-    // governs the goalkeeper skill family, including for a new position.
-    const KEEPER_GAMES: f32 = 405.;
+    // Two more 45-game seasons for keeper craft. This keeps late
+    // experience valuable after the body has reached its own peak.
+    const KEEPER_GAMES: f32 = 420.;
 
     /// A week without sessions halves preparation. Use elapsed days so a
     /// layoff, a season break or a change of club needs no special handling.
