@@ -12,13 +12,24 @@
 #[path = "../../build/function_structure.rs"]
 mod function_structure;
 
-fn main() {
-    // The gate reads the whole workspace and the baseline, so a change
-    // anywhere in either must rerun it.
-    println!("cargo:rerun-if-changed=../../src");
-    println!("cargo:rerun-if-changed=../../build/function_structure.rs");
-    println!("cargo:rerun-if-changed=../../build/function-structure-baseline.txt");
+use function_structure::FunctionStructureCheck;
+use std::path::Path;
 
-    let mut check = function_structure::FunctionStructureCheck::workspace();
+fn main() {
+    let mut check = FunctionStructureCheck::workspace();
     check.run();
+
+    // Watching src recursively also watches src/match/target, which the
+    // viewer writes during this same build. That invalidates core on the
+    // next invocation even when no source changed.
+    for input in check.build_inputs() {
+        println!(
+            "cargo:rerun-if-changed={}",
+            Path::new("../..").join(input).display()
+        );
+    }
+
+    // The scanner and optional baseline live here. Watching a missing
+    // baseline directly would make every build dirty.
+    println!("cargo:rerun-if-changed=../../build");
 }

@@ -76,15 +76,20 @@ match = ["match-logs", "match-stub"]
 match-logs = ["simulator_core/match-logs", "web/match-logs"]
 match-stub = ["simulator_core/match-stub", "web/match-stub"]
 
-# Production release codegen. Fat LTO + a single codegen unit let the
-# compiler inline across the whole core crate (the entire match-AI hot path
-# lives there) — measured ~3% on the match engine alone, bit-identical
-# (Rust keeps IEEE-strict float math regardless of inlining). Deliberately
-# NOT `panic = "abort"`: the world simulator relies on rayon's per-continent
-# catch_unwind isolation (a single match panic must not abort the process).
+# Keep whole-program optimization for the match engine and unwinding for
+# the world simulator's per-continent catch_unwind isolation.
 [profile.release]
 lto = true
 codegen-units = 1
+
+# These two crates dominate compilation before the final link. Let LLVM
+# optimize their units in parallel. The final fat LTO pass still sees the
+# whole program, and the dependencies retain their existing codegen settings.
+[profile.release.package.core]
+codegen-units = 16
+
+[profile.release.package.web]
+codegen-units = 16
 
 # Build scripts and proc macros are compiled unoptimized by default, in every
 # profile — and this project runs real work in one. `src/web/build.rs` gzips a
@@ -107,22 +112,8 @@ inherits = "release"
 debug = true
 strip = false
 
-# The profile to ITERATE in — `cargo run --profile fast`. Same `opt-level`, so
-# the simulator and the match engine still run at a usable speed; what it gives
-# up is the whole-program link.
-#
-# Fat LTO is not incremental. It re-optimizes the entire program on every link,
-# `core`'s half-million lines included, and `codegen-units = 1` denies it every
-# core but one — so a one-line edit anywhere in `web` cost 176s on a 32-thread
-# machine (58s to compile the crate, 118s in the link) with 31 threads idle.
-# Worse, `web` embeds `assets/`, so a one-BYTE stylesheet or translation edit
-# cost the same 176s. ThinLTO parallelises and caches across the codegen units
-# it keeps: the same edit measures 48s, a 3.7x turnaround, for a binary 3.3%
-# larger (42.46 MB against 41.09 MB).
-#
-# `release` stays exactly as it was — the 3% the fat link buys on the match
-# engine is worth having in the artefact people download, and nothing here
-# changes what CI ships.
+# For iteration, `cargo run --profile fast` also parallelizes the final
+# optimization step with ThinLTO. This trades some match speed for faster links.
 [profile.fast]
 inherits = "release"
 lto = "thin"

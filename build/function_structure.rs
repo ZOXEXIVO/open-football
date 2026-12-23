@@ -32,7 +32,7 @@ const BASELINE: &str = "build/function-structure-baseline.txt";
 pub(crate) struct FunctionStructureCheck {
     root: PathBuf,
     violations: BTreeSet<String>,
-    visited: BTreeSet<PathBuf>,
+    inputs: BTreeSet<PathBuf>,
 }
 
 impl FunctionStructureCheck {
@@ -45,7 +45,7 @@ impl FunctionStructureCheck {
         Self {
             root,
             violations: BTreeSet::new(),
-            visited: BTreeSet::new(),
+            inputs: BTreeSet::new(),
         }
     }
 
@@ -62,6 +62,14 @@ impl FunctionStructureCheck {
         for root in CRATE_ROOTS {
             self.visit_file(&self.root.join(root), "", false);
         }
+    }
+
+    /// Workspace-relative manifests and Rust files reached by the scan.
+    /// A new module's declaration is in a file we already watch.
+    pub(crate) fn build_inputs(&self) -> impl Iterator<Item = &Path> {
+        self.inputs
+            .iter()
+            .map(|path| path.strip_prefix(&self.root).unwrap())
     }
 
     fn check_module_names(&self) {
@@ -98,7 +106,7 @@ impl FunctionStructureCheck {
         }
     }
 
-    fn check_crate_coverage(&self) {
+    fn check_crate_coverage(&mut self) {
         let expected: BTreeSet<PathBuf> = CRATE_ROOTS
             .iter()
             .map(|root| self.root.join(root))
@@ -113,6 +121,8 @@ impl FunctionStructureCheck {
                 dir.display()
             );
         }
+        self.inputs
+            .extend(expected.into_iter().map(|dir| dir.join("Cargo.toml")));
     }
 
     fn crate_dir(&self, root: &Path) -> Option<PathBuf> {
@@ -155,7 +165,7 @@ impl FunctionStructureCheck {
             return;
         }
         let absolute = self.absolute(path);
-        if !self.visited.insert(absolute.clone()) {
+        if !self.inputs.insert(absolute.clone()) {
             return;
         }
         let source = fs::read_to_string(&absolute)
@@ -479,6 +489,26 @@ fn is_no_mangle_c(function: &ItemFn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn build_watches_manifests_and_reachable_sources() {
+        let mut check = FunctionStructureCheck::workspace();
+        check.check_crate_coverage();
+        check.visit_file(&check.root.join("src/shared/src/lib.rs"), "", false);
+        let paths: BTreeSet<_> = check.build_inputs().collect();
+        for path in [
+            "Cargo.toml",
+            "src/match/Cargo.toml",
+            "src/shared/src/lib.rs",
+            "src/shared/src/field.rs",
+        ] {
+            assert!(
+                paths.contains(Path::new(path)),
+                "missing build input {path}"
+            );
+        }
+        assert!(paths.iter().all(|path| check.root.join(path).is_file()));
+    }
 
     #[test]
     fn scanner_accepts_methods_and_test_modules() {

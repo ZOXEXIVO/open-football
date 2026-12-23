@@ -307,10 +307,13 @@ impl MatchViewer {
 
         let cargo = env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
         let mut command = Command::new(cargo);
+        // Deliberately not `--locked`: `src/match` is its own workspace and
+        // shares `src/shared`, whose version inherits the root workspace
+        // version. A root version bump makes the viewer lock stale until
+        // Cargo rewrites the `shared` entry, so let this nested build do it.
         command.current_dir(crate_dir).args([
             "build",
             "--release",
-            "--locked",
             "--target",
             Self::TARGET,
         ]);
