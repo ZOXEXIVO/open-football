@@ -223,7 +223,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "1.9.560"
+version = "1.9.570"
 
 [[package]]
 name = "skrifa"
