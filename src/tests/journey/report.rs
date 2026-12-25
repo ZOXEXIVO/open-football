@@ -26,7 +26,11 @@ pub(super) struct Rate {
 }
 impl Rate {
     pub fn per_hundred(&self) -> Option<f64> {
-        (self.base > 0).then(|| 100.0 * self.count as f64 / self.base as f64)
+        if self.base > 0 {
+            Some(100.0 * self.count as f64 / self.base as f64)
+        } else {
+            None
+        }
     }
 }
 #[derive(Default)]

@@ -1193,10 +1193,14 @@ impl PlayerObservation {
             weight += r.confidence;
             count += 1.0;
         }
-        (weight > 0.0).then(|| RoleReading {
-            level: sum / weight,
-            confidence: weight / count,
-        })
+        if weight > 0.0 {
+            Some(RoleReading {
+                level: sum / weight,
+                confidence: weight / count,
+            })
+        } else {
+            None
+        }
     }
 
     fn refresh(&mut self) {

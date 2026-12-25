@@ -9712,8 +9712,7 @@ mod tests {
                 true,
             ),
         ] {
-            let positions = panel.positions.as_slice().to_vec();
-            for point in &positions {
+            for point in &panel.positions {
                 let shirt = Sculptor::section(&BodyParts::shirt(Grain::FULL), point[1]);
                 // In the shirt's OWN section, which is not an ellipse — see
                 // [`Ring::radius`].
@@ -11342,7 +11341,7 @@ mod tests {
 
     fn check_front(grain: Grain, index: usize) {
         let head = Head::of(index).mesh(grain);
-        let positions = head.positions.as_slice().to_vec();
+        let positions = head.positions;
         let uvs = head.uv;
 
         // The vertex at eye level that sticks out furthest FORWARD is the
@@ -11396,7 +11395,6 @@ mod tests {
                 let mesh = layout.surface.mesh(grain);
                 let eye = mesh
                     .positions
-                    .as_slice()
                     .chunks(grain.head_sides + 1)
                     .find(|row| (row[0][1] - layout.eyes).abs() < 1e-5)
                     .unwrap();

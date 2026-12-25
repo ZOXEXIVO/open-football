@@ -337,11 +337,8 @@ impl PathwayReview {
         plan: &PlayerPlan,
         philosophy: &ClubPhilosophy,
     ) -> LoanReturnVerdict {
-        let blocked = signals.home_share.map_or_else(
-            || {
-                signals.rank_in_group >= Self::BLOCKED_RANK
-                    && signals.gap_to_best >= Self::BLOCKED_GAP
-            },
+        let blocked = signals.home_share.map_or(
+            signals.rank_in_group >= Self::BLOCKED_RANK && signals.gap_to_best >= Self::BLOCKED_GAP,
             |share| share < Self::PLAYING_SHARE,
         );
         match verdict {

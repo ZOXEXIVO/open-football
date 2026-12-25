@@ -452,7 +452,11 @@ impl Landmarks {
             }
             y += step.max(1.0);
         }
-        (count > 3.0).then(|| total / count)
+        if count > 3.0 {
+            Some(total / count)
+        } else {
+            None
+        }
     }
 
     fn whites(

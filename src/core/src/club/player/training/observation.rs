@@ -55,7 +55,11 @@ impl SessionAttribution {
             .filter_map(|key| {
                 let total = combined.reps(key);
                 let extra = total - group.reps(key);
-                (extra > 0.0).then(|| (key, extra / total))
+                if extra > 0.0 {
+                    Some((key, extra / total))
+                } else {
+                    None
+                }
             })
             .collect();
         let redirected = SkillKey::ALL
@@ -63,7 +67,11 @@ impl SessionAttribution {
             .filter_map(|key| {
                 let total = combined.reps(key);
                 let change = group.reps(key) - ordinary.reps(key);
-                (total > 0. && change != 0.).then(|| (key, change / total))
+                if total > 0.0 && change != 0.0 {
+                    Some((key, change / total))
+                } else {
+                    None
+                }
             })
             .collect();
         Self {

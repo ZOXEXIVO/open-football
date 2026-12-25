@@ -162,7 +162,7 @@ fn capture_movement_review() {
             .stdin(Stdio::piped())
             .spawn()
             .expect("ffmpeg");
-        let mut input = encoder.stdin.take().unwrap();
+        let input = encoder.stdin.as_mut().unwrap();
         while rehearsal.now() < until {
             rehearsal.tick();
             rehearsal.tick();
@@ -207,7 +207,6 @@ fn capture_movement_review() {
             }
             input.write_all(&frame).unwrap();
         }
-        drop(input);
         assert!(encoder.wait().unwrap().success());
         println!("captured {from}..{until} ms at {speed}x");
     }
@@ -261,7 +260,7 @@ fn capture_keeper_review() {
             .stdin(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut input = encoder.stdin.take().unwrap();
+        let input = encoder.stdin.as_mut().unwrap();
         let mut times = Vec::new();
         while game.now() + 2.0 * game.frame_ms * f64::from(speed) <= game.until {
             for _ in 0..2 {
@@ -306,7 +305,6 @@ fn capture_keeper_review() {
             }
             input.write_all(&frame).unwrap();
         }
-        drop(input);
         assert!(encoder.wait().unwrap().success());
         println!(
             "{} keeper {id} {}..{} ms {speed}x behind/side/raised, {} B, rehearsal p50/p95 {:.1}/{:.1} us",

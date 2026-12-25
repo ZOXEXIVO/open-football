@@ -88,7 +88,11 @@ impl SeniorContext {
         }
         SeniorEvidence {
             involvement,
-            standard: (standard_weight > 0.0).then(|| known_standard / standard_weight),
+            standard: if standard_weight > 0.0 {
+                Some(known_standard / standard_weight)
+            } else {
+                None
+            },
         }
     }
 }

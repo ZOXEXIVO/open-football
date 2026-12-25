@@ -841,7 +841,11 @@ impl RosterJoin {
                 PlayerSide::Right => length - x <= limit,
             })
             .fold((0.0f32, 0u32), |(s, c), x| (s + x, c + 1));
-        let average_x = (count > 0).then(|| sum / count as f32);
+        let average_x = if count > 0 {
+            Some(sum / count as f32)
+        } else {
+            None
+        };
         cached.set(Some(BackLine {
             team_id,
             width,

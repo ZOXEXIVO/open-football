@@ -124,7 +124,11 @@ impl Outcome {
     fn results(&self) -> [Option<f32>; 2] {
         [
             Some(self.grade),
-            (self.chances > 0.0).then(|| self.events / self.chances),
+            if self.chances > 0.0 {
+                Some(self.events / self.chances)
+            } else {
+                None
+            },
         ]
     }
 }

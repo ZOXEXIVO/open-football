@@ -202,7 +202,7 @@ impl ClubBoard {
 
         // They meet in the middle of the gap, when there is one.
         let settlement = (board_max >= player_min)
-            .then(|| player_min + (board_max - player_min) / 2.0)
+            .then_some(player_min + (board_max - player_min) / 2.0)
             .filter(|amount| worth_paying - amount > loan_value);
         // A board short of money keeps trying for longer, and stops when
         // the market has refused him for long enough that the list is not

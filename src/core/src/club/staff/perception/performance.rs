@@ -169,10 +169,14 @@ impl Samples {
     }
 
     fn reading(&self) -> Option<RoleReading> {
-        (self.weight > 0.0).then(|| RoleReading {
-            level: self.total / self.weight,
-            confidence: self.weight / (self.weight + 4.0),
-        })
+        if self.weight > 0.0 {
+            Some(RoleReading {
+                level: self.total / self.weight,
+                confidence: self.weight / (self.weight + 4.0),
+            })
+        } else {
+            None
+        }
     }
 }
 

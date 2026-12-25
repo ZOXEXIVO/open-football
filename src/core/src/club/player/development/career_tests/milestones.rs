@@ -111,7 +111,8 @@ impl Snapshot {
             .iter()
             .filter(|&&i| closed[i].unwrap() >= 0.5)
             .count();
-        let mean = |v| (!eligible.is_empty()).then(|| v / eligible.len() as f32);
+        let count = (!eligible.is_empty()).then_some(eligible.len() as f32);
+        let mean = |v| count.map(|n| v / n);
         json!({
             "date":self.date,"position":self.position,"minutes":self.minutes,
             "groups":self.groups,"pace":self.pace,"score":self.score,"values":&self.skills[..],"targets":&self.targets[..],
