@@ -109,6 +109,16 @@ impl Default for SkinColorsEntity {
 pub struct CountryLoader;
 
 impl CountryLoader {
+    /// Borrow just the country codes and appearance data. Building the
+    /// portrait palette needs no cup or transfer profile resolution.
+    pub fn skin_colors() -> impl ExactSizeIterator<Item = (&'static str, &'static SkinColorsEntity)>
+    {
+        CompiledDatabase::get()
+            .countries
+            .iter()
+            .map(|country| (country.code.as_str(), &country.skin_colors))
+    }
+
     pub fn load() -> Vec<CountryEntity> {
         let db = CompiledDatabase::get();
         db.countries

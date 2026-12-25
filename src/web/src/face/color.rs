@@ -4,9 +4,8 @@
 //! painter mixes colours the way a browser composites them, so a tone worked
 //! out here lands on screen the same as it would if it were painted by hand.
 
-use std::fmt;
-use std::fmt::Display;
-use std::fmt::Formatter;
+use std::fmt::{self, Display, Formatter, Write};
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Rgb {
     pub r: f32,
@@ -52,13 +51,18 @@ impl Rgb {
         Rgb::new((r + m) * 255.0, (g + m) * 255.0, (b + m) * 255.0)
     }
 
-    pub fn css(self) -> String {
-        format!(
-            "#{:02X}{:02X}{:02X}",
-            self.r.round().clamp(0.0, 255.0) as u8,
-            self.g.round().clamp(0.0, 255.0) as u8,
-            self.b.round().clamp(0.0, 255.0) as u8
-        )
+    /// Write straight into the SVG or its formatter, including for every
+    /// individual hair. Casting to u8 saturates the rounded channel.
+    pub fn write_css(self, out: &mut impl Write) -> fmt::Result {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
+        let mut bytes = *b"#000000";
+        let (pairs, _) = bytes[1..].as_chunks_mut::<2>();
+        for (pair, channel) in pairs.iter_mut().zip([self.r, self.g, self.b]) {
+            let n = channel.round() as u8;
+            pair[0] = HEX[usize::from(n >> 4)];
+            pair[1] = HEX[usize::from(n & 15)];
+        }
+        out.write_str(str::from_utf8(&bytes).expect("ASCII hex colour"))
     }
 
     /// Multiplies every channel: below 1 darkens, above 1 brightens.
@@ -128,6 +132,22 @@ impl Rgb {
 
 impl Display for Rgb {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.css())
+        self.write_css(f)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_rounds_and_saturates_each_channel_as_uppercase_hex() {
+        for n in 0..=255 {
+            let value = n as f32;
+            let color = Rgb::new(value - 0.6, value, value + 0.5);
+            let lo = (n - 1).max(0);
+            let hi = (n + 1).min(255);
+            assert_eq!(color.to_string(), format!("#{lo:02X}{n:02X}{hi:02X}"));
+        }
     }
 }

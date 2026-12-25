@@ -24,7 +24,7 @@ struct Region<'a> {
 
 impl Region<'_> {
     fn new(l: &Landmarks) -> Region<'_> {
-        let (upper, lower) = l.mouth_shape.edges(l.cx, l.mouth);
+        let (upper, lower) = &l.lip_edges;
         let lip_hole = format!("{upper} {lower}Z");
         Region { l, lip_hole }
     }
@@ -87,7 +87,7 @@ impl FacialHair {
         let colors = BeardColors::of(t, id);
         // Keep even the feathered edges and individual strands off the lips.
         c.clip("hc");
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="growth"><path clip-rule="evenodd" d="M0 0H200V250H0Z {}"/></clipPath>"#,
             region.lip_hole
         ));
@@ -297,7 +297,7 @@ impl FacialHair {
                 c.fill(&d, colors.hair, op, Blur::Soft);
             } else {
                 c.fill(&d, colors.hair, op * 0.55, Blur::Fine);
-                c.raw(&format!(
+                c.formatted(format_args!(
                     r#"<path d="{d}" fill="{}" filter="url(#stb)" opacity="{op:.2}"/>"#,
                     colors.stubble
                 ));
@@ -318,13 +318,13 @@ impl FacialHair {
     }
 
     fn speckle(c: &mut Canvas, d: &str, col: Rgb, op: f32) {
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<path d="{d}" fill-rule="evenodd" fill="{col}" filter="url(#stb)" opacity="{op:.2}"/>"#
         ));
     }
 
     fn fringe(c: &mut Canvas, d: &str, col: Rgb, w: f32, op: f32) {
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<path d="{d}" fill="none" stroke="{col}" stroke-width="{w:.1}" filter="url(#stb)" opacity="{op:.2}"/>"#
         ));
     }
@@ -358,22 +358,18 @@ impl FacialHair {
     fn grain(c: &mut Canvas, l: &Landmarks, id: &Identity, reg: &str, hi: Rgb, dk: Rgb, n: usize) {
         let cx = l.cx;
         let s = &l.skull;
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="bcl"><path clip-rule="evenodd" d="{reg}"/></clipPath>"#
         ));
         c.clip("bcl");
+        let mut path = PathBuilder::new();
         for k in 0..n {
             let u = id.jitter_signed(k, 100);
             let v = id.jitter(k, 101);
             let x = cx + u * (s.sub + 4.0);
             let y = l.nose + 3.0 + v * (s.chin - l.nose - 3.0);
             let len = 1.5 + id.jitter(k, 102) * 2.4;
-            let d = format!(
-                "M{x:.1} {y:.1} q{:.1} {:.1} {:.1} {len:.1}",
-                u * 1.2,
-                len * 0.5,
-                u * 2.0
-            );
+            let d = path.relative_arc((x, y), (u * 1.2, len * 0.5), (u * 2.0, len));
             let roll = id.jitter(k, 103);
             let (col, op) = if roll < id.age.grey * (0.50 + u.abs() * 0.25) {
                 (hi.lift(0.38), 0.47)
@@ -383,7 +379,7 @@ impl FacialHair {
                 (dk, 0.30 + id.jitter(k, 104) * 0.30)
             };
             c.stroke_butt(
-                &d,
+                d,
                 col,
                 0.43 + id.jitter(k, 105) * 0.35,
                 op * 0.78,

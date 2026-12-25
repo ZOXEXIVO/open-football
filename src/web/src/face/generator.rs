@@ -104,7 +104,7 @@ impl FacePortrait {
         let mut c = Canvas::new();
         c.raw(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 250">"#);
         // Debug trace of the sampled variants (invisible; keeps visual QA cheap)
-        c.raw(&format!(
+        c.formatted(format_args!(
             "<!--h{} e{} f{} n{} b{} m{} w{heft:.1} a{aggr:.1} p{}-->",
             id.hair.code(),
             id.eye_st,
@@ -124,7 +124,7 @@ impl FacePortrait {
         }
 
         // The head, with its slight photographic tilt
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<g transform="rotate({:.2} 100 205)">"#,
             id.tilt
         ));

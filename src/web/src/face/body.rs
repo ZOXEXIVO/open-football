@@ -115,7 +115,7 @@ impl Body {
             ct + 10.0,
             cx + nh + 7.0,
         );
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<defs><clipPath id="jc"><path d="{d}"/></clipPath></defs>"#
         ));
         c.fill_ref(&d, "jg", 1.0, Blur::Crisp);

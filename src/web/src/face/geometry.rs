@@ -232,7 +232,7 @@ pub struct MouthShape {
 impl MouthShape {
     /// Follow the lip margin clockwise from the left corner. Both the
     /// colour planes and the opening in the beard use these curves.
-    pub fn edges(&self, x: f32, y: f32) -> (String, String) {
+    fn edges(&self, x: f32, y: f32) -> (String, String) {
         let w = self.half;
         let left = x - w;
         let right = x + w;
@@ -240,31 +240,27 @@ impl MouthShape {
         let yr = y + self.corners[1];
         let top = y - self.upper;
         let bow = w * 0.19;
-        let upper = format!(
-            "M{left:.1} {yl:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {top:.1} Q{x:.1} {:.1} {:.1} {top:.1} C{:.1} {:.1} {:.1} {:.1} {right:.1} {yr:.1}",
-            x - w * 0.65,
-            yl - 1.4,
-            x - w * 0.42,
-            top - 0.6,
-            x - bow,
-            top + self.bow * 1.8,
-            x + bow,
-            x + w * 0.42,
-            top - 0.6,
-            x + w * 0.65,
-            yr - 1.4
+        let mut upper = PathBuilder::at((left, yl));
+        upper.cubic(
+            (x - w * 0.65, yl - 1.4),
+            (x - w * 0.42, top - 0.6),
+            (x - bow, top),
+        );
+        upper.quad((x, top + self.bow * 1.8), (x + bow, top));
+        upper.cubic(
+            (x + w * 0.42, top - 0.6),
+            (x + w * 0.65, yr - 1.4),
+            (right, yr),
         );
         let bottom = y + self.lower;
-        let lower = format!(
-            "C{:.1} {:.1} {:.1} {bottom:.1} {x:.1} {bottom:.1} C{:.1} {bottom:.1} {:.1} {:.1} {left:.1} {yl:.1}",
-            x + w * 0.70,
-            yr + 1.4,
-            x + w * 0.64,
-            x - w * 0.64,
-            x - w * 0.70,
-            yl + 1.4
+        let mut lower = PathBuilder::new();
+        lower.cubic(
+            (x + w * 0.70, yr + 1.4),
+            (x + w * 0.64, bottom),
+            (x, bottom),
         );
-        (upper, lower)
+        lower.cubic((x - w * 0.64, bottom), (x - w * 0.70, yl + 1.4), (left, yl));
+        (upper.finish(), lower.finish())
     }
 }
 
@@ -311,6 +307,8 @@ pub struct Landmarks {
     pub eye_shape: EyeShape,
     pub nose_shape: NoseShape,
     pub mouth_shape: MouthShape,
+    /// The lip planes and the beard clip share the same two curves.
+    pub lip_edges: (String, String),
     pub brow_shape: BrowShape,
     pub ear: Ear,
     /// Jaw development through the twenties.
@@ -377,6 +375,7 @@ impl Landmarks {
             eye_shape,
             nose_shape,
             mouth_shape,
+            lip_edges: mouth_shape.edges(cx, mouth),
             brow_shape,
             ear,
             maturity,

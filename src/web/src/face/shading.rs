@@ -34,7 +34,7 @@ impl Shading {
         let core = t.skin_shadow;
 
         c.raw("<defs>");
-        c.raw(&format!(
+        c.formatted(format_args!(
             r##"<radialGradient id="bgg" cx="50%" cy="38%" r="78%"><stop offset="0%" stop-color="#FCFCFB"/><stop offset="55%" stop-color="#F2F2F1"/><stop offset="100%" stop-color="#D6D6D5"/></radialGradient>
 <radialGradient id="sg" cx="44%" cy="36%" r="74%"><stop offset="0%" stop-color="{skin_mid}"/><stop offset="38%" stop-color="{}"/><stop offset="78%" stop-color="{}"/><stop offset="100%" stop-color="{}"/></radialGradient>
 <linearGradient id="lat" gradientUnits="userSpaceOnUse" x1="{:.1}" y1="0" x2="{:.1}" y2="0"><stop offset="0%" stop-color="{shadow}" stop-opacity="0.30"/><stop offset="20%" stop-color="{shadow}" stop-opacity="0.0"/><stop offset="58%" stop-color="{shadow}" stop-opacity="0.0"/><stop offset="80%" stop-color="{shadow}" stop-opacity="0.40"/><stop offset="100%" stop-color="{core}" stop-opacity="0.70"/></linearGradient>
@@ -45,40 +45,40 @@ impl Shading {
 <radialGradient id="scg" cx="50%" cy="45%" r="60%"><stop offset="0%" stop-color="{}"/><stop offset="70%" stop-color="{}"/><stop offset="100%" stop-color="{}"/></radialGradient>
 <radialGradient id="irg" cx="50%" cy="50%" r="50%"><stop offset="0%" stop-color="{}"/><stop offset="45%" stop-color="{}"/><stop offset="78%" stop-color="{}"/><stop offset="100%" stop-color="{}"/></radialGradient>
 <radialGradient id="vig" cx="50%" cy="45%" r="72%"><stop offset="0%" stop-color="#000" stop-opacity="0"/><stop offset="75%" stop-color="#000" stop-opacity="0"/><stop offset="100%" stop-color="#000" stop-opacity="0.10"/></radialGradient>"##,
-            t.skin.css(),
-            t.skin_dk.css(),
-            t.skin_dk2.css(),
+            t.skin,
+            t.skin_dk,
+            t.skin_dk2,
             l.cx - s.parietal,
             l.cx + s.parietal,
             s.crown,
             s.chin + 2.0,
-            t.skin_hi.css(),
-            t.skin_hi.css(),
-            t.skin_dk.css(),
-            t.skin.css(),
-            t.skin_dk.css(),
-            t.hair_hi.mix(t.grey_hair, id.age.grey * 0.38).css(),
-            t.hair_greyed(id.age.grey).css(),
-            t.hair_dk.mix(t.grey_hair, id.age.grey * 0.26).css(),
-            t.sclera.css(),
-            t.sclera.mix(t.sclera_dk, 0.35).css(),
-            t.sclera_dk.css(),
-            t.iris_hi.css(),
-            t.iris.css(),
-            t.iris_dk.css(),
-            t.iris_rim.css(),
+            t.skin_hi,
+            t.skin_hi,
+            t.skin_dk,
+            t.skin,
+            t.skin_dk,
+            t.hair_hi.mix(t.grey_hair, id.age.grey * 0.38),
+            t.hair_greyed(id.age.grey),
+            t.hair_dk.mix(t.grey_hair, id.age.grey * 0.26),
+            t.sclera,
+            t.sclera.mix(t.sclera_dk, 0.35),
+            t.sclera_dk,
+            t.iris_hi,
+            t.iris,
+            t.iris_dk,
+            t.iris_rim,
         ));
         c.raw(Blur::defs());
 
         // Two octaves give both pores and fine grain in one pass. The head
         // clip already masks the noise. Only the hair needs displacement.
-        c.raw(&format!(
+        c.formatted(format_args!(
             r##"<filter id="pore" x="30" y="0" width="140" height="215" filterUnits="userSpaceOnUse"><feTurbulence type="fractalNoise" baseFrequency="0.47" numOctaves="2" seed="{seed_a}"/><feColorMatrix type="saturate" values="0"/></filter>
 <filter id="stb" x="-20%" y="-20%" width="140%" height="140%"><feTurbulence type="fractalNoise" baseFrequency="1.5" numOctaves="2" seed="{seed_b}" result="n"/><feColorMatrix in="n" type="matrix" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1.5 -0.38" result="a"/><feComposite in="SourceGraphic" in2="a" operator="in"/></filter>
 <filter id="htx" x="-15%" y="-15%" width="130%" height="130%"><feTurbulence type="turbulence" baseFrequency="0.09 0.015" numOctaves="3" seed="{seed_c}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="4" xChannelSelector="R" yChannelSelector="G"/></filter>
 <filter id="hfx" x="-25%" y="-25%" width="150%" height="150%"><feTurbulence type="fractalNoise" baseFrequency="0.05" numOctaves="3" seed="{seed_c}" result="n"/><feDisplacementMap in="SourceGraphic" in2="n" scale="11" xChannelSelector="R" yChannelSelector="G"/></filter>"##
         ));
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="hc"><path d="{}"/></clipPath><clipPath id="nc"><path d="{}"/></clipPath>"#,
             l.head_path, l.neck_path
         ));
@@ -650,7 +650,7 @@ impl Shading {
 
     fn texture(c: &mut Canvas, l: &Landmarks) {
         let opacity = 0.13 + l.maturity * 0.025;
-        c.raw(&format!(
+        c.formatted(format_args!(
             r##"<rect x="30" y="0" width="140" height="215" filter="url(#pore)" opacity="{opacity:.2}"/>"##
         ));
     }

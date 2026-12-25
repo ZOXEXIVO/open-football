@@ -175,33 +175,30 @@ impl Hair {
         } else {
             0.0
         };
-        let mut right: Vec<(f32, f32)> = match id.hairline {
-            Hairline::Straight => vec![(cx + tw * 0.80, hl + 4.0), (cx + 16.0, hl + 0.3), (cx, hl)],
-            Hairline::Rounded | Hairline::Receding => vec![
+        let right: &[(f32, f32)] = match id.hairline {
+            Hairline::Straight => &[(cx + tw * 0.80, hl + 4.0), (cx + 16.0, hl + 0.3), (cx, hl)],
+            Hairline::Rounded | Hairline::Receding => &[
                 (cx + tw * 0.82, hl + 9.0 - recess * 5.0),
                 (cx + tw * 0.55, hl + 4.0 - recess * 14.0),
                 (cx + 14.0, hl + 0.9 - recess * 1.8),
                 (cx, hl + recess),
             ],
-            Hairline::WidowsPeak => vec![
+            Hairline::WidowsPeak => &[
                 (cx + tw * 0.82, hl + 5.0),
                 (cx + 15.0, hl - 0.6),
                 (cx, hl + 3.8),
             ],
         };
         let temple = if id.hair == HairStyle::Fade { 4.5 } else { 2.4 };
-        let mut pts = vec![
-            (l.edge_x(sy, 1.0) - 1.8, sy),
-            (l.edge_x(sy - 10.0, 1.0) - temple, sy - 10.0),
-        ];
-        pts.append(&mut right);
-        let n = pts.len();
-        let left: Vec<(f32, f32)> = pts[..n - 1]
-            .iter()
-            .rev()
-            .map(|(x, y)| (2.0 * cx - x + id.asym.0 * 0.6, *y))
-            .collect();
-        pts.extend(left);
+        let n = 2 + right.len();
+        let mut pts = Vec::with_capacity(2 * n - 1);
+        pts.push((l.edge_x(sy, 1.0) - 1.8, sy));
+        pts.push((l.edge_x(sy - 10.0, 1.0) - temple, sy - 10.0));
+        pts.extend_from_slice(right);
+        for i in (0..n - 1).rev() {
+            let (x, y) = pts[i];
+            pts.push((2.0 * cx - x + id.asym.0 * 0.6, y));
+        }
         // No hairline is a clean curve: every point wanders a little
         for (i, p) in pts.iter_mut().enumerate() {
             if i > 1 && i + 2 < 2 * n - 1 {
@@ -214,13 +211,13 @@ impl Hair {
 
     /// The cap's outer edge from the left ear-top over the crown to the
     /// right, pushed out by the style's volume.
-    fn outer_pts(l: &Landmarks, cap: &Cap) -> Vec<(f32, f32)> {
+    fn outer_pts(l: &Landmarks, cap: &Cap) -> [(f32, f32); 11] {
         let cx = l.cx;
         let s = &l.skull;
         let sy = Self::side_y(l);
         let o = cap.side;
         let top = cap.top;
-        let right: Vec<(f32, f32)> = vec![
+        let right = [
             (l.edge_x(sy, 1.0) + o * 0.6, sy),
             (l.edge_x(s.temple_y - 6.0, 1.0) + o, s.temple_y - 6.0),
             (cx + s.parietal + o * 1.15, s.parietal_y),
@@ -233,16 +230,22 @@ impl Hair {
                 s.crown + 4.5 - top * 0.85,
             ),
         ];
-        let mut pts: Vec<(f32, f32)> = right.iter().map(|(x, y)| (2.0 * cx - x, *y)).collect();
-        pts.push((cx + cap.peak_dx, s.crown - top));
-        pts.extend(right.into_iter().rev());
+        let mut pts = [(cx + cap.peak_dx, s.crown - top); 11];
+        for (i, (x, y)) in right.into_iter().enumerate() {
+            pts[i] = (2.0 * cx - x, y);
+            pts[10 - i] = (x, y);
+        }
         pts
     }
 
     fn cap_path(l: &Landmarks, cap: &Cap, roots: &Roots) -> String {
-        let outer = PathBuilder::smooth_open(&Self::outer_pts(l, cap), 0.1);
-        let inner = roots.curve.replacen('M', "L", 1);
-        format!("{outer} {inner}Z")
+        let mut outer = PathBuilder::smooth_open(&Self::outer_pts(l, cap), 0.1);
+        // Continue the existing outline with a line to the first root.
+        outer.reserve(roots.curve.len() + 2);
+        outer.push_str(" L");
+        outer.push_str(roots.curve.trim_start_matches('M'));
+        outer.push('Z');
+        outer
     }
 
     /// The shadow the cap throws on the forehead, and the sideburns. Both
@@ -266,29 +269,29 @@ impl Hair {
             HairStyle::Fade | HairStyle::FauxHawk => l.ear.top + 11.0,
             _ => l.ear.top + 16.0 + l.maturity * 4.0,
         };
+        let mut strand = PathBuilder::new();
         for side in [-1.0f32, 1.0] {
+            let temple = l.edge_x(sy - 6.0, side);
+            let tip = l.edge_x(burn_end, side);
             let d = PathBuilder::smooth_closed(
                 &[
-                    (l.edge_x(sy - 6.0, side) + side * 2.0, sy - 6.0),
-                    (l.edge_x(sy - 6.0, side) - side * 2.4, sy - 4.0),
-                    (l.edge_x(burn_end, side) - side * 1.4, burn_end),
-                    (l.edge_x(burn_end, side) + side * 1.0, burn_end + 2.0),
+                    (temple + side * 2.0, sy - 6.0),
+                    (temple - side * 2.4, sy - 4.0),
+                    (tip - side * 1.4, burn_end),
+                    (tip + side, burn_end + 2.0),
                 ],
                 0.3,
             );
             c.fill(&d, col, 0.55, Blur::Fine);
+            let edge = l.edge_x(sy, side);
             for k in 0..5 {
-                let x = l.edge_x(sy, side) - side * (0.6 + id.jitter(k, 87) * 2.8);
+                let x = edge - side * (0.6 + id.jitter(k, 87) * 2.8);
                 let len = (burn_end - sy) * (0.48 + id.jitter(k, 88) * 0.58);
-                let strand = format!(
-                    "M{x:.1} {sy:.1} l{:.1} {len:.1} l{:.1} {:.1}Z",
-                    side * 0.65,
-                    -side * 1.5,
-                    -len
-                );
-                c.fill(&strand, col, 0.52, Blur::Crisp);
+                let triangle =
+                    strand.relative_triangle((x, sy), (side * 0.65, len), (-side * 1.5, -len));
+                c.fill(triangle, col, 0.52, Blur::Crisp);
             }
-            c.raw(&format!(
+            c.formatted(format_args!(
                 r#"<path d="{d}" fill="{col}" filter="url(#stb)" opacity="0.42"/>"#
             ));
         }
@@ -311,7 +314,7 @@ impl Hair {
         let cx = l.cx;
         let s = &l.skull;
         let d = Self::cap_path(l, cap, roots);
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="hcap"><path d="{d}"/></clipPath>"#
         ));
         c.raw(r#"<g filter="url(#htx)">"#);
@@ -411,6 +414,7 @@ impl Hair {
         let s = &l.skull;
         let sy = Self::side_y(l);
         let n = cap.strands;
+        let mut path = PathBuilder::new();
         for k in 0..n {
             let jx = id.jitter_signed(k, 70);
             let jy = id.jitter(k, 71);
@@ -455,10 +459,10 @@ impl Hair {
             if dx == 0.0 && dy == 0.0 {
                 continue;
             }
-            let d = format!(
-                "M{x0:.1} {y0:.1} q{:.1} {:.1} {dx:.1} {dy:.1}",
-                dx * 0.5 - dy * 0.15 * bend,
-                dy * 0.5 + dx * 0.15 * bend
+            let d = path.relative_arc(
+                (x0, y0),
+                (dx * 0.5 - dy * 0.15 * bend, dy * 0.5 + dx * 0.15 * bend),
+                (dx, dy),
             );
             let roll = id.jitter(k, 74);
             let (colr, op) = if id.age.grey > 0.0 && roll < id.age.grey * 0.6 {
@@ -471,7 +475,7 @@ impl Hair {
                 (col.lift(0.08), 0.30)
             };
             let width = 0.6 + id.jitter(k, 76) * 0.6;
-            c.stroke_butt(&d, colr, width, op, Blur::Hair);
+            c.stroke_butt(d, colr, width, op, Blur::Hair);
         }
     }
 
@@ -485,6 +489,7 @@ impl Hair {
         col: Rgb,
     ) {
         let n = hairline.len();
+        let mut path = PathBuilder::new();
         c.clip("hc");
         for k in 0..34 {
             let u = id.jitter(k, 80) * (n as f32 - 1.001);
@@ -496,15 +501,10 @@ impl Hair {
             let y = y0 + (y1 - y0) * f - 0.5;
             let len = 1.4 + id.jitter(k, 81) * 2.3;
             let lean = (x - l.cx) / 60.0;
-            let d = format!(
-                "M{x:.1} {y:.1} q{:.1} {:.1} {:.1} {len:.1}",
-                lean * 1.5,
-                len * 0.5,
-                lean * 3.0
-            );
+            let d = path.relative_arc((x, y), (lean * 1.5, len * 0.5), (lean * 3.0, len));
             let colr = if k % 3 == 0 { col } else { dk };
             c.stroke(
-                &d,
+                d,
                 colr,
                 0.55 + id.jitter(k, 82) * 0.4,
                 0.34 + id.jitter(k, 83) * 0.26,
@@ -521,7 +521,7 @@ impl Hair {
         }
         let s = &l.skull;
         for side in [-1.0f32, 1.0] {
-            c.raw(&format!(
+            c.formatted(format_args!(
                 r#"<ellipse cx="{:.1}" cy="{:.1}" rx="9" ry="14" fill="{}" filter="url(#stb)" opacity="{:.2}"/>"#,
                 l.edge_x(s.temple_y - 4.0, side) - side * 3.0,
                 s.temple_y - 6.0,
@@ -568,7 +568,7 @@ impl Hair {
         let d = Self::cap_path(l, &cap, roots);
         c.clip("hc");
         c.fill(&d, col, 0.45, Blur::Soft);
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<path d="{d}" fill="{col}" filter="url(#stb)" opacity="0.70"/>"#
         ));
         // The scalp still shows through, lighter where the light hits
@@ -597,7 +597,7 @@ impl Hair {
         };
         let d = Self::cap_path(l, &cap, roots);
         c.clip("hc");
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<path d="{d}" fill="{col}" filter="url(#stb)" opacity="{op:.2}"/>"#
         ));
         c.close("g");
@@ -623,7 +623,7 @@ impl Hair {
             ],
             0.15,
         );
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="hcap"><path d="{d}"/></clipPath>"#
         ));
         c.raw(r#"<g filter="url(#htx)">"#);
@@ -672,15 +672,15 @@ impl Hair {
         let d = Self::cap_path(l, &cap, roots);
         c.raw(r#"<g filter="url(#hfx)">"#);
         c.fill(&d, col, 1.0, Blur::Crisp);
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<path d="{d}" fill="{dk}" filter="url(#stb)" opacity="0.45"/>"#
         ));
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<path d="{d}" fill="{hi}" filter="url(#stb)" opacity="0.18"/>"#
         ));
         c.raw("</g>");
         // Lit on the upper-left, dark toward the right and the roots
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="hcap"><path d="{d}"/></clipPath>"#
         ));
         c.clip("hcap");

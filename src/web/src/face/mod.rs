@@ -97,7 +97,7 @@ impl FacePortrait {
             .as_ref()
             .and_then(|idx| idx.get_player_location(path.player_id))
             .and_then(|(_, _, club_id, _)| simulator_data.club(club_id))
-            .map(|club| club.colors.background.clone());
+            .map(|club| club.colors.background.as_str());
 
         let svg = Self::svg(
             path.player_id,
@@ -105,7 +105,7 @@ impl FacePortrait {
             skin_dist,
             heft,
             aggression,
-            jersey.as_deref(),
+            jersey,
             if query.cutout == 1 {
                 FaceFrame::Cutout
             } else {

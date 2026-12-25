@@ -7,9 +7,57 @@
 //! more is invisible and doubles the file.
 
 use std::f32::consts::SQRT_2;
-use std::fmt::{Display, Write};
+use std::fmt::{Arguments, Display, Write};
 
 use super::color::Rgb;
+
+/// SVG coordinates, stroke widths and opacities use just one, two and
+/// three fractional digits respectively. Write them into the destination
+/// without running a general float formatter for every point of a curve.
+trait SvgWrite {
+    fn decimal<const PLACES: usize>(&mut self, value: f32);
+    fn point(&mut self, point: (f32, f32));
+}
+
+impl SvgWrite for String {
+    fn decimal<const PLACES: usize>(&mut self, value: f32) {
+        const { assert!(PLACES >= 1 && PLACES <= 3) };
+        let scale = const { 10u32.pow(PLACES as u32) };
+        // Scaling an f32 by up to 1000 is exact in f64. Rounding just once
+        // matches Rust's fixed precision formatting, even around half steps.
+        let scaled = (f64::from(value.abs()) * f64::from(scale)).round_ties_even() as u32;
+        let whole = scaled / scale;
+        if whole >= 1000 || value.is_nan() {
+            let _ = write!(self, "{value:.PLACES$}");
+            return;
+        }
+        if value.is_sign_negative() {
+            self.push('-');
+        }
+        let digit = |n: u32| char::from(b'0' + (n % 10) as u8);
+        if whole >= 100 {
+            self.push(digit(whole / 100));
+        }
+        if whole >= 10 {
+            self.push(digit(whole / 10));
+        }
+        self.push(digit(whole));
+        self.push('.');
+        if PLACES == 3 {
+            self.push(digit(scaled / 100));
+        }
+        if PLACES >= 2 {
+            self.push(digit(scaled / 10));
+        }
+        self.push(digit(scaled));
+    }
+
+    fn point(&mut self, (x, y): (f32, f32)) {
+        self.decimal::<1>(x);
+        self.push(' ');
+        self.decimal::<1>(y);
+    }
+}
 
 /// The softness of an edge. `Crisp` means no softening at all, `Hair` is
 /// painted as geometry (see [`Feather`]), and the rest are the Gaussian blur
@@ -68,6 +116,7 @@ pub struct Feather;
 impl Feather {
     /// The blur being imitated.
     const SIGMA: f32 = 0.6;
+    const SCALE: f32 = 1.0 / (Self::SIGMA * SQRT_2);
     /// How far each copy reaches past the one inside it — 1.25σ, so the
     /// outer copy ends about where the true blur has faded to a few percent.
     const STEP: f32 = 0.75;
@@ -85,8 +134,7 @@ impl Feather {
     /// Coverage a full-opacity bar of half-width `r` keeps at distance `x`
     /// from its centre line after the blur.
     fn bar(r: f32, x: f32) -> f32 {
-        let k = 1.0 / (Self::SIGMA * SQRT_2);
-        0.5 * (Self::erf((x + r) * k) - Self::erf((x - r) * k))
+        0.5 * (Self::erf((x + r) * Self::SCALE) - Self::erf((x - r) * Self::SCALE))
     }
 
     /// Coverage the blur leaves along a shape's long axis at its centre —
@@ -101,8 +149,7 @@ impl Feather {
     /// Painted widest first; the halves inside the shape are hidden by its
     /// fill.
     fn rim(opacity: f32) -> [f32; 3] {
-        let k = 1.0 / (Self::SIGMA * SQRT_2);
-        let spill = |x: f32| 0.5 * (1.0 - Self::erf(x * k)) * opacity;
+        let spill = |x: f32| 0.5 * (1.0 - Self::erf(x * Self::SCALE)) * opacity;
         let near = spill(Self::STEP * 0.25);
         let mid = spill(Self::STEP * 0.75);
         let far = spill(Self::STEP * 1.25);
@@ -116,7 +163,8 @@ impl Feather {
     /// the middle of each band; the inner copy is `None` when the shape is
     /// too thin to have one.
     fn layers(r: f32, across: f32, opacity: f32) -> (f32, f32, Option<f32>) {
-        let peak = across * Self::bar(r, 0.0) * opacity;
+        // At the centre the two error functions in bar are exact opposites.
+        let peak = across * Self::erf(r * Self::SCALE) * opacity;
         let outer = across * Self::bar(r, r + Self::STEP / 2.0) * opacity;
         if r > Self::STEP + 0.05 {
             let band = across * Self::bar(r, r - Self::STEP / 2.0) * opacity;
@@ -147,12 +195,18 @@ pub struct Canvas {
 impl Canvas {
     pub fn new() -> Canvas {
         Canvas {
-            s: String::with_capacity(64 * 1024),
+            // Both frames average about 100 KiB, with a longer tail for
+            // portraits with textured hair and beards.
+            s: String::with_capacity(128 * 1024),
         }
     }
 
     pub fn raw(&mut self, text: &str) {
         self.s.push_str(text);
+    }
+
+    pub fn formatted(&mut self, args: Arguments<'_>) {
+        let _ = self.s.write_fmt(args);
     }
 
     pub fn finish(self) -> String {
@@ -199,7 +253,7 @@ impl Canvas {
         soft: Blur,
         rotate: f32,
     ) {
-        let paint = format!("url(#{fill_ref})");
+        let paint = format_args!("url(#{fill_ref})");
         self.ellipse_paint(cx, cy, rx, ry, paint, opacity, soft, rotate);
     }
 
@@ -219,7 +273,7 @@ impl Canvas {
 
     /// A filled path whose fill is a gradient/pattern/filter reference.
     pub fn fill_ref(&mut self, d: &str, fill_ref: &str, opacity: f32, soft: Blur) {
-        let paint = format!("url(#{fill_ref})");
+        let paint = format_args!("url(#{fill_ref})");
         self.fill_paint(d, "", paint, opacity, soft);
     }
 
@@ -305,18 +359,18 @@ impl Canvas {
         if opacity <= 0.002 || rx <= 0.0 || ry <= 0.0 {
             return;
         }
-        let _ = write!(
-            self.s,
-            r#"<ellipse cx="{cx:.1}" cy="{cy:.1}" rx="{rx:.1}" ry="{ry:.1}" fill="{paint}""#,
-        );
+        self.s.push_str(r#"<ellipse cx=""#);
+        self.s.decimal::<1>(cx);
+        self.s.push_str(r#"" cy=""#);
+        self.s.decimal::<1>(cy);
+        self.s.push_str(r#"" rx=""#);
+        self.s.decimal::<1>(rx);
+        self.s.push_str(r#"" ry=""#);
+        self.s.decimal::<1>(ry);
+        let _ = write!(self.s, r#"" fill="{paint}""#);
         self.tail(opacity, soft, rotate, cx, cy);
     }
 
-    /// A path cannot be grown or shrunk, so a `Blur::Hair` fill is softened
-    /// with a same-paint stroke straddling its edge: the half outside
-    /// carries the blur's tail, the half inside darkens the rim slightly
-    /// past what the blur would, which at the opacities this is used at is
-    /// invisible.
     /// A path cannot be copied at other sizes the way an ellipse can, so a
     /// `Blur::Hair` fill gets its tail from same-paint strokes straddling
     /// the edge, laid down before the fill covers their inner halves. At an
@@ -335,9 +389,12 @@ impl Canvas {
                 }
                 let _ = write!(
                     self.s,
-                    r#"<path d="{d}{close}" fill="none" stroke="{paint}" stroke-width="{:.2}" stroke-opacity="{alpha:.3}" stroke-linejoin="round"/>"#,
-                    reach * Feather::STEP
+                    r#"<path d="{d}{close}" fill="none" stroke="{paint}" stroke-width=""#,
                 );
+                self.s.decimal::<2>(reach * Feather::STEP);
+                self.s.push_str(r#"" stroke-opacity=""#);
+                self.s.decimal::<3>(alpha);
+                self.s.push_str(r#"" stroke-linejoin="round"/>"#);
             }
         }
         let _ = write!(self.s, r#"<path d="{d}"{rule} fill="{paint}""#);
@@ -356,48 +413,59 @@ impl Canvas {
         if opacity <= 0.002 || width <= 0.0 {
             return;
         }
+        // The path and colour are identical for all feather layers. Keep
+        // the first copy in the output and only vary its width and opacity.
+        let start = self.s.len();
+        self.s.push_str(r#"<path d=""#);
+        self.s.push_str(d);
+        self.s.push_str(r#"" fill="none" stroke=""#);
+        let _ = color.write_css(&mut self.s);
+        self.s.push_str(r#"" stroke-width=""#);
         if soft != Blur::Hair {
-            self.stroke_layer(d, color, width, opacity, soft, cap);
+            self.stroke_end(width, opacity, soft, cap);
             return;
         }
+        let end = self.s.len();
         let (outer, edge, inner) = Feather::layers(width / 2.0, 1.0, opacity);
         let step = 2.0 * Feather::STEP;
-        self.stroke_layer(d, color, width + step, outer, Blur::Crisp, cap);
-        self.stroke_layer(d, color, width, edge, Blur::Crisp, cap);
-        if let Some(inner) = inner {
-            self.stroke_layer(d, color, width - step, inner, Blur::Crisp, cap);
+        for (w, alpha) in [
+            (width + step, outer),
+            (width, edge),
+            (width - step, inner.unwrap_or_default()),
+        ] {
+            if alpha <= 0.002 || w <= 0.0 {
+                continue;
+            }
+            if self.s.len() > end {
+                self.s.extend_from_within(start..end);
+            }
+            self.stroke_end(w, alpha, Blur::Crisp, cap);
+        }
+        if self.s.len() == end {
+            self.s.truncate(start);
         }
     }
 
-    fn stroke_layer(
-        &mut self,
-        d: &str,
-        color: Rgb,
-        width: f32,
-        opacity: f32,
-        soft: Blur,
-        cap: &str,
-    ) {
-        if opacity <= 0.002 || width <= 0.0 {
-            return;
-        }
-        let _ = write!(
-            self.s,
-            r#"<path d="{d}" fill="none" stroke="{color}" stroke-width="{width:.2}"{cap}"#,
-        );
+    fn stroke_end(&mut self, width: f32, opacity: f32, soft: Blur, cap: &str) {
+        self.s.decimal::<2>(width);
+        self.s.push('"');
+        self.s.push_str(cap);
         self.tail(opacity, soft, 0.0, 0.0, 0.0);
     }
 
     fn tail(&mut self, opacity: f32, soft: Blur, rotate: f32, cx: f32, cy: f32) {
         if opacity < 0.999 {
-            let _ = write!(self.s, r#" opacity="{opacity:.3}""#);
+            self.s.push_str(r#" opacity=""#);
+            self.s.decimal::<3>(opacity);
+            self.s.push('"');
         }
         self.s.push_str(soft.attr());
         if rotate.abs() > 0.01 {
-            let _ = write!(
-                self.s,
-                r#" transform="rotate({rotate:.1} {cx:.1} {cy:.1})""#
-            );
+            self.s.push_str(r#" transform="rotate("#);
+            self.s.decimal::<1>(rotate);
+            self.s.push(' ');
+            self.s.point((cx, cy));
+            self.s.push_str(r#")""#);
         }
         self.s.push_str("/>");
     }
@@ -409,76 +477,138 @@ impl Default for Canvas {
     }
 }
 
-/// Path-string helpers: the painter thinks in points, the SVG wants text.
-pub struct PathBuilder;
+/// The painter thinks in points, the SVG wants text. A run of short paths
+/// (e.g. all the strands of a brow) can share one buffer.
+pub struct PathBuilder {
+    d: String,
+}
 
 impl PathBuilder {
+    pub fn new() -> Self {
+        Self {
+            d: String::with_capacity(96),
+        }
+    }
+
+    pub fn at(a: (f32, f32)) -> Self {
+        let mut path = Self::new();
+        path.start(a);
+        path
+    }
+
+    pub fn finish(self) -> String {
+        self.d
+    }
+
+    pub fn closed(mut self) -> String {
+        self.d.push('Z');
+        self.d
+    }
+
+    fn start(&mut self, a: (f32, f32)) {
+        self.d.clear();
+        self.d.push('M');
+        self.d.point(a);
+    }
+
+    /// An empty path builds a continuation, e.g. the lower half of an eye.
+    pub fn cubic(&mut self, c1: (f32, f32), c2: (f32, f32), end: (f32, f32)) {
+        if !self.d.is_empty() {
+            self.d.push(' ');
+        }
+        self.d.push('C');
+        self.d.point(c1);
+        self.d.push(' ');
+        self.d.point(c2);
+        self.d.push(' ');
+        self.d.point(end);
+    }
+
+    pub fn quad(&mut self, control: (f32, f32), end: (f32, f32)) {
+        self.d.push_str(" Q");
+        self.d.point(control);
+        self.d.push(' ');
+        self.d.point(end);
+    }
+
     /// A closed, C1-smooth curve through `pts` (Catmull-Rom converted to
     /// cubic Béziers). `tension` 0 is the classic rounded fit; toward 1 the
     /// curve hugs the polygon. This is how every organic silhouette here is
     /// made — the head, the neck, the hair — so a morph is a matter of moving
     /// points, never of re-deriving control handles by hand.
     pub fn smooth_closed(pts: &[(f32, f32)], tension: f32) -> String {
-        let n = pts.len();
-        if n < 3 {
+        if pts.len() < 3 {
             return String::new();
         }
-        let k = (1.0 - tension) / 6.0;
-        let mut d = String::with_capacity(n * 40);
-        let _ = write!(d, "M{:.1} {:.1}", pts[0].0, pts[0].1);
-        for i in 0..n {
-            let p0 = pts[(i + n - 1) % n];
-            let p1 = pts[i];
-            let p2 = pts[(i + 1) % n];
-            let p3 = pts[(i + 2) % n];
-            let c1 = (p1.0 + (p2.0 - p0.0) * k, p1.1 + (p2.1 - p0.1) * k);
-            let c2 = (p2.0 - (p3.0 - p1.0) * k, p2.1 - (p3.1 - p1.1) * k);
-            let _ = write!(
-                d,
-                " C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
-                c1.0, c1.1, c2.0, c2.1, p2.0, p2.1
-            );
-        }
-        d.push('Z');
-        d
+        Self::smooth(pts, tension, pts[pts.len() - 1], &pts[..2]).closed()
     }
 
     /// An open C1-smooth curve through `pts`.
     pub fn smooth_open(pts: &[(f32, f32)], tension: f32) -> String {
-        let n = pts.len();
-        if n < 2 {
+        if pts.len() < 2 {
             return String::new();
         }
+        Self::smooth(pts, tension, pts[0], &pts[pts.len() - 1..]).finish()
+    }
+
+    /// Slide a four-point window through the curve. Open paths repeat
+    /// the endpoints and closed paths wrap once across the join.
+    fn smooth(pts: &[(f32, f32)], tension: f32, mut p0: (f32, f32), tail: &[(f32, f32)]) -> Self {
         let k = (1.0 - tension) / 6.0;
-        let mut d = String::with_capacity(n * 40);
-        let _ = write!(d, "M{:.1} {:.1}", pts[0].0, pts[0].1);
-        for i in 0..n - 1 {
-            let p0 = if i == 0 { pts[0] } else { pts[i - 1] };
-            let p1 = pts[i];
-            let p2 = pts[i + 1];
-            let p3 = if i + 2 < n { pts[i + 2] } else { pts[n - 1] };
+        let mut path = Self {
+            d: String::with_capacity(pts.len() * 40),
+        };
+        let (mut p1, mut p2) = (pts[0], pts[1]);
+        path.start(p1);
+        for &p3 in pts[2..].iter().chain(tail) {
             let c1 = (p1.0 + (p2.0 - p0.0) * k, p1.1 + (p2.1 - p0.1) * k);
             let c2 = (p2.0 - (p3.0 - p1.0) * k, p2.1 - (p3.1 - p1.1) * k);
-            let _ = write!(
-                d,
-                " C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
-                c1.0, c1.1, c2.0, c2.1, p2.0, p2.1
-            );
+            path.cubic(c1, c2, p2);
+            (p0, p1, p2) = (p1, p2, p3);
         }
-        d
+        path
     }
 
     /// A quadratic arc from `a` to `b` bowing through control `c`.
     pub fn arc(a: (f32, f32), c: (f32, f32), b: (f32, f32)) -> String {
-        format!(
-            "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-            a.0, a.1, c.0, c.1, b.0, b.1
-        )
+        let mut path = Self::at(a);
+        path.quad(c, b);
+        path.d
+    }
+
+    /// Like `arc`, with the control point and end relative to the start.
+    pub fn relative_arc(&mut self, a: (f32, f32), c: (f32, f32), b: (f32, f32)) -> &str {
+        self.start(a);
+        self.d.push_str(" q");
+        self.d.point(c);
+        self.d.push(' ');
+        self.d.point(b);
+        &self.d
+    }
+
+    /// Two relative line segments and a closing edge.
+    pub fn relative_triangle(&mut self, a: (f32, f32), ab: (f32, f32), bc: (f32, f32)) -> &str {
+        self.start(a);
+        self.d.push_str(" l");
+        self.d.point(ab);
+        self.d.push_str(" l");
+        self.d.point(bc);
+        self.d.push('Z');
+        &self.d
     }
 
     /// A straight segment.
     pub fn line(a: (f32, f32), b: (f32, f32)) -> String {
-        format!("M{:.1} {:.1} L{:.1} {:.1}", a.0, a.1, b.0, b.1)
+        let mut path = Self::new();
+        path.segment(a, b);
+        path.d
+    }
+
+    pub fn segment(&mut self, a: (f32, f32), b: (f32, f32)) -> &str {
+        self.start(a);
+        self.d.push_str(" L");
+        self.d.point(b);
+        &self.d
     }
 
     /// Mirrors a point list across `cx`, reversed so a right-side outline
@@ -489,5 +619,84 @@ impl PathBuilder {
             .rev()
             .map(|(x, y)| (2.0 * cx - x, *y))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_numbers_match_fixed_precision_even_at_rounding_boundaries() {
+        let mut text = String::new();
+        let special = [
+            -0.0,
+            0.0,
+            0.25,
+            0.75,
+            0.125,
+            0.375,
+            0.0625,
+            0.1875,
+            9.9999,
+            99.9999,
+            999.9999,
+            1234.5,
+            f32::MAX,
+            f32::INFINITY,
+            f32::NAN,
+        ];
+        let coordinates = (-400..=2800).map(|i| (i as f32 + 0.5) / 10.0);
+        let widths = (0..=1000).map(|i| (i as f32 + 0.5) / 100.0);
+        let opacities = (0..=1000).map(|i| (i as f32 + 0.5) / 1000.0);
+        for value in special
+            .into_iter()
+            .chain(coordinates)
+            .chain(widths)
+            .chain(opacities)
+        {
+            for v in [value.next_down(), value, value.next_up(), -value] {
+                text.clear();
+                text.decimal::<1>(v);
+                text.push(' ');
+                text.decimal::<2>(v);
+                text.push(' ');
+                text.decimal::<3>(v);
+                assert_eq!(text, format!("{v:.1} {v:.2} {v:.3}"), "{v:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn feathered_strokes_repeat_only_visible_layers() {
+        let mut canvas = Canvas::new();
+        let mut expected = String::new();
+        let d = "M18.5 9.0 q0.4 -0.6 1.1 -0.3";
+        let color = Rgb::new(0.5, 171.2, 255.0);
+        for width in [0.01, 0.35, 1.6, 2.3, 5.0] {
+            for opacity in [0.0021, 0.01, 0.2, 1.0] {
+                canvas.stroke(d, color, width, opacity, Blur::Hair);
+                let (outer, edge, inner) = Feather::layers(width / 2.0, 1.0, opacity);
+                let layers = [
+                    (width + 1.5, Some(outer)),
+                    (width, Some(edge)),
+                    (width - 1.5, inner),
+                ];
+                for (w, alpha) in layers {
+                    let Some(alpha) = alpha.filter(|&a| a > 0.002) else {
+                        continue;
+                    };
+                    let _ = write!(
+                        expected,
+                        r##"<path d="{d}" fill="none" stroke="#01ABFF" stroke-width="{w:.2}" stroke-linecap="round""##
+                    );
+                    if alpha < 0.999 {
+                        let _ = write!(expected, r#" opacity="{alpha:.3}""#);
+                    }
+                    expected.push_str("/>");
+                }
+            }
+        }
+        assert_eq!(canvas.finish(), expected);
     }
 }

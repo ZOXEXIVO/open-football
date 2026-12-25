@@ -55,6 +55,7 @@ impl Features {
         let bs = &l.brow_shape;
         let brow_col = hair_col.shade(0.85).desaturate(0.1);
         let brow_lt = brow_col.lift(0.18);
+        let mut path = PathBuilder::new();
         for (bi, (ex, side)) in [(l.eye_l, -1.0f32), (l.eye_r, 1.0)].into_iter().enumerate() {
             let inner_x = ex - side * (bs.len - 5.0 + aggr * 2.0);
             let outer_x = ex + side * (bs.len + 3.0);
@@ -71,19 +72,12 @@ impl Features {
                 let y = (1.0 - u) * (1.0 - u) * y0 + 2.0 * u * (1.0 - u) * yc + u * u * y1;
                 (x, y)
             };
-            let spine = format!(
-                "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-                inner_x, y0, peak_x, yc, outer_x, y1
-            );
+            let spine = PathBuilder::arc((inner_x, y0), (peak_x, yc), (outer_x, y1));
             // The brow bone's light just above the hair
-            let bone = format!(
-                "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-                inner_x + side * 2.0,
-                y0 - 3.0,
-                peak_x,
-                yc - 3.2,
-                outer_x,
-                y1 - 2.4
+            let bone = PathBuilder::arc(
+                (inner_x + side * 2.0, y0 - 3.0),
+                (peak_x, yc - 3.2),
+                (outer_x, y1 - 2.4),
             );
             c.stroke(
                 &bone,
@@ -95,15 +89,8 @@ impl Features {
             // Mass: thick at the head, thinning to the tail
             let thick = bs.thickness;
             c.stroke(&spine, brow_col, 4.6 * thick, 0.66, Blur::Soft);
-            let head = format!(
-                "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-                inner_x,
-                y0,
-                along(0.3).0,
-                along(0.3).1 - 0.4,
-                along(0.55).0,
-                along(0.55).1
-            );
+            let (x, y) = along(0.3);
+            let head = PathBuilder::arc((inner_x, y0), (x, y - 0.4), along(0.55));
             c.stroke(&head, brow_col, 3.2 * thick, 0.72, Blur::Fine);
             // Strands: the head grows upward, the arch outward, the tail
             // down and out, each a short tapered stroke
@@ -130,12 +117,8 @@ impl Features {
                     brow_col
                 };
                 let op = 0.45 + id.jitter(k, bi + 8) * 0.40;
-                let d = format!(
-                    "M{sx:.1} {sy:.1} q{:.1} {:.1} {dx:.1} {dy:.1}",
-                    dx * 0.4,
-                    dy * 0.6 - 0.3
-                );
-                c.stroke(&d, col, 0.62 * thick, op, Blur::Hair);
+                let d = path.relative_arc((sx, sy), (dx * 0.4, dy * 0.6 - 0.3), (dx, dy));
+                c.stroke(d, col, 0.62 * thick, op, Blur::Hair);
             }
         }
         // Glabella: frown lines on a genuinely hard face
@@ -193,20 +176,16 @@ impl Features {
             // toward the septum and shallowest at its inner end.
             let nx = x + side * n.tip * 0.55;
             let r = side * n.nostril;
-            let nostril = format!(
-                "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}Z",
-                nx - r,
-                y + 1.1,
-                nx + r * 0.28,
-                y - 2.65,
-                nx + r,
-                y - 0.7,
-                nx + r * 0.85,
-                y + 0.55,
-                nx - r,
-                y + 1.1
+            let start = (nx - r, y + 1.1);
+            let mut nostril = PathBuilder::at(start);
+            nostril.quad((nx + r * 0.28, y - 2.65), (nx + r, y - 0.7));
+            nostril.quad((nx + r * 0.85, y + 0.55), start);
+            c.fill(
+                &nostril.closed(),
+                t.skin_shadow.shade(0.48),
+                0.71,
+                Blur::Hair,
             );
-            c.fill(&nostril, t.skin_shadow.shade(0.48), 0.71, Blur::Hair);
         }
         let tip = PathBuilder::arc((x - n.ball, y - 3.2), (x, y + 0.6), (x + n.ball, y - 3.4));
         c.stroke(&tip, t.skin_dk2, 1.2, 0.36, Blur::Fine);
@@ -240,7 +219,7 @@ impl<'a> EarPaint<'a> {
         let outline = self.outline();
         c.fill(&outline, self.base(), 1.0, Blur::Crisp);
         let id = if self.side < 0.0 { "earl" } else { "earr" };
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="{id}"><path d="{outline}"/></clipPath>"#
         ));
         c.clip(id);
@@ -473,38 +452,30 @@ impl EyePaint {
         let peak_x = inner.0 + side * 2.0 * rx * es.peak;
         let top = ey - ry;
         let low = (ex + side * rx * 0.14, ey + es.ry * es.bottom);
-        let upper = format!(
-            "M{:.1} {:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
-            inner.0,
-            inner.1,
-            inner.0 + side * rx * 0.30,
-            inner.1 - ry * 0.75,
-            peak_x - side * rx * 0.35,
-            top,
-            peak_x,
-            top,
-            peak_x + side * rx * 0.40,
-            top,
-            outer.0 - side * rx * 0.22,
-            outer.1 - ry * 0.30,
-            outer.0,
-            outer.1,
+        let mut upper = PathBuilder::at(inner);
+        upper.cubic(
+            (inner.0 + side * rx * 0.30, inner.1 - ry * 0.75),
+            (peak_x - side * rx * 0.35, top),
+            (peak_x, top),
         );
-        let lower = format!(
-            "C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1} C{:.1} {:.1} {:.1} {:.1} {:.1} {:.1}",
-            outer.0 - side * rx * 0.28,
-            outer.1 + ry * es.bottom * 0.70,
-            low.0 + side * rx * 0.38,
-            low.1,
-            low.0,
-            low.1,
-            low.0 - side * rx * 0.40,
-            low.1,
-            inner.0 + side * rx * 0.28,
-            inner.1 + ry * es.bottom * 0.45,
-            inner.0,
-            inner.1,
+        upper.cubic(
+            (peak_x + side * rx * 0.40, top),
+            (outer.0 - side * rx * 0.22, outer.1 - ry * 0.30),
+            outer,
         );
+        let upper = upper.finish();
+        let mut lower = PathBuilder::new();
+        lower.cubic(
+            (outer.0 - side * rx * 0.28, outer.1 + ry * es.bottom * 0.70),
+            (low.0 + side * rx * 0.38, low.1),
+            low,
+        );
+        lower.cubic(
+            (low.0 - side * rx * 0.40, low.1),
+            (inner.0 + side * rx * 0.28, inner.1 + ry * es.bottom * 0.45),
+            inner,
+        );
+        let lower = lower.finish();
         let almond = format!("{upper} {lower}Z");
         let lower_edge = format!("M{:.1} {:.1} {lower}", outer.0, outer.1);
         EyePaint {
@@ -537,11 +508,11 @@ impl EyePaint {
     fn socket(&self, c: &mut Canvas, t: &Tones) {
         // Socket floor: the sclera and everything in it
         c.fill_ref(&self.almond, "scg", 1.0, Blur::Crisp);
-        c.raw(&format!(
+        c.formatted(format_args!(
             r#"<clipPath id="ec{}"><path d="{}"/></clipPath>"#,
             self.index, self.almond
         ));
-        c.clip(&format!("ec{}", self.index));
+        c.clip(["ec0", "ec1"][self.index]);
         // The sclera is a ball: darker into both corners and under the
         // upper lid, where the lashes throw a shadow
         c.ellipse(
@@ -577,11 +548,12 @@ impl EyePaint {
         c.ellipse_ref(ix, iy, ir - 0.35, ir - 0.35, "irg", 1.0, Blur::Crisp, 0.0);
         // Fibres: radial strands of the stroma, alternating light and
         // dark, no two eyes the same
+        let mut path = PathBuilder::new();
         for k in 0..8 {
             let a = (k as f32 / 8.0) * TAU + id.jitter(k, 30 + self.index) * 0.4;
             let r0 = self.es.pupil_r + 0.4;
             let r1 = ir - 0.5;
-            let d = PathBuilder::line(
+            let d = path.segment(
                 (ix + a.cos() * r0, iy + a.sin() * r0),
                 (ix + a.cos() * r1, iy + a.sin() * r1),
             );
@@ -590,7 +562,7 @@ impl EyePaint {
             } else {
                 (t.iris_dk, 0.20 + id.jitter(k, 41) * 0.2)
             };
-            c.stroke(&d, col, 0.33, op * 0.68, Blur::Crisp);
+            c.stroke(d, col, 0.33, op * 0.68, Blur::Crisp);
         }
         // Light passing through the iris lights the side opposite the
         // key, the collarette ring round the pupil
@@ -670,14 +642,10 @@ impl EyePaint {
         // under the hood on a hooded eye
         let crease_y = self.top - 3.3 - self.es.lid_extra * 0.4 - id.morph.lid_heavy * 0.6;
         if self.es.crease > 0.01 {
-            let d = format!(
-                "M{:.1} {:.1} Q{:.1} {:.1} {:.1} {:.1}",
-                self.inner.0 + self.side * 1.0,
-                self.inner.1 - 1.0,
-                self.peak_x,
-                crease_y - 1.2,
-                self.outer.0 + self.side * 1.0,
-                self.outer.1 - 1.6,
+            let d = PathBuilder::arc(
+                (self.inner.0 + self.side, self.inner.1 - 1.0),
+                (self.peak_x, crease_y - 1.2),
+                (self.outer.0 + self.side, self.outer.1 - 1.6),
             );
             c.stroke(&d, t.skin_dk2, 1.0, self.es.crease + 0.19, Blur::Hair);
             c.stroke(&d, t.skin_shadow, 1.7, 0.20, Blur::Fine);
@@ -738,29 +706,20 @@ impl MouthPaint {
         let w = m.half;
         let yl = y + m.corners[0];
         let yr = y + m.corners[1];
-        let (upper, lower) = m.edges(x, y);
+        let (upper, lower) = &l.lip_edges;
         // Lips meet on a shallow, asymmetric wave. Both planes terminate
         // at the same corners, even when the mouth tightens.
-        let seam = format!(
-            "M{:.1} {yl:.1} Q{:.1} {:.1} {:.1} {:.1} Q{x:.1} {:.1} {:.1} {:.1} Q{:.1} {:.1} {:.1} {yr:.1}",
-            x - w,
-            x - w * 0.54,
-            y + 0.5,
-            x - w * 0.19,
-            y - 0.25,
-            y + m.bow,
-            x + w * 0.19,
-            y - 0.25,
-            x + w * 0.54,
-            y + 0.5,
-            x + w
-        );
+        let mut seam = PathBuilder::at((x - w, yl));
+        seam.quad((x - w * 0.54, y + 0.5), (x - w * 0.19, y - 0.25));
+        seam.quad((x, y + m.bow), (x + w * 0.19, y - 0.25));
+        seam.quad((x + w * 0.54, y + 0.5), (x + w, yr));
+        let seam = seam.finish();
         let lower_plane = format!("{seam} {lower}Z");
         let upper_plane = format!("{upper} Q{x:.1} {:.1} {:.1} {yl:.1}Z", y + 0.6, x - w);
         c.fill(&upper_plane, t.lip_dk, 0.90, Blur::Fine);
         c.fill(&upper_plane, t.lip_dk, 0.32, Blur::Crisp);
         c.fill(&lower_plane, t.lip, 0.85, Blur::Hair);
-        c.stroke(&upper, t.skin_hi, 0.85, 0.35, Blur::Hair);
+        c.stroke(upper, t.skin_hi, 0.85, 0.35, Blur::Hair);
         Self::lower(c, l, t, id);
         c.stroke(&seam, t.mouth_line, 1.65, 0.65, Blur::Fine);
         c.stroke(&seam, t.mouth_line, 0.76, 0.88, Blur::Crisp);
@@ -793,11 +752,12 @@ impl MouthPaint {
             (x + w * 0.15, y + depth * 0.55),
         );
         c.stroke(&glint, t.skin_spec, 1.0, 0.29, Blur::Hair);
+        let mut path = PathBuilder::new();
         for k in 0..5 {
             let u = (k as f32 - 2.0) * 0.24;
             let lx = x + u * w + id.jitter_signed(k, 50);
-            let d = PathBuilder::line((lx, y + 1.0), (lx + u, y + depth * 0.85));
-            c.stroke(&d, t.lip_dk, 0.35, 0.22, Blur::Hair);
+            let d = path.segment((lx, y + 1.0), (lx + u, y + depth * 0.85));
+            c.stroke(d, t.lip_dk, 0.35, 0.22, Blur::Hair);
         }
         let hollow = PathBuilder::arc(
             (x - w * 0.74, y + depth * 0.77),
