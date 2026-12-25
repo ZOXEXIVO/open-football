@@ -229,12 +229,14 @@ impl FreeAgentNegotiationStager {
         date: NaiveDate,
         global_offered_ids: &mut Vec<u32>,
     ) -> bool {
+        let terms = action.terms.for_request(&action.reason);
+        let promised = terms.squad_status_promise;
         let mut offer = TransferOffer::new(
             CurrencyValue::new(0.0, Currency::Usd),
             action.to_club_id,
             date,
         )
-        .with_personal_terms(action.terms.for_request(&action.reason));
+        .with_personal_terms(terms);
         ArrivalProjection::offer_requested_team(country, &mut offer, Some(action.request_id));
         let mandate = ArrivalProjection::free_mandate(
             country,
@@ -259,6 +261,14 @@ impl FreeAgentNegotiationStager {
             None
         };
         if !ArrivalProjection::prepare(country, action.observed, &mut offer, false, false, date) {
+            return false;
+        }
+        if action.is_global_pool
+            && !offer
+                .personal_terms
+                .as_ref()
+                .is_some_and(|terms| terms.supports_pool_role(promised))
+        {
             return false;
         }
         let Some(neg_id) = Self::open(country, &action, offer, date) else {

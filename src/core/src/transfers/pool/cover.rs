@@ -35,8 +35,18 @@ impl CoverSearch {
         let rest = &mut choices[start..];
         let offset = (date.num_days_from_ce() as usize + player as usize) % rest.len();
         rest.rotate_left(offset);
-        // Keep the cyclic order within comparable bands of need and familiarity.
-        rest.sort_by_key(|(_, weight)| Reverse((weight * 20.0) as u16));
+        // Only three clubs can be priced. Move the first best remaining
+        // club to each slot, preserving the rotated order within a band.
+        for slot in 0..rest.len().min(Self::LIMIT - start) {
+            let remaining = &mut rest[slot..];
+            let best = remaining
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, (_, weight))| Reverse((weight * 20.0) as u16))
+                .unwrap()
+                .0;
+            remaining[..=best].rotate_right(1);
+        }
         choices.truncate(Self::LIMIT);
     }
 
@@ -59,6 +69,29 @@ impl CoverSearch {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_pricing_preserves_the_full_ranking_among_ties() {
+        let day = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        for n in 2..60 {
+            let original: Vec<_> = (0..n).map(|id| (id, (id % 7) as f32 * 0.021)).collect();
+            for draw in [None, Some(0.0), Some(0.47), Some(1.0)] {
+                let mut selected = original.clone();
+                CoverSearch::order(&mut selected, day, 123, || draw);
+                let mut expected = original.clone();
+                let start = usize::from(draw.is_some());
+                if draw.is_some() {
+                    expected.swap(0, selected[0].0);
+                }
+                let rest = &mut expected[start..];
+                let offset = (day.num_days_from_ce() as usize + 123) % rest.len();
+                rest.rotate_left(offset);
+                rest.sort_by_key(|(_, weight)| Reverse((weight * 20.0) as u16));
+                expected.truncate(3);
+                assert_eq!(selected, expected);
+            }
+        }
+    }
 
     #[test]
     fn only_comparable_backups_rotate_and_wider_search_has_a_weighted_lead() {

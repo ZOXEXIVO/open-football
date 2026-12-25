@@ -103,3 +103,31 @@ A league's optional group record SHALL carry the group name, its parent competit
 #### Scenario: Regional groups
 - **WHEN** the data models a tier as parallel regional groups of one competition
 - **THEN** every group either carries level 0 or omits the level
+
+### Requirement: The embedded database supports optional staff appointments
+
+A version 1.0 document SHALL support a top-level `staff` list. Each appointment SHALL identify one person by a positive ID unique within staff, first and last name fields, nationality ID, employing club ID and position. A name with an empty surname SHALL be valid. A staff ID MAY also occur in players. Omission of the list or an empty list SHALL mean there are no recorded appointments.
+
+#### Scenario: An older document carries only players
+
+- **WHEN** a supported document omits `staff`
+- **THEN** the document loads with no recorded appointments and the same player data
+
+#### Scenario: An appointment identifies a member of staff independently
+
+- **WHEN** staff record 6701089 identifies Mikel Arteta, country 796, club 602 and position Manager
+- **THEN** those values identify his appointment even if there is no corresponding player record
+
+### Requirement: Staff details can be partial
+
+A staff record SHALL accept optional birth date, squad, team type hint, player-staff flag, current ability, signed potential ability, sparse personal and professional ratings, and contract terms. Salary, start and expiration SHALL be independently optional. Supplied terms and ratings SHALL remain available as recorded even when the game needs an effective opening contract.
+
+#### Scenario: A single supplied skill and no contract dates
+
+- **WHEN** an appointment has only a first name with an empty last name, the required IDs and position, a goalkeeping rating of 1, potential ability −85 and empty contract terms
+- **THEN** the staff record is valid, keeps the rating and signed ability, and carries no recorded birthday, salary or expiry
+
+#### Scenario: A reserve squad is folded into its parent
+
+- **WHEN** an appointment has a parent club ID, squad `Reserves` and team type hint `Second`
+- **THEN** the record keeps both placement fields and the parent employer ID

@@ -7,24 +7,30 @@ and a personal/psychological profile page, both scoped to the team the staff mem
 ## Requirements
 
 ### Requirement: Staff profile page
-The system SHALL provide, for a staff member identified by id, a profile page with identity, role, contract
-terms, coaching/goalkeeping/mental/knowledge/medical attribute ratings, and a list of players they have
-previously worked with.
+
+The system SHALL provide a staff overview by staff ID with identity, role, contract terms, coaching, goalkeeping, mental, knowledge and medical ratings, and a list of players the staff member has worked with. It SHALL preserve the assigned team's navigation and the Main team's contract link. The overview and personal tab SHALL show the localized original job title while the imported appointment is current, the current game role for subsequent appointments, and an annual label for annual pay.
 
 #### Scenario: Requesting a staff member's profile
-- **WHEN** a user requests the staff page for a valid staff id
-- **THEN** the system SHALL return role, age, birth date, nationality, current team, contract salary/expiry
-  (when contracted), and the full set of coaching/goalkeeping/mental/knowledge/medical attribute ratings
+
+- **WHEN** a user requests the staff page for a valid staff ID
+- **THEN** the system returns the role, age, birth date, nationality, current team, annual salary and expiry when contracted, and the full set of coaching, goalkeeping, mental, knowledge and medical ratings
 
 #### Scenario: Unknown staff id
-- **WHEN** the requested staff id does not resolve to a staff member on any team
-- **THEN** the system SHALL return a not-found error
+
+- **WHEN** the requested staff ID does not resolve to a staff member on any team
+- **THEN** the system returns a not-found error even if that number identifies a player
 
 #### Scenario: Known-players list
-- **WHEN** the staff member has dossier records of players they previously worked with
-- **THEN** the system SHALL return up to 24 of them, warmest-remembered first (ties broken by matches worked
-  together), each with a five-step regard label, spell/match counts, whether they currently work together, how
-  a past working relationship ended, and any medals/scars on record
+
+- **WHEN** the staff member has dossier records for players they have worked with
+- **THEN** the system returns up to 24 resolvable active or retired players, warmest first with ties broken by most matches together
+- **AND** each row gives a five-step regard label, spell and match counts, whether they work together now or how the relationship ended, and any medals and scars
+
+#### Scenario: The appointment has a specialist title and no birth date
+
+- **WHEN** an imported head doctor has no recorded birth date and comes from a country without a playable league
+- **THEN** the overview identifies the nationality and shows an unknown age and birth date
+- **AND** both profile tabs identify the head doctor by that title and show the same annual wage and expiry as the staff roster
 
 ### Requirement: Contracted to on a staff profile always identifies the Main team
 
@@ -66,3 +72,43 @@ metrics, a recent-events feed, and — for scouting roles — a player-monitorin
 #### Scenario: Non-scouting role
 - **WHEN** the staff member does not hold a scouting position
 - **THEN** the system SHALL return an empty monitoring list rather than an error
+
+### Requirement: The staff overview uses the imported person's photograph
+
+The overview SHALL use the player's photo URL pattern `https://open-football.org/player/{staff_id}.png` with the imported staff ID, a player-style frame, the staff name as alternative text and the same photo attribution as player profiles. It SHALL use a local neutral placeholder for generated staff and unavailable photographs. A staff view SHALL never request a player's generated face as a fallback.
+
+#### Scenario: An imported staff photo loads
+
+- **WHEN** a reader opens `/en/staff/6701089` for Mikel Arteta and the photograph loads
+- **THEN** the frame shows `https://open-football.org/player/6701089.png` with his name and DF11 attribution beside the profile details
+
+#### Scenario: The image is missing or fails to decode
+
+- **WHEN** an imported staff photo fails, even for an ID that also identifies a player
+- **THEN** a neutral placeholder occupies the same frame without a broken image, photo attribution or further image requests
+
+#### Scenario: A generated employee has no source photograph
+
+- **WHEN** the overview is opened for a procedurally generated staff member
+- **THEN** the placeholder is shown directly without requesting a remote photograph or showing photo attribution
+
+### Requirement: Players he knows is a readable, responsive panel
+
+When at least one dossier resolves, the overview SHALL present the translated heading and note with a five-column table for player, spells, matches, regard and standing. Column headings SHALL align with their values. The name SHALL link to the player's page in the active language. The standing SHALL have space for readable relationship text with individually separated, wrapping medal and scar labels. At narrower widths all five columns SHALL remain accessible without horizontal scrolling of the entire page.
+
+#### Scenario: A relationship has several distinctions
+
+- **WHEN** a reader views the English panel at 1280px with a “Loan ended” row, two medals and a scar
+- **THEN** the relationship and each label are visually distinct and fit within the standing column, with numeric counts under their own headings
+- **AND** the skill ratings above the panel keep their original layout
+
+#### Scenario: A narrow screen displays translated text
+
+- **WHEN** the profile is 360px wide and includes a long name, translated regard and several badges
+- **THEN** the photo and identity remain readable and the table content stays accessible without clipping, overlapping text or page-wide overflow
+- **AND** any horizontal scrolling is confined to the table and usable with the keyboard
+
+#### Scenario: The employee has no displayable dossier
+
+- **WHEN** the staff member has no records or none of the recorded players resolve
+- **THEN** the heading, note and table are all absent

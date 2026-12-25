@@ -2,9 +2,11 @@
 //! the world. Keep those moves visible to later offers in the same pass.
 
 use crate::club::player::transfer::FreeAgentBlockReason;
-use crate::club::staff::coach::projection::ArrivalCandidate;
+use crate::club::staff::coach::projection::{ArrivalCandidate, ProjectionSquad};
 use crate::shared::{Currency, CurrencyValue};
-use crate::transfers::deal::offer::{ArrivalTerm, PersonalTermsOffer, TransferOffer};
+use crate::transfers::deal::offer::{
+    ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus, TransferOffer,
+};
 use crate::transfers::market::PoolArrival;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::view::club::{ArrivalObstacle, ArrivalRoom, ClubView};
@@ -12,10 +14,51 @@ use crate::{Club, Country, PlayerFieldPositionGroup};
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
+impl PersonalTermsOffer {
+    /// Cover carries no public promise, but the coach must still see minutes
+    /// for the player. A named youth placement has its own admission check.
+    pub(crate) fn supports_pool_role(&self, promised: Option<PromisedSquadStatus>) -> bool {
+        self.squad_status_promise == promised
+            && (self.agreed_youth_team().is_some()
+                || self
+                    .playing_time
+                    .as_ref()
+                    .is_some_and(|job| job.share > 0.0))
+    }
+}
+
 #[derive(Default)]
 struct Buyer {
+    // The squad stays put until this country finishes making offers. Each
+    // projection still reads the candidate and outstanding promises afresh.
+    incumbents: ProjectionSquad,
     rooms: FxHashMap<(u8, Option<u32>), ArrivalRoom>,
     agreed: Vec<PoolArrival>,
+}
+
+impl Buyer {
+    /// The caller has excluded players already in talks with this buyer.
+    /// The calendar therefore has no player-specific exception.
+    fn room(
+        &mut self,
+        country: &Country,
+        club: &Club,
+        date: NaiveDate,
+        years: u8,
+        youth: Option<u32>,
+    ) -> ArrivalRoom {
+        *self.rooms.entry((years, youth)).or_insert_with(|| {
+            ArrivalRoom::with_pending(
+                country,
+                club,
+                0,
+                ArrivalTerm::permanent(date, years),
+                ClubView::loans(country, club.id),
+                youth,
+                &self.agreed,
+            )
+        })
+    }
 }
 
 #[derive(Default)]
@@ -75,30 +118,6 @@ impl Commitments {
         }
     }
 
-    /// The caller has excluded players already in talks with this buyer.
-    /// The calendar therefore has no player-specific exception.
-    fn room(
-        &mut self,
-        country: &Country,
-        club: &Club,
-        date: NaiveDate,
-        years: u8,
-        youth: Option<u32>,
-    ) -> ArrivalRoom {
-        let buyer = self.buyers.entry(club.id).or_default();
-        *buyer.rooms.entry((years, youth)).or_insert_with(|| {
-            ArrivalRoom::with_pending(
-                country,
-                club,
-                0,
-                ArrivalTerm::permanent(date, years),
-                ClubView::loans(country, club.id),
-                youth,
-                &buyer.agreed,
-            )
-        })
-    }
-
     pub(crate) fn wage_room(
         &mut self,
         country: &Country,
@@ -106,7 +125,11 @@ impl Commitments {
         date: NaiveDate,
         years: u8,
     ) -> Option<u32> {
-        self.room(country, club, date, years, None).wage_limit()
+        self.buyers
+            .entry(club.id)
+            .or_default()
+            .room(country, club, date, years, None)
+            .wage_limit()
     }
 
     pub(crate) fn check(
@@ -127,7 +150,8 @@ impl Commitments {
             .with_personal_terms(terms);
         ArrivalProjection::offer_requested_team(country, &mut offer, request);
         let youth = offer.youth_team();
-        let room = self.room(country, club, date, years, youth);
+        let buyer = self.buyers.entry(club.id).or_default();
+        let room = buyer.room(country, club, date, years, youth);
         if let Some(block) = room.obstacle(candidate.nationality, upfront, wage) {
             return Err(match block {
                 ArrivalObstacle::Foreign => FreeAgentBlockReason::NoRegistrationSlot,
@@ -145,14 +169,21 @@ impl Commitments {
         }
         let term = ArrivalTerm::permanent(date, years);
         if !ArrivalProjection::project_admitted(
-            country, club, candidate, &mut offer, false, date, term,
+            country,
+            club,
+            candidate,
+            &mut offer,
+            false,
+            date,
+            term,
+            Some(&buyer.incumbents),
         ) {
             return Err(FreeAgentBlockReason::SurplusOnArrival);
         }
         let projected = offer
             .personal_terms
             .ok_or(FreeAgentBlockReason::SurplusOnArrival)?;
-        if projected.squad_status_promise != promised {
+        if !projected.supports_pool_role(promised) {
             return Err(FreeAgentBlockReason::SurplusOnArrival);
         }
         Ok(PoolArrival {
@@ -174,6 +205,44 @@ mod tests {
     use crate::PlayerPositionType;
     use crate::transfers::deal::negotiation::{FreeAgentArrival, TransferNegotiation};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+
+    #[test]
+    fn reusing_the_squad_preserves_each_candidates_job() {
+        let date = TestDate::today();
+        let mut club = TestClub::new(1).build();
+        club.finance.wage_budget = Some(CurrencyValue::new(50000., Currency::Usd));
+        let country = TestCountry::new(1).clubs(vec![club]).build();
+        let mut shared = Commitments::read(&country);
+        let mut admitted = 0;
+        for (id, position) in [
+            (15, PlayerPositionType::Goalkeeper),
+            (16, PlayerPositionType::DefenderRight),
+            (17, PlayerPositionType::MidfielderCenter),
+        ] {
+            let player = TestPlayer::new(id).proven().position(position).build();
+            let assess = |checks: &mut Commitments| {
+                checks
+                    .check(
+                        &country,
+                        &country.clubs[0],
+                        date,
+                        ArrivalCandidate::observed(&player, date),
+                        PersonalTermsOffer {
+                            annual_wage: Some(26000),
+                            contract_years: Some(1),
+                            ..Default::default()
+                        },
+                        "free_agent_market_clearing",
+                        None,
+                    )
+                    .map(|place| place.playing_time)
+            };
+            let result = assess(&mut shared);
+            admitted += usize::from(result.is_ok());
+            assert_eq!(result, assess(&mut Commitments::read(&country)));
+        }
+        assert!(admitted > 0);
+    }
 
     #[test]
     fn costs_and_contacts_are_charged_only_when_a_place_is_taken() {

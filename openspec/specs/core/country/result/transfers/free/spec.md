@@ -238,3 +238,83 @@ The chosen offer SHALL carry the player's reasons and strength of relief into hi
 
 - **WHEN** an imported free agent lacks a reliable release date and has no verified earlier offers
 - **THEN** his eventual signature reflects the observed search period and cannot imply a year of unemployment before observation
+
+### Requirement: An open request reaches beyond the same few free agents
+
+For an unfilled request the club SHALL distinguish reviewing a candidate from making him an offer. Within a bounded search it SHALL be able to reach another qualified free agent when earlier reviews produce no offer. Repeated searches SHALL give comparable candidates with a prolonged wait since their last offer a chance to be approached. Sporting fit, verified appearances, the request's purpose and required improvement SHALL retain their weight. A club SHALL respect its existing limits on offers and signings.
+
+#### Scenario: The fourth defender is available
+
+- **WHEN** a club has one unfilled request, the first three eligible defenders receive no approach that day and a fourth suitable free agent passes the approach and funding checks
+- **THEN** the fourth can receive terms on that pass
+- **AND** the first three reviews produce no offers, refusals or claims on the vacancy
+
+#### Scenario: A crowded shortlist stays open
+
+- **WHEN** the same funded request remains open across repeated searches and four equally suitable free agents have each waited at least 90 observed days without an offer
+- **THEN** each can reach the club's approach decision across those searches even if their input order never changes
+- **AND** a player with a current offer gains no priority for a supposed lack of demand
+
+#### Scenario: A long wait cannot supply an upgrade
+
+- **WHEN** the only overlooked candidate falls short of a required improvement, lacks a credible development role or would arrive surplus
+- **THEN** the club leaves that request open regardless of how long he has been without a club
+
+### Requirement: A free agent can find cover work where he last played
+
+When a free agent qualifies for the early search for cover, the market SHALL recognise a verified previous employer in the buying country as local football experience, independently of nationality. The club SHALL still need visibility, a suitable role, an eligible destination and registration room under the player's actual nationality. An unknown former employer SHALL supply no additional connection.
+
+#### Scenario: A foreign defender released locally
+
+- **WHEN** a Brazilian released by a Portuguese club qualifies for early cover and another Portuguese club has a suitable affordable opening and a foreign place
+- **THEN** that club can approach him before the wider search opens
+- **AND** a comparable player last employed in Brazil with no Portuguese connection receives no such early access through this rule
+
+#### Scenario: A familiar player still needs a foreign place
+
+- **WHEN** the same Portuguese club has exhausted its foreign allowance or is the club that just released him
+- **THEN** the local connection cannot produce an offer there
+
+### Requirement: Clubs offer cover on terms they can honour
+
+In early and long-term searches for cover, a free agent SHALL be able to reach another suitable club if the first club cannot support the job or the terms. The club SHALL weigh actual need, familiarity, assessed level, the projected role and total cost. When the ordinary cover wage exceeds available payroll, a club SHALL be able to propose an affordable one-season deal to a flexible free agent within the existing employment and wage limits. The player SHALL decide on the actual terms, retaining his level floor and alternatives. A review that fails before contact SHALL create no offer or player refusal.
+
+#### Scenario: The first club has spent its wages
+
+- **WHEN** two clubs can use a defender, the first cannot fund even the minimum viable contract and the second can offer a suitable job
+- **THEN** the second can make an offer on the same search and only its proposal reaches the player
+
+#### Scenario: A season without a club
+
+- **WHEN** a long-unemployed player and a club needing cover can agree a one-season backup contract within available wages and above the applicable floors
+- **THEN** the club can make that offer even if its usual quote exceeds its budget
+- **AND** a successful registration uses the wage, duration and role he agreed and creates no starting promise
+
+#### Scenario: No realistic job
+
+- **WHEN** every visible club lacks an attainable role, registration room or enough uncommitted funds to make an admissible offer
+- **THEN** the player stays available without an invented bid, an early retirement or an unrelated request being marked complete
+
+### Requirement: Competing searches respect existing commitments
+
+A club SHALL count a concrete approach to a free agent once per day across overlapping searches and honour any active talks. Independent clubs SHALL retain the ability to compete. A vacancy, the associated wages and the player's registration SHALL each be committed at most once. The result of resolving the same offers SHALL be independent of worker completion order.
+
+#### Scenario: Two routes reach the same club
+
+- **WHEN** a club has opened personal terms with a free agent and either clearing search reaches the same opportunity
+- **THEN** the club sends no duplicate offer and cannot commit the same place to another player
+
+#### Scenario: Two countries compete for one player
+
+- **WHEN** two countries submit viable offers and the player chooses one that remains valid through registration
+- **THEN** either order of processing produces one new contract, one pool departure and one registration with the chosen club
+- **AND** the other club releases its reservation and retains any unmet need
+
+### Requirement: A club can assess an unattached player without a match record
+
+The free-agent search SHALL use a short position-specific training assessment when a fit player has no public playing level. It SHALL preserve demonstrated match evidence when available and SHALL keep the training assessment separate from verified appearances, development potential and public history.
+
+#### Scenario: An unassessed player demonstrates his position
+- **WHEN** a player without a public rating completes the assessment after entering the free-agent pool
+- **THEN** the same estimated level is available for recruitment and registration
+- **AND** ordinary visibility, sporting, financial and registration requirements still apply

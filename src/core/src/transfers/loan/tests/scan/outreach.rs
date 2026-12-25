@@ -2593,6 +2593,11 @@ fn observing_a_renewed_search_preserves_the_offer_and_random_stream() {
             let talks = &data.country(1).unwrap().transfer_market.negotiations;
             assert_eq!(talks.len(), 1);
             let talk = talks.values().next().unwrap();
+            let terms = talk.current_offer.personal_terms.as_ref().unwrap();
+            assert_eq!(
+                terms.placement_request.unwrap().review_on,
+                next + Duration::days(7)
+            );
             (
                 talk.buying_club_id,
                 format!("{:?}", talk.current_offer),

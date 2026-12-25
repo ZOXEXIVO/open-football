@@ -332,6 +332,7 @@ impl LoanPromise {
             date,
             None,
             None,
+            None,
         )
     }
 
@@ -344,6 +345,7 @@ impl LoanPromise {
         until: NaiveDate,
         date: NaiveDate,
         request: Option<u32>,
+        prepared: Option<PlacementRequest>,
         report: Option<&LoanVisit>,
     ) -> Option<PersonalTermsOffer> {
         let parent = country.clubs.iter().find(|c| c.id == seller)?;
@@ -359,7 +361,9 @@ impl LoanPromise {
         {
             return None;
         }
-        let placement = PlacementRequest::of(parent, player_id);
+        // An invitation can be projected before the owner writes today's
+        // renewed request to the listing. Ordinary scans read the listing.
+        let placement = prepared.or_else(|| PlacementRequest::of(parent, player_id));
         let home = LoanFootballBoard::home(parent.teams.main(), player);
         let mut candidate = ArrivalCandidate::observed(player, date);
         candidate.access.parent_team = parent.teams.main().map(|t| t.id);
@@ -1867,7 +1871,7 @@ impl ArrivalProjection {
         if !Self::can_receive(country, club, candidate, offer, is_loan, foreign, term) {
             return false;
         }
-        Self::project_admitted(country, club, candidate, offer, is_loan, date, term)
+        Self::project_admitted(country, club, candidate, offer, is_loan, date, term, None)
     }
 
     /// Resolve a job after the caller has checked its exact registration term,
@@ -1880,6 +1884,7 @@ impl ArrivalProjection {
         is_loan: bool,
         date: NaiveDate,
         term: ArrivalTerm,
+        incumbents: Option<&ProjectionSquad>,
     ) -> bool {
         let buyer = club.id;
         if is_loan
@@ -1922,18 +1927,20 @@ impl ArrivalProjection {
             .personal_terms
             .as_ref()
             .and_then(|terms| terms.squad_status_promise);
-        let project = if is_loan {
-            Self::project_loan
-        } else {
-            Self::read_during
-        };
         let candidate = candidate.for_placement(
             offer
                 .personal_terms
                 .as_ref()
                 .and_then(|t| t.placement_request),
         );
-        let projection = project(country, buyer, candidate, brief, days, date);
+        let projection = if is_loan {
+            Self::project_loan(country, buyer, candidate, brief, days, date)
+        } else {
+            let assessed = Self::assessed_candidate(club, candidate, date);
+            Self::project_assessed(
+                country, buyer, assessed, brief, days, date, false, incumbents,
+            )
+        };
         let position = projection
             .as_ref()
             .map_or(candidate.position, |r| r.role.position);

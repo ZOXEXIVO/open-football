@@ -86,9 +86,11 @@ impl ReviewBudget {
         if comparable.is_empty() {
             return;
         }
-        comparable.sort_unstable();
         let offset = date.num_days_from_ce() as usize + club as usize + request as usize;
-        let (_, choice) = comparable[offset % comparable.len()];
+        // The pair of player id and rank is unique. Only today's one
+        // position in identity order matters, even for a crowded pool.
+        let today = offset % comparable.len();
+        let (_, choice) = *comparable.select_nth_unstable(today).1;
         ranked[slot..=choice].rotate_right(1);
     }
 }

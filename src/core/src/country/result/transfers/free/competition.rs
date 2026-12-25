@@ -420,7 +420,12 @@ impl GlobalFreeAgentSigning {
             return true;
         };
         let mut offer = TransferOffer::new(CurrencyValue::new(0.0, Currency::Usd), club.id, date);
-        offer.personal_terms = self.personal_terms();
+        // Recompute the job on today's squad. A permanent offer can pass
+        // the general checks without a projection if it promises no status.
+        offer.personal_terms = self.personal_terms().map(|mut terms| {
+            terms.playing_time = None;
+            terms
+        });
         let costs = offer.personal_terms.as_ref().map_or(0.0, |t| {
             f64::from(t.agent_fee.unwrap_or(0)) + f64::from(t.signing_bonus.unwrap_or(0))
         });
@@ -448,7 +453,7 @@ impl GlobalFreeAgentSigning {
             && offer.resolved_annual_wage().unwrap_or(0) == agreed.annual_wage
         {
             ArrivalProjection::project_admitted(
-                country, club, candidate, &mut offer, false, date, contract,
+                country, club, candidate, &mut offer, false, date, contract, None,
             )
         } else {
             ArrivalProjection::prepare(country, candidate, &mut offer, false, false, date)
@@ -457,8 +462,7 @@ impl GlobalFreeAgentSigning {
             && offer
                 .personal_terms
                 .as_ref()
-                .and_then(|t| t.squad_status_promise)
-                == promised
+                .is_some_and(|terms| terms.supports_pool_role(promised))
     }
 
     fn set_wage(&mut self, wage: u32) {
@@ -1008,6 +1012,52 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_backup_still_needs_playing_time_before_contact_and_at_settlement() {
+        let mut world = Offers::world();
+        let date = world.date.date();
+        let candidate = PoolAssessment::read(&world.free_agents[0], date);
+        let check = |country: &Country| {
+            let mut checks = Commitments::read(country);
+            let offer = Offers::offer(200, 20000, BuyerRoleFit::Backup);
+            let result = checks.check(
+                country,
+                country.club(200).unwrap(),
+                date,
+                candidate,
+                offer.personal_terms().unwrap(),
+                &offer.reason.key,
+                None,
+            );
+            assert!(!checks.contacted(200, candidate.id));
+            result
+        };
+        let mut backup = Offers::offer(200, 20000, BuyerRoleFit::Backup);
+        let mut place = check(world.country(2).unwrap()).unwrap();
+        let terms = backup.agreed_terms.as_mut().unwrap();
+        assert!(terms.squad_status_promise.is_none());
+        terms.arrival_assessment = Some(candidate);
+        terms.playing_time = place.playing_time.clone();
+        assert!(backup.viable(&world, date));
+
+        // The only goalkeeping shirt has since been fully committed.
+        // An old projection on the contract cannot supply the missing minutes.
+        place.playing_time.as_mut().unwrap().share = 1.0;
+        world
+            .country_mut(2)
+            .unwrap()
+            .transfer_market
+            .pool_arrivals
+            .insert((200, 13), place);
+        assert!(matches!(
+            check(world.country(2).unwrap()),
+            Err(FreeAgentBlockReason::SurplusOnArrival)
+        ));
+        assert!(!backup.viable(&world, date));
+        assert!(GlobalFreeAgentPool::settle_offers(&mut world, once(backup), date).is_empty());
+        assert!(world.free_agents.find(12).is_some());
     }
 
     #[test]

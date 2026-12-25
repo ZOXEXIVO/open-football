@@ -124,3 +124,31 @@ When a source loan names its own nonzero club as borrower, the loader SHALL disr
 
 - **WHEN** the only record places the player on loan from his club to itself with a future fee
 - **THEN** that club fields him once as an owned player and carries neither a borrower marker nor a buyout clause from that loan
+
+### Requirement: Staff can be retrieved by employing club independently of players
+
+The loader SHALL expose each staff record once under its recorded employer and support repeated employer lookups without scanning all staff. It SHALL preserve the existing enabled club filter. Staff presence, ID overlap and the `player_staff` flag SHALL leave player identity, registration, loan handling, deduplication and free-agent membership unchanged.
+
+#### Scenario: A staff ID also belongs to a player
+
+- **WHEN** a player on loan and a staff member at another club share an ID, with or without the player-staff flag
+- **THEN** the staff lookup by employer returns the appointment once and the player remains with the borrower under the original loan
+
+#### Scenario: A staff member has no matching player
+
+- **WHEN** a flagged staff record has no corresponding player
+- **THEN** the appointment remains available and no player is created
+
+#### Scenario: An employer is excluded
+
+- **WHEN** a club's Main league is disabled
+- **THEN** its appointments remain in the source collection and are absent from every playable club's roster
+
+### Requirement: The highest staff ID is available before world generation
+
+The loader SHALL expose the maximum staff ID across the entire document independently of the player maximum, including staff whose employers are filtered out. Empty staff input SHALL have no maximum.
+
+#### Scenario: The largest ID belongs to an excluded appointment
+
+- **WHEN** staff IDs 19 and 2000594431 are supplied and the second appointment belongs to an excluded club
+- **THEN** the highest supplied staff ID is 2000594431 regardless of the highest player ID

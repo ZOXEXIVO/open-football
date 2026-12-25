@@ -606,23 +606,27 @@ impl FreeAgentMarketPass {
         if market.max_signings_per_day == 0 {
             return;
         }
-        // Country ticks already share the pool. Leave a few clubs per
-        // job so a busy transfer window doesn't schedule each separately.
-        let boards: Vec<_> = country
-            .clubs
-            .par_iter()
-            .enumerate()
-            .with_min_len(4)
-            .filter_map(|(index, club)| Self::rank_club(country, index, club, market))
-            .collect();
-        for (buyer, requests) in boards {
-            for request in requests {
-                if state.signings.len() - state.emergency_signing_count
-                    >= market.max_signings_per_day
-                {
-                    return;
+        // Only a few requests can become direct signings each day. Keep
+        // several parallel jobs ready without ranking every remaining club
+        // once that limit is reached. Earlier bids change only the bidder's
+        // plan. Later clubs still rank against the same daily snapshot.
+        const BATCH: usize = 32;
+        for start in (0..country.clubs.len()).step_by(BATCH) {
+            let end = (start + BATCH).min(country.clubs.len());
+            let boards: Vec<_> = (start..end)
+                .into_par_iter()
+                .with_min_len(4)
+                .filter_map(|i| Self::rank_club(country, i, &country.clubs[i], market))
+                .collect();
+            for (buyer, requests) in boards {
+                for request in requests {
+                    Self::serve_request(country, &buyer, request, market, state);
+                    if state.signings.len() - state.emergency_signing_count
+                        >= market.max_signings_per_day
+                    {
+                        return;
+                    }
                 }
-                Self::serve_request(country, &buyer, request, market, state);
             }
         }
     }
@@ -1312,7 +1316,7 @@ impl FreeAgentMarketPass {
             return None;
         }
         let projected = offer.personal_terms?;
-        if projected.squad_status_promise != accepted_role {
+        if !projected.supports_pool_role(accepted_role) {
             return None;
         }
         country.transfer_market.pool_arrivals.insert(

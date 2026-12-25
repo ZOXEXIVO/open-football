@@ -198,18 +198,30 @@ recruitment meetings (with decisions and votes), known players, shadow reports, 
 - **AND** missing information in an older report is marked unknown
 
 ### Requirement: Team staff page
-The system SHALL provide, for a team, a roster of contracted staff grouped by department (management, coaching,
-scouting, medical, directors/other), plus a goalkeeping department panel when the club has one.
+
+The system SHALL provide a team roster of contracted staff grouped by department (management, coaching, scouting, medical, directors/other), plus a goalkeeping department panel when the club has one. Each member SHALL appear once under the department of their effective duties, with the localized original title for the current imported appointment. The name SHALL link to the staff profile in the current language.
 
 #### Scenario: Requesting the staff roster
+
 - **WHEN** a user requests the staff page for a team
-- **THEN** the system SHALL return every contracted staff member (excluding those without a position or marked
-  as free) grouped into department sections in a fixed department order, each with role, nationality, age,
-  contract end date and wage
+- **THEN** the system returns every contracted staff member excluding those without a position or marked as free, grouped into department sections in a fixed department order
+- **AND** each row shows role, nationality, age or an unknown indicator for an unrecorded birthday, contract end date and annual wage
 
 #### Scenario: No goalkeeping department reviewed yet
+
 - **WHEN** the club has not yet reviewed its goalkeeper room
-- **THEN** the system SHALL omit the goalkeeping panel from the page rather than showing an empty one
+- **THEN** the system omits the goalkeeping panel and leaves the staff roster available
+
+#### Scenario: A specialist shares game duties with another employee
+
+- **WHEN** a doctor and a physio work for the same squad
+- **THEN** the medical section shows both people with their different localized titles
+- **AND** each link opens the matching staff profile with the same title, annual pay and contract end date even if the ID occurs among players
+
+#### Scenario: A later appointment replaces the original job
+
+- **WHEN** an imported employee starts a different job through the simulation
+- **THEN** the current team's roster and both profile tabs display the new role and the person's staff ID remains unchanged
 
 ### Requirement: Staff roster ordering
 

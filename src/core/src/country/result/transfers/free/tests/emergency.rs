@@ -2893,8 +2893,16 @@ fn rival_clubs_claim_free_agents_in_the_same_order_across_workers() {
         })
         .collect();
     let trial = || {
-        let clubs = (0..16)
-            .map(MarketClearingFixtures::requesting_club)
+        // Leave the first batch without open requests. Later buyers must
+        // still use their original indices and draw in the same order.
+        let clubs = (0..48)
+            .map(|offset| {
+                let mut club = MarketClearingFixtures::requesting_club(offset);
+                if offset < 32 {
+                    club.transfer_plan.transfer_requests.clear();
+                }
+                club
+            })
             .collect();
         let mut country = EmergencyFillFixtures::country(clubs);
         let mut offered = Vec::new();

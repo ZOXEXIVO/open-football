@@ -463,10 +463,22 @@ struct ProjectedUse {
     equivalents: f64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Contest {
     Start,
     Rotate(f32),
     Cover,
+}
+
+/// One candidate in one shirt. Only integration, opposition and the
+/// pressure of the fixture change during a projected spell.
+struct ShirtChallenge {
+    id: u32,
+    world: i16,
+    developmental: bool,
+    level: Option<u8>,
+    score: f32,
+    settled: Option<(Range<u16>, u8, Contest)>,
 }
 
 impl ProjectedUse {
@@ -532,6 +544,7 @@ impl ProjectedShirt {
             reading
         };
         let challenger = self.challenger(candidate, reading);
+        let mut challenge = self.challenge(&candidate, profile, reading);
         let mut usage = ProjectedUse::default();
         let mut last = None;
         for (index, game) in games.dates.iter().enumerate() {
@@ -560,11 +573,13 @@ impl ProjectedShirt {
                     capacity
                 }
             };
+            if available == 0.0 {
+                continue;
+            }
             let selection = self.contest(
-                candidate,
+                &mut challenge,
                 profile,
                 climate,
-                reading,
                 Some(game.day),
                 game.day - days.start,
                 index as f32,
@@ -593,10 +608,9 @@ impl ProjectedShirt {
                     games.undated > 0,
                 );
                 let selection = self.contest(
-                    candidate,
+                    &mut challenge,
                     profile,
                     climate,
-                    reading,
                     None,
                     days.end - days.start,
                     f32::from(undated),
@@ -676,25 +690,12 @@ impl ProjectedShirt {
         share
     }
 
-    fn contest(
+    fn challenge(
         &self,
-        candidate: ArrivalCandidate,
+        candidate: &ArrivalCandidate,
         profile: &CoachProfile,
-        climate: &ShareClimate,
         reading: RoleAssessment,
-        day: Option<u16>,
-        elapsed: u16,
-        fixtures: f32,
-        pressure: f32,
-    ) -> Contest {
-        if self.position.is_goalkeeper() {
-            return Contest::Start;
-        }
-        let rivals = || {
-            self.competition
-                .iter()
-                .filter(|r| r.id != candidate.id && day.is_none_or(|d| r.available.contains(&d)))
-        };
+    ) -> ShirtChallenge {
         let assessment = reading.for_shirt();
         let level = match assessment {
             Some(r) if r.confidence >= 0.20 => Some(r.level.round() as u8),
@@ -705,8 +706,84 @@ impl ProjectedShirt {
             }
             _ => None,
         };
-        let band = ShirtAdmission::band(pressure);
-        if candidate.access.developmental
+        let (quality, form) = if assessment.is_some() {
+            ScoringEngine::role_quality(reading)
+        } else {
+            (f32::from(candidate.level) / 10.0 - 0.25, 0.0)
+        };
+        let fit = candidate.roles.level(self.position);
+        ShirtChallenge {
+            id: candidate.id,
+            world: candidate.record.world,
+            developmental: candidate.access.developmental,
+            level,
+            score: SlotScoreBreakdown::for_role(profile, quality, fit).total()
+                + form * 0.43
+                + candidate.record.reputation(profile),
+            settled: None,
+        }
+    }
+
+    fn contest(
+        &self,
+        challenge: &mut ShirtChallenge,
+        profile: &CoachProfile,
+        climate: &ShareClimate,
+        day: Option<u16>,
+        elapsed: u16,
+        fixtures: f32,
+        pressure: f32,
+    ) -> Contest {
+        if self.position.is_goalkeeper() {
+            return Contest::Start;
+        }
+        let band = if challenge.developmental {
+            ShirtAdmission::band(pressure)
+        } else {
+            0
+        };
+        // After both integration inputs reach their caps, a new verdict
+        // is needed only for a different pressure band or a roster change.
+        // Eligibility and reserved minutes are still checked per fixture.
+        let settled = day.filter(|_| elapsed >= 42 && fixtures >= 5.0);
+        if let Some(d) = settled
+            && let Some((range, old_band, role)) = &challenge.settled
+            && *old_band == band
+            && range.contains(&d)
+        {
+            return *role;
+        }
+        let role = self.verdict(challenge, profile, climate, day, elapsed, fixtures, band);
+        if let Some(d) = settled {
+            let until = self
+                .competition
+                .iter()
+                .flat_map(|r| [r.available.start, r.available.end])
+                .filter(|&boundary| boundary > d)
+                .min()
+                .unwrap_or(u16::MAX);
+            challenge.settled = Some((d..until, band, role));
+        }
+        role
+    }
+
+    fn verdict(
+        &self,
+        challenge: &ShirtChallenge,
+        profile: &CoachProfile,
+        climate: &ShareClimate,
+        day: Option<u16>,
+        elapsed: u16,
+        fixtures: f32,
+        band: u8,
+    ) -> Contest {
+        let rivals = || {
+            self.competition
+                .iter()
+                .filter(|r| r.id != challenge.id && day.is_none_or(|d| r.available.contains(&d)))
+        };
+        let level = challenge.level;
+        if challenge.developmental
             && !SeniorStandard::meets_standard(level, band, self.standard)
             && !level.is_some_and(|v| {
                 ShirtAdmission::competitive(
@@ -720,22 +797,13 @@ impl ProjectedShirt {
         {
             return Contest::Cover;
         }
-        let (quality, form) = if assessment.is_some() {
-            ScoringEngine::role_quality(reading)
-        } else {
-            (f32::from(candidate.level) / 10.0 - 0.25, 0.0)
-        };
-        let fit = candidate.roles.level(self.position);
         let settling = ScoringEngine::integration_cost(
-            candidate.record.world,
+            challenge.world,
             f32::from(elapsed).min(42.0),
             fixtures.min(5.0),
             profile,
         );
-        let score = SlotScoreBreakdown::for_role(profile, quality, fit).total()
-            + form * 0.43
-            + candidate.record.reputation(profile)
-            - settling;
+        let score = challenge.score - settling;
         let best = rivals()
             .filter(|r| r.assigned)
             .map(|r| r.score)
@@ -990,6 +1058,80 @@ mod tests {
     use super::*;
     use crate::PlayerPosition;
     use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
+
+    #[test]
+    fn settled_contests_still_follow_pressure_recoveries_and_departures() {
+        let team = TestTeam::new(1).build();
+        let climate = ShareClimate::ONE_COMPETITION;
+        let profile = CoachProfile::from_staff(team.staffs.head_coach());
+        let shirt = ProjectedShirt {
+            position: PlayerPositionType::DefenderRight,
+            duty: TacticalDuty::Defend,
+            slot: 0,
+            slots: 1,
+            standard: 120,
+            floor: 121,
+            competition: vec![ShirtCompetition {
+                id: 2,
+                available: 70..90,
+                score: f32::INFINITY,
+                level: Some(140),
+                assigned: true,
+            }],
+            lineups: Vec::new(),
+        };
+        let mut challenge = ShirtChallenge {
+            id: 1,
+            world: 1200,
+            developmental: true,
+            level: Some(105),
+            score: 10.0,
+            settled: None,
+        };
+        let games = [
+            (41, 5., 0.4),
+            (42, 4., 0.4),
+            (49, 5., 0.4),
+            (56, 6., 0.4),
+            (63, 7., 1.0),
+            (69, 8., 0.4),
+            (70, 9., 0.4),
+            (89, 10., 0.4),
+            (90, 11., 0.4),
+        ];
+        let roles = games.map(|(day, fixtures, pressure)| {
+            let fresh = shirt.verdict(
+                &challenge,
+                &profile,
+                &climate,
+                Some(day),
+                day,
+                fixtures,
+                ShirtAdmission::band(pressure),
+            );
+            let role = shirt.contest(
+                &mut challenge,
+                &profile,
+                &climate,
+                Some(day),
+                day,
+                fixtures,
+                pressure,
+            );
+            assert_eq!(role, fresh);
+            role
+        });
+        assert_eq!(roles[3], Contest::Start);
+        assert_eq!(roles[4], Contest::Cover);
+        assert_eq!(roles[5], Contest::Start);
+        assert_eq!(roles[6], Contest::Cover);
+        assert_eq!(roles[8], Contest::Start);
+        // Undated games assume that all rivals are available.
+        assert_eq!(
+            shirt.contest(&mut challenge, &profile, &climate, None, 100, 8., 0.4),
+            Contest::Cover
+        );
+    }
 
     #[test]
     fn admission_requires_evidence_at_the_actual_pressure_even_with_a_vacancy() {

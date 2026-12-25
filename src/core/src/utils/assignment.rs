@@ -13,6 +13,88 @@ impl SlotAssignment {
     /// others are placed around him. Returns, for each slot, the candidate
     /// placed there.
     pub fn solve(scores: &[f32], slots: usize, must_place: &[bool]) -> Vec<Option<usize>> {
+        // The usual formation has ten outfield shirts. Retaining its score
+        // rows makes the inner loop a contiguous add and maximum. Limit the
+        // scratch space and leave non-finite arithmetic to the general DP.
+        if slots == 10
+            && (1..=64).contains(&must_place.len())
+            && scores[..must_place.len() * 10]
+                .iter()
+                .all(|v| v.abs() < f32::MAX / 16.0)
+        {
+            return Self::outfield(scores, must_place);
+        }
+        Self::general(scores, slots, must_place)
+    }
+
+    fn outfield(scores: &[f32], required: &[bool]) -> Vec<Option<usize>> {
+        let n = required.len();
+        let mut table = vec![[f32::NEG_INFINITY; 1024]; n + 1];
+        table[0][0] = 0.0;
+        for (i, row) in scores.as_chunks::<10>().0.iter().take(n).enumerate() {
+            let (done, rest) = table.split_at_mut(i + 1);
+            let prev = &done[i];
+            let next = &mut rest[0];
+            // With ten or fewer candidates every one must be assigned.
+            if n > 10 && !required[i] {
+                *next = *prev;
+            }
+            Self::advance::<1>(prev, next, row[0]);
+            Self::advance::<2>(prev, next, row[1]);
+            Self::advance::<4>(prev, next, row[2]);
+            Self::advance::<8>(prev, next, row[3]);
+            Self::advance::<16>(prev, next, row[4]);
+            Self::advance::<32>(prev, next, row[5]);
+            Self::advance::<64>(prev, next, row[6]);
+            Self::advance::<128>(prev, next, row[7]);
+            Self::advance::<256>(prev, next, row[8]);
+            Self::advance::<512>(prev, next, row[9]);
+        }
+
+        let mut assigned = vec![None; 10];
+        let last = &table[n];
+        let mut mask = if n >= 10 {
+            1023
+        } else {
+            (0..1024usize)
+                .filter(|m| m.count_ones() == n as u32)
+                .max_by(|a, b| last[*a].total_cmp(&last[*b]))
+                .unwrap()
+        };
+        if !last[mask].is_finite() {
+            return assigned;
+        }
+        // Recreate just the winning path using the same f32 additions.
+        // A placement beats a skip on a tie, then the higher shirt wins.
+        for i in (0..n).rev() {
+            for slot in (0..10).rev() {
+                let bit = 1 << slot;
+                if mask & bit != 0
+                    && table[i][mask ^ bit] + scores[i * 10 + slot] == table[i + 1][mask]
+                {
+                    assigned[slot] = Some(i);
+                    mask ^= bit;
+                    break;
+                }
+            }
+        }
+        assigned
+    }
+
+    /// Each half-block has a compile-time width so the compiler can
+    /// vectorize the independent transitions without scattering choices.
+    #[inline]
+    fn advance<const BIT: usize>(prev: &[f32; 1024], next: &mut [f32; 1024], score: f32) {
+        for base in (0..1024).step_by(BIT * 2) {
+            for i in 0..BIT {
+                let v = prev[base + i] + score;
+                let best = &mut next[base + BIT + i];
+                *best = if v >= *best { v } else { *best };
+            }
+        }
+    }
+
+    fn general(scores: &[f32], slots: usize, must_place: &[bool]) -> Vec<Option<usize>> {
         let candidates = must_place.len();
         if slots == 0 || candidates == 0 {
             return vec![None; slots];
@@ -102,6 +184,38 @@ impl SlotAssignment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ten_shirts_match_the_general_assignment_including_ties_and_pins() {
+        let mut state = 0x7f31_2a93u32;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state
+        };
+        for n in [1, 3, 5, 9, 10, 11, 17, 26, 40, 64] {
+            for case in 0..8 {
+                let required: Vec<_> = (0..n)
+                    .map(|_| case == 1 || case > 2 && next().is_multiple_of(5))
+                    .collect();
+                let scores: Vec<_> = (0..n * 10)
+                    .map(|_| match case {
+                        0 | 1 => 4.0,
+                        2 => (next() % 5) as f32,
+                        3 => (next() as i32 as f32) * 0.00001,
+                        _ if !next().is_multiple_of(3) => -10_000.0,
+                        _ => (next() % 100_000) as f32 * 0.001,
+                    })
+                    .collect();
+                assert_eq!(
+                    SlotAssignment::solve(&scores, 10, &required),
+                    SlotAssignment::general(&scores, 10, &required),
+                    "players {n}, case {case}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn it_takes_the_best_total_not_each_slots_best_man() {

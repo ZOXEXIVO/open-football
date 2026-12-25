@@ -5,6 +5,7 @@ use crate::club::player::training::PlayerTraining;
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::{FootballObserver, RoleAssessment};
 use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::{Player, TrainingType};
 use chrono::NaiveDate;
 
@@ -22,9 +23,10 @@ impl PoolAssessment {
         let Some(spell) = player.free_agent_state() else {
             return candidate;
         };
-        // Stagger the open sessions across a fortnight. Re-reading the same
-        // demonstration across markets and at settlement consumes no draws.
-        if (date - spell.free_since).num_days() < 1 + i64::from(player.id % 14) {
+        // Allow time to arrange a session after release. Clubs can act on
+        // existing match reports immediately. All buyers see the same date.
+        let session_day = 3 + i64::from(player.id % 12);
+        if (date - spell.free_since).num_days() < session_day {
             return candidate;
         }
         let duty = TacticalDuty::for_shirt(candidate.position, None);
@@ -42,7 +44,11 @@ impl PoolAssessment {
             duty,
             FootballObserver::Public,
         ) {
-            candidate.level = reading.level.round() as u8;
+            // A single drill is weak evidence. Price its uncertainty in the
+            // same way as other immediate recruitment, without projecting growth.
+            candidate.level = RecruitmentHorizon::Immediate
+                .score(Some(reading), None)
+                .round() as u8;
         }
         candidate
     }
@@ -56,6 +62,32 @@ mod tests {
     use crate::transfers::tests::kit::TestPlayer;
     use crate::utils::random::engine::RandomEngine;
     use chrono::Duration;
+
+    #[test]
+    fn a_single_session_carries_the_usual_uncertainty_about_readiness() {
+        let start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        for (id, day) in [(72, 3), (83, 14)] {
+            let mut player = TestPlayer::new(id)
+                .ability(108)
+                .skills_match_ability()
+                .build();
+            player.ensure_free_agent_state(start, 4500);
+            let session = start + Duration::days(day);
+            let before = PoolAssessment::read(&player, session.pred_opt().unwrap());
+            assert_eq!(before.level, 0);
+            let raw = RoleAssessment::drill(
+                PlayerTraining::drill_execution(&player, &TrainingType::Shooting),
+                id,
+                before.position,
+                TacticalDuty::Attack,
+                FootballObserver::Public,
+            )
+            .unwrap();
+            let assessed = PoolAssessment::read(&player, session);
+            assert!(assessed.level > 0 && assessed.level < raw.level.round() as u8);
+            assert_eq!(assessed.level, PoolAssessment::read(&player, session).level);
+        }
+    }
 
     #[test]
     fn one_drill_is_not_a_match_or_a_projection() {

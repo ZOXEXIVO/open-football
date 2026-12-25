@@ -112,7 +112,29 @@ impl Season {
         );
     }
 
-    fn world(start: NaiveDate, mode: &str) -> SimulatorData {
+    fn generate(country: Option<&str>) -> SimulatorData {
+        let mut data = DatabaseLoader::load();
+        let Some(code) = country else {
+            return DatabaseGenerator::generate(&data);
+        };
+        data.countries.retain(|c| c.code == code);
+        assert_eq!(data.countries.len(), 1, "Unknown country {code}");
+        let id = data.countries[0].id;
+        let mut world = DatabaseGenerator::generate(&data);
+        assert!(!world.country(id).unwrap().clubs.is_empty());
+        // The generator imports the entire unattached population even for
+        // a single league. Keep domestic players in their original order.
+        world.free_agents = world
+            .free_agents
+            .iter()
+            .filter(|player| player.country_id == id)
+            .cloned()
+            .collect::<Vec<_>>()
+            .into();
+        world
+    }
+
+    fn world(start: NaiveDate, mode: &str, country: Option<&str>) -> SimulatorData {
         let seeded = matches!(mode, "recruitment" | "control");
         assert!(seeded || matches!(mode, "timing" | "profile"));
         ThreadPoolBuilder::new()
@@ -133,76 +155,89 @@ impl Season {
             PoolEvent::enable();
         }
         println!(
-            "mode={mode} seed=17 rayon={} lanes={:?} match=16",
+            "mode={mode} seed=17 rayon={} lanes={:?} match=16 scope={}",
             current_num_threads(),
-            CountryWorkers::count()
+            CountryWorkers::count(),
+            country.unwrap_or("world")
         );
         ThreadPoolBuilder::new()
             .num_threads(1)
             .build()
             .unwrap()
-            .install(|| DatabaseGenerator::generate(&DatabaseLoader::load()))
+            .install(|| Self::generate(country))
+    }
+
+    async fn run(country: Option<&str>) {
+        let mode = var("FA_MODE").unwrap_or_else(|_| "recruitment".into());
+        let path =
+            var("FA_OUT").map_or_else(|_| PathBuf::from("target/free-agents"), PathBuf::from);
+        create_dir_all(&path).unwrap();
+        let days = var("FA_DAYS").map_or(1096, |s| s.parse::<usize>().unwrap());
+        assert!((1..=1096).contains(&days));
+        let start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let mut world = Season::world(start, &mode, country);
+        assert_eq!(world.date.date(), start);
+        Season::signature(&world);
+        let mut census = (mode == "recruitment").then(|| Census::open(&world, &path));
+        let mut system = System::new().unwrap();
+        let mut year = Season::default();
+        let mut all = Season::default();
+        for day in 1..=days {
+            let date = world.date.date();
+            year.player_days += world.free_agents.len();
+            let clock = Instant::now();
+            let result = FootballSimulator::simulate(&mut world).await;
+            year.ticks.push(clock.elapsed().as_secs_f64());
+            assert_eq!(result.panicked_continents, 0, "{date}");
+            let through = world.date.date();
+            assert_eq!(through, date.succ_opt().unwrap());
+            year.matches += result.match_results.len();
+            if let Some(census) = &mut census {
+                census.tick(&world, date, day, &result.match_results);
+            }
+            let anniversary = (through.month(), through.day()) == (8, 1) || day == days;
+            if day % 7 == 0 || day == 1 || anniversary {
+                year.sample(&mut system);
+            }
+            if day % 30 == 0 || day == 1 {
+                println!(
+                    "day={day} date={through} pool={} seconds={:.2}",
+                    world.free_agents.len(),
+                    year.ticks.iter().sum::<f64>()
+                );
+            }
+            if anniversary {
+                PerformanceProfiler::report(&through.to_string());
+                if let Some(census) = &mut census {
+                    census.report(&world, day, &path);
+                }
+                year.print("season", through);
+                all.ticks.append(&mut year.ticks);
+                all.matches += year.matches;
+                all.peak = all.peak.max(year.peak);
+                all.player_days += year.player_days;
+                year = Season::default();
+            }
+        }
+        assert_eq!(all.ticks.len(), days);
+        if days == 1096 {
+            assert_eq!(world.date.date(), start.with_year(2029).unwrap());
+        }
+        all.print("total", world.date.date());
+        Season::signature(&world);
+        println!("next_draw={}", RandomEngine::gen_f64());
     }
 }
 
 #[tokio::test]
 #[ignore = "three seasons of the shipped world, run each configuration in a fresh process"]
 async fn three_seasons() {
-    let mode = var("FA_MODE").unwrap_or_else(|_| "recruitment".into());
-    let path = var("FA_OUT").map_or_else(|_| PathBuf::from("target/free-agents"), PathBuf::from);
-    create_dir_all(&path).unwrap();
-    let days = var("FA_DAYS").map_or(1096, |s| s.parse::<usize>().unwrap());
-    assert!((1..=1096).contains(&days));
-    let start = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
-    let mut world = Season::world(start, &mode);
-    assert_eq!(world.date.date(), start);
-    Season::signature(&world);
-    let mut census = (mode == "recruitment").then(|| Census::open(&world, &path));
-    let mut system = System::new().unwrap();
-    let mut year = Season::default();
-    let mut all = Season::default();
-    for day in 1..=days {
-        let date = world.date.date();
-        year.player_days += world.free_agents.len();
-        let clock = Instant::now();
-        let result = FootballSimulator::simulate(&mut world).await;
-        year.ticks.push(clock.elapsed().as_secs_f64());
-        assert_eq!(result.panicked_continents, 0, "{date}");
-        let through = world.date.date();
-        assert_eq!(through, date.succ_opt().unwrap());
-        year.matches += result.match_results.len();
-        if let Some(census) = &mut census {
-            census.tick(&world, date, day, &result.match_results);
-        }
-        let anniversary = (through.month(), through.day()) == (8, 1) || day == days;
-        if day % 7 == 0 || day == 1 || anniversary {
-            year.sample(&mut system);
-        }
-        if day % 30 == 0 || day == 1 {
-            println!(
-                "day={day} date={through} pool={} seconds={:.2}",
-                world.free_agents.len(),
-                year.ticks.iter().sum::<f64>()
-            );
-        }
-        if anniversary {
-            PerformanceProfiler::report(&through.to_string());
-            if let Some(census) = &mut census {
-                census.report(&world, day, &path);
-            }
-            year.print("season", through);
-            all.ticks.append(&mut year.ticks);
-            all.matches += year.matches;
-            all.peak = all.peak.max(year.peak);
-            all.player_days += year.player_days;
-            year = Season::default();
-        }
-    }
-    assert_eq!(all.ticks.len(), days);
-    if days == 1096 {
-        assert_eq!(world.date.date(), start.with_year(2029).unwrap());
-    }
-    all.print("total", world.date.date());
-    Season::signature(&world);
-    println!("next_draw={}", RandomEngine::gen_f64());
+    Season::run(None).await;
+}
+
+#[tokio::test]
+#[ignore = "short domestic sample for checking annual reports in a fresh process"]
+async fn domestic_sample() {
+    let country = var("FA_COUNTRY").expect("FA_COUNTRY must identify the sample");
+    Season::run(Some(&country)).await;
 }

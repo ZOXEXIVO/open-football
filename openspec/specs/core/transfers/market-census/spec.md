@@ -266,3 +266,49 @@ For each owner, player and registration period the report SHALL distinguish the 
 - **WHEN** a candidate build registers more loans but fewer previously blocked keepers play, or removes credible opportunities for other players
 - **THEN** the matched report exposes those losses alongside gains, with counts and denominators by seed, position, arrival route, market and funding
 - **AND** a change in observers or worker count leaves decisions, finances, team sheets and random draws unchanged
+
+### Requirement: The market census follows each spell without a club
+
+An opt-in report SHALL follow players already unattached at opening and subsequent entrants, including those with no interest. It SHALL distinguish a known release from first observation, a review from a concrete offer, distinct offering clubs from repeated contacts, and club checks from player decisions. It SHALL record the first offer date, route, known obstacles, terms, refusals, outstanding talks and final disposition. A successful placement SHALL require a completed registration from the pool. Observation SHALL preserve decisions and random draws.
+
+#### Scenario: An imported player has no recorded release
+
+- **WHEN** a player enters the opening pool without a reliable release date and receives no offer for the next 90 days
+- **THEN** the report shows 90 observed days without an offer, an unknown prior duration and zero offering clubs
+- **AND** it distinguishes a lack of reachable jobs from known failed checks and missing evidence
+
+#### Scenario: Two clubs approach on the same day
+
+- **WHEN** one club reviews a player three times and revises its proposal, a second club offers terms the same day and the player joins the second club
+- **THEN** the report counts two distinct offering clubs, one first-offer date and one registration
+- **AND** it identifies the winning route and terms without counting the other club's proposal as a second placement
+
+#### Scenario: The player becomes available again
+
+- **WHEN** a signed player is released again and later retires from the pool
+- **THEN** his two spells show one registration and one retirement, each against its own entry
+- **AND** pre-contracts, same-day domestic moves before pool entry and other zero-fee moves stay separate
+
+#### Scenario: Observation is switched off
+
+- **WHEN** the same seeded fixture runs with observation enabled and disabled
+- **THEN** its offers, decisions, contracts, finances, registrations and next random draw agree
+
+### Requirement: A comparison shows both recruitment and the cost of processing it
+
+For matched three-season runs the report SHALL identify the build, opening population, data, dates, seed, match mode and worker configuration. It SHALL give counts and denominators for first offers within 90 days, registrations within 365 days and spells still open after 365 and 730 days. It SHALL separate retirement, unknown exits and incomplete follow-up. It SHALL show each season and the complete run, including elapsed simulation time, CPU time, measured parallel activity and time spent processing the market.
+
+#### Scenario: The pool shrinks because players retire
+
+- **WHEN** more players retire and the same number find clubs in two otherwise comparable cohorts
+- **THEN** the report shows the extra retirements separately and gives no additional placement credit
+
+#### Scenario: The simulation ends mid-search
+
+- **WHEN** a player enters with 100 days left in the run and remains unsigned
+- **THEN** he contributes to the 90-day comparison and is shown as incomplete at both longer horizons
+
+#### Scenario: Parallel work narrows late in the simulation
+
+- **WHEN** the revised market finishes in similar total time but uses fewer busy cores during country processing in the third season
+- **THEN** the comparison exposes that season's change in parallel activity alongside throughput, market workload and time in serial settlement
