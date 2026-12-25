@@ -225,109 +225,111 @@ impl FreeAgentNegotiationStager {
     }
     pub(super) fn stage(
         country: &mut Country,
-        actions: Vec<DepthNegotiationAction>,
+        action: DepthNegotiationAction,
         date: NaiveDate,
         global_offered_ids: &mut Vec<u32>,
-    ) {
-        for action in actions {
-            let mut offer = TransferOffer::new(
-                CurrencyValue::new(0.0, Currency::Usd),
-                action.to_club_id,
-                date,
-            )
-            .with_personal_terms(action.terms.for_request(&action.reason));
-            ArrivalProjection::offer_requested_team(country, &mut offer, Some(action.request_id));
-            let mandate = ArrivalProjection::free_mandate(
+    ) -> bool {
+        let mut offer = TransferOffer::new(
+            CurrencyValue::new(0.0, Currency::Usd),
+            action.to_club_id,
+            date,
+        )
+        .with_personal_terms(action.terms.for_request(&action.reason));
+        ArrivalProjection::offer_requested_team(country, &mut offer, Some(action.request_id));
+        let mandate = ArrivalProjection::free_mandate(
+            country,
+            action.to_club_id,
+            action.observed,
+            &action.reason.key,
+            Some(action.request_id),
+            date,
+        );
+        let mandate = if let Some(original) = mandate {
+            let Some(assessed) = ArrivalProjection::project_prospect(
                 country,
-                action.to_club_id,
                 action.observed,
-                &action.reason.key,
-                Some(action.request_id),
+                &offer,
+                original,
                 date,
-            );
-            let mandate = if let Some(original) = mandate {
-                let Some(assessed) = ArrivalProjection::project_prospect(
-                    country,
-                    action.observed,
-                    &offer,
-                    original,
-                    date,
-                ) else {
-                    continue;
-                };
-                Some(assessed)
-            } else {
-                None
+            ) else {
+                return false;
             };
-            if !ArrivalProjection::prepare(country, action.observed, &mut offer, false, false, date)
-            {
-                continue;
-            }
-            let Some(neg_id) = Self::open(country, &action, offer, date) else {
-                continue;
-            };
-            if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
-                // No fee to negotiate — the player's decision is the
-                // only open question, so skip straight to his phase.
-                negotiation.advance_to_personal_terms(date);
-                negotiation.open_salary_at(action.terms.annual_wage);
-                // The staged wage was priced through the free-agent market
-                // chain (role, decay, desperation) — it IS the reservation,
-                // so the resolution-side wage check scores it at par
-                // instead of skipping the money question entirely.
-                negotiation.staged_reservation_wage = Some(action.terms.annual_wage);
-                if action.is_global_pool {
-                    let wage = action.terms.annual_wage as f64;
-                    negotiation.staged_stance = Some(PlayerStance {
-                        level_floor: action.level_floor,
-                        ..PlayerStance::from_terms(
-                            action.player_age,
-                            action.player_ambition,
-                            wage,
-                            wage,
-                        )
-                    });
-                }
-                negotiation.negotiator_staff_id = action.negotiator_staff_id;
-                negotiation.mandate = mandate;
-                negotiation.reason = action.reason.clone();
-                negotiation.player_name = action.player_name.clone();
-                negotiation.selling_club_name = action.from_club_name.clone();
-                negotiation.buying_league_reputation = action.buying_league_reputation;
-                negotiation.free_agent_arrival = Some(action.arrival);
-                negotiation.target_nationality = Some(action.observed.nationality);
-            }
-
-            if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.to_club_id) {
-                let plan = &mut club.transfer_plan;
-                plan.record_appearance_interest(
-                    action.player_id,
-                    date,
-                    InterestStage::Offer,
-                    action.evidence.as_ref(),
-                );
-                plan.pursue_free_agent(action.request_id, action.player_id);
-                if let Some(request) = plan
-                    .transfer_requests
-                    .iter_mut()
-                    .find(|r| r.id == action.request_id)
-                {
-                    request.status = TransferRequestStatus::Negotiating;
-                }
-                plan.active_negotiation_count += 1;
-            }
-
-            // The player has now received a concrete negotiated offer
-            // — bump the pool-side 30-day window counter. Rejection is
-            // tracked later by `resolve_personal_terms` if he declines.
-            if action.is_global_pool {
-                global_offered_ids.push(action.player_id);
-            }
-
-            debug!(
-                "Depth free-agent negotiation staged: club {} → player {} (request {}, wage {})",
-                action.to_club_id, action.player_id, action.request_id, action.terms.annual_wage
-            );
+            Some(assessed)
+        } else {
+            None
+        };
+        if !ArrivalProjection::prepare(country, action.observed, &mut offer, false, false, date) {
+            return false;
         }
+        let Some(neg_id) = Self::open(country, &action, offer, date) else {
+            return false;
+        };
+        if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
+            // No fee to negotiate — the player's decision is the
+            // only open question, so skip straight to his phase.
+            negotiation.advance_to_personal_terms(date);
+            negotiation.open_salary_at(action.terms.annual_wage);
+            // The staged wage was priced through the free-agent market
+            // chain (role, decay, desperation) — it IS the reservation,
+            // so the resolution-side wage check scores it at par
+            // instead of skipping the money question entirely.
+            negotiation.staged_reservation_wage = Some(action.terms.annual_wage);
+            if action.is_global_pool {
+                let wage = action.terms.annual_wage as f64;
+                negotiation.staged_stance = Some(PlayerStance {
+                    level_floor: action.level_floor,
+                    ..PlayerStance::from_terms(
+                        action.player_age,
+                        action.player_ambition,
+                        wage,
+                        wage,
+                    )
+                });
+            }
+            negotiation.negotiator_staff_id = action.negotiator_staff_id;
+            negotiation.mandate = mandate;
+            negotiation.reason = action.reason.clone();
+            negotiation.player_name = action.player_name.clone();
+            negotiation.selling_club_name = action.from_club_name.clone();
+            negotiation.buying_league_reputation = action.buying_league_reputation;
+            negotiation.free_agent_arrival = Some(action.arrival);
+            negotiation.target_nationality = Some(action.observed.nationality);
+        }
+
+        if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.to_club_id) {
+            let plan = &mut club.transfer_plan;
+            plan.record_appearance_interest(
+                action.player_id,
+                date,
+                InterestStage::Offer,
+                action.evidence.as_ref(),
+            );
+            plan.pursue_free_agent(action.request_id, action.player_id);
+            if let Some(request) = plan
+                .transfer_requests
+                .iter_mut()
+                .find(|r| r.id == action.request_id)
+            {
+                request.status = TransferRequestStatus::Negotiating;
+            }
+            plan.active_negotiation_count += 1;
+        }
+
+        // The player has now received a concrete negotiated offer
+        // — bump the pool-side 30-day window counter. Rejection is
+        // tracked later by `resolve_personal_terms` if he declines.
+        if action.is_global_pool {
+            #[cfg(feature = "career-census")]
+            action
+                .terms
+                .observe(action.player_id, action.to_club_id, "staged");
+            global_offered_ids.push(action.player_id);
+        }
+
+        debug!(
+            "Depth free-agent negotiation staged: club {} → player {} (request {}, wage {})",
+            action.to_club_id, action.player_id, action.request_id, action.terms.annual_wage
+        );
+        true
     }
 }

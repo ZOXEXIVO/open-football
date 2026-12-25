@@ -9,8 +9,8 @@ pub(crate) use awards::ContinentAwardOutcome;
 pub use types::*;
 
 use crate::SimulationResult;
-use crate::country::CountryResult;
 use crate::country::result::transfers::TransferTail;
+use crate::country::{CountryResult, LoanReturnChecks};
 use crate::r#match::MatchResult;
 use crate::utils::PerformanceProfiler;
 use crate::world::SimulatorData;
@@ -47,15 +47,16 @@ impl ContinentResult {
     }
 
     pub(crate) fn process(
-        self,
+        mut self,
         data: &mut SimulatorData,
         result: &mut SimulationResult,
+        loan_checks: &LoanReturnChecks,
     ) -> Vec<TransferTail> {
         let current_date = data.date.date();
 
         let stage = PerformanceProfiler::stage_scope("drain_national_results", 1);
-        for match_result in &self.national_match_results {
-            data.match_store.push(match_result.clone(), current_date);
+        for match_result in self.national_match_results.drain(..) {
+            data.match_store.push(match_result, current_date);
         }
         drop(stage);
 
@@ -91,7 +92,7 @@ impl ContinentResult {
             .into_iter()
             .filter_map(|country_result| {
                 PerformanceProfiler::stage("drain_country", 1, || {
-                    country_result.process(data, result)
+                    country_result.process(data, result, loan_checks)
                 })
             })
             .collect()

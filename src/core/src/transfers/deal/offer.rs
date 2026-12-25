@@ -155,6 +155,11 @@ pub struct PersonalTermsOffer {
 }
 
 impl PersonalTermsOffer {
+    pub(crate) fn signing_costs(&self) -> f64 {
+        f64::from(self.agent_fee.unwrap_or_default())
+            + f64::from(self.signing_bonus.unwrap_or_default())
+    }
+
     pub(crate) fn honours_retention(&self, fee: f64, clauses: &[TransferClause]) -> bool {
         !self.full_retention
             || (fee == 0.

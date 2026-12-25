@@ -3,11 +3,12 @@ use super::*;
 use crate::club::player::happiness::Arrival;
 use crate::club::player::language::LanguageProfile;
 use crate::club::player::mind::observation::CareerComparison;
-use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::deal::offer::TransferOffer;
 use crate::transfers::deal::{NegotiationPhase, NegotiationStatus, TransferNegotiation};
 use crate::transfers::gate::stance::OfferViewBuilder;
+use crate::utils::PerformanceProfiler;
 use std::cmp::Ordering;
+use std::mem::take;
 
 #[derive(Clone, Copy)]
 pub(crate) struct FreeAgentQuote {
@@ -375,6 +376,16 @@ impl GlobalFreeAgentSigning {
     }
 
     fn viable_in(&self, country: &Country, player: &Player, date: NaiveDate) -> bool {
+        self.fits(country, player, date, PoolAssessment::read(player, date))
+    }
+
+    fn fits(
+        &self,
+        country: &Country,
+        player: &Player,
+        date: NaiveDate,
+        candidate: ArrivalCandidate,
+    ) -> bool {
         if self
             .terms
             .is_some_and(|t| t.annual_wage == 0 || t.contract_years == 0)
@@ -398,7 +409,7 @@ impl GlobalFreeAgentSigning {
             .is_none()
             && !fit.is_emergency()
             && fit.would_be_surplus(
-                AbilityEstimator::level_on(player, date),
+                candidate.level,
                 PotentialEstimator::observable_ceiling(player, date),
                 player.age(date),
             )
@@ -413,6 +424,7 @@ impl GlobalFreeAgentSigning {
         let costs = offer.personal_terms.as_ref().map_or(0.0, |t| {
             f64::from(t.agent_fee.unwrap_or(0)) + f64::from(t.signing_bonus.unwrap_or(0))
         });
+        let term = ArrivalTerm::permanent(date, agreed.contract_years);
         if !ClubView::can_reserve_offer_during(
             country,
             club.id,
@@ -420,7 +432,7 @@ impl GlobalFreeAgentSigning {
             Some(player.country_id),
             costs,
             agreed.annual_wage,
-            ArrivalTerm::permanent(date, agreed.contract_years),
+            term,
             offer.youth_team(),
         ) {
             return false;
@@ -429,18 +441,24 @@ impl GlobalFreeAgentSigning {
             .personal_terms
             .as_ref()
             .and_then(|t| t.squad_status_promise);
-        ArrivalProjection::prepare(
-            country,
-            ArrivalCandidate::observed(player, date),
-            &mut offer,
-            false,
-            false,
-            date,
-        ) && offer
-            .personal_terms
-            .as_ref()
-            .and_then(|t| t.squad_status_promise)
-            == promised
+        // The check above already admits this free transfer, including
+        // signing costs. A separately negotiated contract can differ.
+        let contract = ArrivalTerm::offer(&offer, false, date);
+        let projected = if term.end == contract.end
+            && offer.resolved_annual_wage().unwrap_or(0) == agreed.annual_wage
+        {
+            ArrivalProjection::project_admitted(
+                country, club, candidate, &mut offer, false, date, contract,
+            )
+        } else {
+            ArrivalProjection::prepare(country, candidate, &mut offer, false, false, date)
+        };
+        projected
+            && offer
+                .personal_terms
+                .as_ref()
+                .and_then(|t| t.squad_status_promise)
+                == promised
     }
 
     fn set_wage(&mut self, wage: u32) {
@@ -502,6 +520,49 @@ impl GlobalFreeAgentSigning {
     }
 }
 
+struct ReviewedOffer {
+    offer: GlobalFreeAgentSigning,
+    quote: Option<FreeAgentQuote>,
+    viable: bool,
+}
+
+struct OfferReview {
+    ranked: Vec<ReviewedOffer>,
+    waits_for: Vec<u32>,
+    choices: Vec<FreeAgentQuote>,
+}
+
+/// A club competes with the best offer from a different club. Keeping the
+/// top two distinct clubs avoids rescanning every bid for each counter.
+struct RivalOffers<'a> {
+    first: Option<&'a FreeAgentQuote>,
+    other: Option<&'a FreeAgentQuote>,
+}
+
+impl<'a> RivalOffers<'a> {
+    fn rank(
+        quotes: &'a [FreeAgentQuote],
+        ambition: f32,
+        wage: u32,
+        search: Option<JobSearch>,
+        include_agreed: bool,
+    ) -> Self {
+        let best = |exclude: Option<u32>| {
+            quotes
+                .iter()
+                .filter(|q| Some(q.club) != exclude && (include_agreed || !q.agreed))
+                .max_by(|a, b| a.compare(**b, ambition, wage, search))
+        };
+        let first = best(None);
+        let other = first.and_then(|q| best(Some(q.club)));
+        Self { first, other }
+    }
+
+    fn against(&self, club: u32) -> Option<&FreeAgentQuote> {
+        self.first.filter(|q| q.club != club).or(self.other)
+    }
+}
+
 impl GlobalFreeAgentPool {
     pub(crate) fn settle_offers(
         data: &mut SimulatorData,
@@ -524,86 +585,208 @@ impl GlobalFreeAgentPool {
         if groups.is_empty() {
             return signed;
         }
-        let outstanding = FreeAgentQuote::open_quotes(data, date, Some(&by_player));
-        for mut offers in groups {
-            let rivals = outstanding
-                .get(&offers[0].player_id)
-                .map_or(&[][..], Vec::as_slice);
-            let (waits_for, mut choices) = Self::compare_offers(data, date, &mut offers, rivals);
-            for offer in offers {
-                if !waits_for.contains(&offer.buying_club_id)
-                    && offer.viable(data, date)
-                    && Self::execute_signing(data, &offer, date, &choices)
-                {
-                    signed.push(offer.player_id);
-                } else {
-                    choices.retain(|q| q.club != offer.buying_club_id);
-                    Self::close_offer(data, &offer);
+        let outstanding = PerformanceProfiler::stage("pool_open_quotes", 3, || {
+            FreeAgentQuote::open_quotes(data, date, Some(&by_player))
+        });
+        let mut remaining = groups.as_mut_slice();
+        while !remaining.is_empty() {
+            let count = Self::independent_groups(remaining);
+            let (batch, later) = remaining.split_at_mut(count);
+            let review = |group: &mut Vec<GlobalFreeAgentSigning>| {
+                let _scope = PerformanceProfiler::stage_scope("pool_review", 3);
+                let rivals = outstanding
+                    .get(&group[0].player_id)
+                    .map_or(&[][..], Vec::as_slice);
+                Self::compare_offers(data, date, take(group), rivals)
+            };
+            if let [group] = batch {
+                let decision = review(group);
+                Self::settle_player(data, date, decision, None, &mut signed);
+            } else {
+                let decisions: Vec<_> = batch.par_iter_mut().map(review).collect();
+                let prepared = Self::first_choices(data, date, &decisions);
+                for (decision, first) in decisions.into_iter().zip(prepared) {
+                    Self::settle_player(data, date, decision, first, &mut signed);
                 }
             }
+            remaining = later;
         }
         signed
+    }
+
+    /// A registration or a failed bid can release budget and squad places.
+    /// Stop before the first player whose buyer could see such a change.
+    fn independent_groups(groups: &[Vec<GlobalFreeAgentSigning>]) -> usize {
+        if groups.len() < 2 || !CareerComparison::enabled() {
+            return groups.len().min(1);
+        }
+        let mut buyers = FxHashSet::default();
+        for (i, group) in groups.iter().enumerate() {
+            if group.iter().any(|o| buyers.contains(&o.buying_club_id)) {
+                return i;
+            }
+            buyers.extend(group.iter().map(|o| o.buying_club_id));
+        }
+        groups.len()
+    }
+
+    /// Remove each first choice's own reservation before checking its
+    /// registration. No other player in this batch uses the same buyer.
+    /// Fallback offers still see the results of all earlier attempts.
+    fn first_choices(
+        data: &mut SimulatorData,
+        date: NaiveDate,
+        decisions: &[OfferReview],
+    ) -> Vec<Option<SigningDecision>> {
+        let claims: Vec<_> = decisions
+            .iter()
+            .map(|review| {
+                let first = &review.ranked[0];
+                if !first.viable || review.waits_for.contains(&first.offer.buying_club_id) {
+                    return None;
+                }
+                Self::claim(data, &first.offer).map(|claim| (&first.offer, claim))
+            })
+            .collect();
+        claims
+            .into_par_iter()
+            .map(|job| {
+                let (offer, claim) = job?;
+                Some(Self::assess_claim(data, offer, date, claim))
+            })
+            .collect()
+    }
+
+    fn settle_player(
+        data: &mut SimulatorData,
+        date: NaiveDate,
+        mut review: OfferReview,
+        mut first: Option<SigningDecision>,
+        signed: &mut Vec<u32>,
+    ) {
+        let _scope = PerformanceProfiler::stage_scope("pool_settlement", 3);
+        let mut changed = FxHashSet::default();
+        let single = review.ranked.len() == 1;
+        let mut registered = false;
+        for bid in review.ranked {
+            let offer = bid.offer;
+            if registered {
+                Self::close_offer(data, &offer);
+                continue;
+            }
+            // Budget, arrival and squad reservations belong to the buyer.
+            let first_here = single || changed.insert(offer.buying_club_id);
+            if !review.waits_for.contains(&offer.buying_club_id)
+                && (if first_here {
+                    bid.viable
+                } else {
+                    offer.viable(data, date)
+                })
+                && match first.take() {
+                    Some(prepared) => {
+                        Self::finish_claim(data, &offer, date, &review.choices, prepared)
+                    }
+                    None => Self::execute_signing(data, &offer, date, &review.choices),
+                }
+            {
+                signed.push(offer.player_id);
+                registered = true;
+            } else {
+                review.choices.retain(|q| q.club != offer.buying_club_id);
+                Self::close_offer(data, &offer);
+            }
+        }
     }
 
     fn compare_offers(
         data: &SimulatorData,
         date: NaiveDate,
-        offers: &mut [GlobalFreeAgentSigning],
+        offers: Vec<GlobalFreeAgentSigning>,
         rivals: &[FreeAgentQuote],
-    ) -> (Vec<u32>, Vec<FreeAgentQuote>) {
-        if offers.len() == 1 && rivals.is_empty() {
-            return (Vec::new(), Vec::new());
+    ) -> OfferReview {
+        let uncontested = offers.len() == 1 && rivals.is_empty();
+        let candidate = data
+            .free_agents
+            .find(offers[0].player_id)
+            .map(|p| (p, PoolAssessment::read(p, date)));
+        let viable = |offer: &GlobalFreeAgentSigning| {
+            candidate.is_some_and(|(player, assessment)| {
+                data.country(offer.buying_country_id)
+                    .is_some_and(|country| offer.fits(country, player, date, assessment))
+            })
+        };
+        let review = |offer: GlobalFreeAgentSigning| ReviewedOffer {
+            viable: viable(&offer),
+            quote: if uncontested { None } else { offer.quote(data) },
+            offer,
+        };
+        let mut ranked: Vec<_> = if offers.len() >= 4 {
+            offers.into_par_iter().map(review).collect()
+        } else {
+            offers.into_iter().map(review).collect()
+        };
+        if uncontested {
+            return OfferReview {
+                ranked,
+                waits_for: Vec::new(),
+                choices: Vec::new(),
+            };
         }
-        let mut quotes: Vec<_> = offers
+        let mut quotes: Vec<_> = ranked
             .iter()
-            .filter(|o| o.viable(data, date))
-            .filter_map(|o| o.quote(data))
+            .filter(|o| o.viable)
+            .filter_map(|o| o.quote)
             .chain(rivals.iter().copied())
             .collect();
         if CareerComparison::enabled() {
             FreeAgentQuote::deduplicate(&mut quotes);
         }
-        let search = data
-            .free_agents
-            .find(offers[0].player_id)
-            .and_then(|p| JobSearch::read(p, date, &quotes));
-        let ambition = offers
-            .first()
-            .and_then(|o| data.free_agents.slot_of(o.player_id))
-            .map_or(0.5, |i| {
-                (data.free_agents[i].attributes.ambition / 20.0).clamp(0.0, 1.0)
-            });
+        let search = candidate.and_then(|(p, _)| JobSearch::read(p, date, &quotes));
+        let ambition =
+            candidate.map_or(0.5, |(p, _)| (p.attributes.ambition / 20.0).clamp(0.0, 1.0));
         let max_wage = quotes
             .iter()
             .map(|q| q.terms.annual_wage)
             .max()
             .unwrap_or(1);
-        for offer in offers.iter_mut().filter(|o| o.negotiation_id.is_none()) {
-            let Some(own) = offer.quote(data) else {
-                continue;
-            };
-            let Some(rival) = quotes
-                .iter()
-                .filter(|q| q.club != own.club && !q.agreed)
-                .max_by(|a, b| a.compare(**b, ambition, max_wage, search))
-            else {
-                continue;
+        let competing = RivalOffers::rank(&quotes, ambition, max_wage, search, false);
+        let counter = |bid: &mut ReviewedOffer| {
+            let offer = &mut bid.offer;
+            if offer.negotiation_id.is_some() {
+                return;
+            }
+            let Some(own) = bid.quote else { return };
+            let Some(rival) = competing.against(own.club) else {
+                return;
             };
             let wage = own.counter(rival, own.terms.annual_wage);
             if wage > own.terms.annual_wage {
                 offer.set_wage(wage);
-                if !offer.viable(data, date) {
+                if viable(offer) {
+                    bid.viable = true;
+                    bid.quote = offer.quote(data);
+                } else {
                     offer.set_wage(own.terms.annual_wage);
                 }
             }
+        };
+        if ranked.len() >= 4 {
+            ranked.par_iter_mut().for_each(counter);
+        } else {
+            ranked.iter_mut().for_each(counter);
         }
+        Self::ranked_choices(ranked, rivals, ambition, search, quotes)
+    }
+
+    fn ranked_choices(
+        mut ranked: Vec<ReviewedOffer>,
+        rivals: &[FreeAgentQuote],
+        ambition: f32,
+        search: Option<JobSearch>,
+        mut quotes: Vec<FreeAgentQuote>,
+    ) -> OfferReview {
         quotes.clear();
-        quotes.extend(
-            offers
-                .iter()
-                .filter(|o| o.viable(data, date))
-                .filter_map(|o| o.quote(data)),
-        );
+        quotes.extend(ranked.iter().filter(|o| o.viable).filter_map(|o| o.quote));
         quotes.extend_from_slice(rivals);
         if CareerComparison::enabled() {
             FreeAgentQuote::deduplicate(&mut quotes);
@@ -613,23 +796,27 @@ impl GlobalFreeAgentPool {
             .map(|q| q.terms.annual_wage)
             .max()
             .unwrap_or(1);
-        offers.sort_by(|a, b| match (a.quote(data), b.quote(data)) {
+        ranked.sort_by(|a, b| match (a.quote, b.quote) {
             (Some(a), Some(b)) => b.compare(a, ambition, max_wage, search),
             (a, b) => b.is_some().cmp(&a.is_some()),
         });
-        let waits_for = offers
+        let live = RivalOffers::rank(rivals, ambition, max_wage, search, true);
+        let waits_for = ranked
             .iter()
             .filter_map(|offer| {
-                let own = offer.quote(data)?;
-                rivals
-                    .iter()
-                    .any(|r| {
-                        r.club != own.club && r.compare(own, ambition, max_wage, search).is_gt()
-                    })
+                let own = offer.quote?;
+                let rival = live.against(own.club)?;
+                rival
+                    .compare(own, ambition, max_wage, search)
+                    .is_gt()
                     .then_some(own.club)
             })
             .collect();
-        (waits_for, quotes)
+        OfferReview {
+            ranked,
+            waits_for,
+            choices: quotes,
+        }
     }
 
     fn close_offer(data: &mut SimulatorData, offer: &GlobalFreeAgentSigning) {
@@ -787,6 +974,266 @@ mod tests {
     }
 
     #[test]
+    fn rival_lookup_matches_a_full_search_including_duplicate_and_agreed_quotes() {
+        use std::ptr;
+        let world = Offers::world();
+        let quote = Offers::offer(100, 21_000, BuyerRoleFit::Backup)
+            .quote(&world)
+            .unwrap();
+        let other = Offers::offer(200, 19_000, BuyerRoleFit::Starter)
+            .quote(&world)
+            .unwrap();
+        let quotes = [
+            quote,
+            other,
+            FreeAgentQuote {
+                agreed: true,
+                ..quote
+            },
+            other,
+            quote,
+        ];
+        for n in 0..=quotes.len() {
+            for agreed in [false, true] {
+                let rivals = RivalOffers::rank(&quotes[..n], 0.6, 21_000, None, agreed);
+                for club in [100, 200, 300] {
+                    let expected = quotes[..n]
+                        .iter()
+                        .filter(|q| q.club != club && (agreed || !q.agreed))
+                        .max_by(|a, b| a.compare(**b, 0.6, 21_000, None));
+                    assert_eq!(
+                        rivals.against(club).map(ptr::from_ref),
+                        expected.map(ptr::from_ref)
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn parallel_counters_preserve_the_winning_club_and_wage() {
+        use rayon::ThreadPoolBuilder;
+        let run = |threads| {
+            let mut world = Offers::world();
+            let date = world.date.date();
+            let offers = [
+                Offers::offer(100, 21_000, BuyerRoleFit::Backup),
+                Offers::offer(200, 20_000, BuyerRoleFit::Starter),
+                Offers::offer(100, 19_000, BuyerRoleFit::Backup),
+                Offers::offer(200, 18_000, BuyerRoleFit::Backup),
+            ];
+            let claims = ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    GlobalFreeAgentPool::settle_offers(&mut world, offers.into_iter(), date)
+                });
+            let signed = world
+                .club(200)
+                .unwrap()
+                .teams
+                .main()
+                .unwrap()
+                .players
+                .find(12)
+                .unwrap();
+            (claims, signed.contract.as_ref().unwrap().salary)
+        };
+        assert_eq!(run(1), (vec![12], 21_000));
+        assert_eq!(run(4), (vec![12], 21_000));
+    }
+
+    #[test]
+    fn adjacent_buyers_in_one_country_register_by_id_after_pool_swaps() {
+        let mut world = Offers::world();
+        let day = world.date.date();
+        world.country_mut(1).unwrap().clubs.push(
+            TestClub::new(101)
+                .location_country_id(1)
+                .reputation(4000)
+                .balance(8_000_000)
+                .build(),
+        );
+        let mut other = world.free_agents[0].clone();
+        other.id = 13;
+        world.free_agents.push(other);
+        let first = Offers::offer(100, 21_000, BuyerRoleFit::Starter);
+        let mut second = Offers::offer(101, 19_000, BuyerRoleFit::Starter);
+        second.player_id = 13;
+        let groups = [vec![first], vec![second]];
+        assert_eq!(GlobalFreeAgentPool::independent_groups(&groups), 2);
+        assert_eq!(
+            GlobalFreeAgentPool::settle_offers(&mut world, groups.into_iter().flatten(), day),
+            [12, 13]
+        );
+        assert!(world.free_agents.is_empty());
+        let country = world.country(1).unwrap();
+        for (club, player, wage) in [(100, 12, 21_000), (101, 13, 19_000)] {
+            let team = country.club(club).unwrap().teams.main().unwrap();
+            let signing = team.players.find(player).unwrap();
+            assert_eq!(signing.contract.as_ref().unwrap().salary, wage);
+        }
+    }
+
+    #[test]
+    fn independent_buyers_settle_in_player_order_and_a_repeat_buyer_waits() {
+        let mut world = Offers::world();
+        let date = world.date.date();
+        let mut groups = Vec::new();
+        for (player, club) in [(12, 100), (13, 200), (14, 100)] {
+            if player != 12 {
+                let mut next = world.free_agents[0].clone();
+                next.id = player;
+                world.free_agents.push(next);
+            }
+            let mut offer = Offers::offer(club, 21_000, BuyerRoleFit::Starter);
+            offer.player_id = player;
+            groups.push(vec![offer]);
+        }
+        assert_eq!(GlobalFreeAgentPool::independent_groups(&groups), 2);
+        let mut serial = world.clone();
+        let mut expected = Vec::new();
+        for (player, club) in [(12, 100), (13, 200), (14, 100)] {
+            let mut offer = Offers::offer(club, 21_000, BuyerRoleFit::Starter);
+            offer.player_id = player;
+            expected.extend(GlobalFreeAgentPool::settle_offers(
+                &mut serial,
+                once(offer),
+                date,
+            ));
+        }
+        assert!(expected.starts_with(&[12, 13]));
+        assert_eq!(
+            GlobalFreeAgentPool::settle_offers(&mut world, groups.into_iter().flatten(), date),
+            expected
+        );
+        for id in [1, 2] {
+            let signings = |data: &SimulatorData| {
+                data.country(id)
+                    .unwrap()
+                    .transfer_market
+                    .transfer_history
+                    .iter()
+                    .map(|t| (t.player_id, t.to_club_id))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(signings(&world), signings(&serial));
+        }
+    }
+
+    #[test]
+    fn reversed_international_bids_share_feedback_and_release_both_reservations() {
+        use crate::transfers::pool::FreeAgentBumpBatch;
+        use crate::utils::random::engine::RandomEngine;
+        use rayon::ThreadPoolBuilder;
+        let _seed = RandomEngine::hold_seed_for_test(17);
+        let run = |threads, reverse| {
+            ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap()
+                .install(|| {
+                    RandomEngine::with_country_stream(117, || {
+                        let date = TestDate::today();
+                        let mut world = Offers::world();
+                        world.free_agents[0].ensure_free_agent_state(date, 3900);
+                        let batch = FreeAgentBumpBatch {
+                            offered_ids: vec![&[12, 12], &[12]],
+                            rejected_ids: vec![&[12], &[12]],
+                            block_reasons: Vec::new(),
+                        };
+                        ApproachPass::apply_free_agent_market_bumps_batch(&mut world, &batch, date);
+                        let state = world.free_agents[0].free_agent_state().unwrap();
+                        assert_eq!(
+                            (
+                                state.offers_received_30d(date),
+                                state.offers_rejected_30d(date)
+                            ),
+                            (1, 1)
+                        );
+                        let mut bids = [
+                            Offers::offer(100, 21000, BuyerRoleFit::Backup),
+                            Offers::offer(200, 20000, BuyerRoleFit::Starter),
+                        ];
+                        if reverse {
+                            bids.reverse();
+                        }
+                        for bid in &bids {
+                            let terms = bid.terms.unwrap();
+                            world
+                                .country_mut(bid.buying_country_id)
+                                .unwrap()
+                                .transfer_market
+                                .pool_arrivals
+                                .insert(
+                                    (bid.buying_club_id, 12),
+                                    PoolArrival {
+                                        upfront: 0.,
+                                        youth_team: None,
+                                        nationality: 1,
+                                        term: ArrivalTerm::permanent(date, terms.contract_years),
+                                        annual_wage: terms.annual_wage,
+                                        playing_time: None,
+                                        fills_group: None,
+                                        request_id: None,
+                                    },
+                                );
+                        }
+                        let claims =
+                            GlobalFreeAgentPool::settle_offers(&mut world, bids.into_iter(), date);
+                        assert_eq!(claims, [12]);
+                        assert!(world.free_agents.is_empty());
+                        let mut history = Vec::new();
+                        for id in [1, 2] {
+                            let market = &world.country(id).unwrap().transfer_market;
+                            assert!(market.pool_arrivals.is_empty());
+                            history.extend(
+                                market
+                                    .transfer_history
+                                    .iter()
+                                    .map(|t| (t.player_id, t.to_club_id, t.transfer_date)),
+                            );
+                        }
+                        assert_eq!(history.len(), 1);
+                        (claims, history, RandomEngine::gen_f64())
+                    })
+                })
+        };
+        let single = run(1, false);
+        assert_eq!(single, run(4, false));
+        assert_eq!(single, run(4, true));
+    }
+
+    #[test]
+    fn a_one_season_cover_agreement_has_no_starting_promise() {
+        let date = TestDate::today();
+        let mut world = Offers::world();
+        let mut bid = Offers::offer(200, 18500, BuyerRoleFit::Backup);
+        let mut terms = bid.terms.unwrap();
+        terms.contract_years = 1;
+        bid.terms = Some(terms);
+        bid.agreed_terms = Some(terms.to_personal_terms());
+        assert_eq!(
+            GlobalFreeAgentPool::settle_offers(&mut world, once(bid), date),
+            [12]
+        );
+        let player = world
+            .club(200)
+            .unwrap()
+            .teams
+            .main()
+            .unwrap()
+            .players
+            .find(12)
+            .unwrap();
+        let contract = player.contract.as_ref().unwrap();
+        assert_eq!(contract.salary, 18500);
+        assert_eq!((contract.expiration - date).num_days(), 365);
+        assert!(contract.promised_squad_status.is_none());
+    }
+
+    #[test]
     fn smaller_club_wins_with_an_affordable_first_team_role_and_only_one_registration() {
         let date = TestDate::today();
         let mut world = Offers::world();
@@ -851,18 +1298,27 @@ mod tests {
         let club = world.club_mut(200).unwrap();
         club.finance.wage_budget = Some(CurrencyValue::new(200_000.0, Currency::Usd));
         club.finance.transfer_budget = Some(CurrencyValue::new(0.0, Currency::Usd));
-        assert!(!GlobalFreeAgentPool::register(
-            &mut world, &offer, date, false, None
+        assert!(!GlobalFreeAgentPool::execute_signing(
+            &mut world,
+            &offer,
+            date,
+            &[]
         ));
         assert!(world.free_agents.find(12).is_some());
         world.club_mut(200).unwrap().finance.transfer_budget =
             Some(CurrencyValue::new(2_000_000.0, Currency::Usd));
         let balance = world.club(200).unwrap().finance.balance.balance;
-        assert!(GlobalFreeAgentPool::register(
-            &mut world, &offer, date, false, None
+        assert!(GlobalFreeAgentPool::execute_signing(
+            &mut world,
+            &offer,
+            date,
+            &[]
         ));
-        assert!(!GlobalFreeAgentPool::register(
-            &mut world, &offer, date, false, None
+        assert!(!GlobalFreeAgentPool::execute_signing(
+            &mut world,
+            &offer,
+            date,
+            &[]
         ));
         let club = world.club_mut(200).unwrap();
         assert_eq!(balance - club.finance.balance.balance, 1_000);
@@ -969,14 +1425,14 @@ mod tests {
         let world = Offers::applicant(4, 25);
         let date = world.date.date();
         let player = &world.free_agents[0];
-        let mut bids = [Offers::offer(100, 16000, BuyerRoleFit::Backup)];
+        let bids = || vec![Offers::offer(100, 16000, BuyerRoleFit::Backup)];
         let regular = Offers::offer(200, 30000, BuyerRoleFit::Starter)
             .quote(&world)
             .unwrap();
-        let (wait, _) = GlobalFreeAgentPool::compare_offers(&world, date, &mut bids, &[regular]);
-        assert_eq!(wait, [100]);
-        let (wait, _) = GlobalFreeAgentPool::compare_offers(&world, date, &mut bids, &[]);
-        assert!(wait.is_empty());
+        let with_rival = GlobalFreeAgentPool::compare_offers(&world, date, bids(), &[regular]);
+        assert_eq!(with_rival.waits_for, [100]);
+        let alone = GlobalFreeAgentPool::compare_offers(&world, date, bids(), &[]);
+        assert!(alone.waits_for.is_empty());
         assert!(player.contract.is_none() && player.placement().is_none());
         assert!(player.objective_request(date).is_none());
     }

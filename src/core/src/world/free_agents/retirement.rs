@@ -1,5 +1,7 @@
 use crate::club::staff::perception::PotentialEstimator;
 use crate::country::result::transfers::free::pricing::FreeAgentMarketCalculator;
+#[cfg(feature = "career-census")]
+use crate::transfers::pool::PoolEvent;
 use crate::utils::IntegerUtils;
 use crate::world::SimulatorData;
 use crate::{Person, RetirementReason};
@@ -100,6 +102,8 @@ impl SimulatorData {
             .saturating_add(to_retire.len() as u32);
         for idx in to_retire {
             let mut player = self.free_agents.swap_remove(idx);
+            #[cfg(feature = "career-census")]
+            PoolEvent::Retired(player.id).record();
             // A still-renowned name bows out with a planned farewell;
             // everyone else is retiring because the offers dried up.
             let reason = if player.player_attributes.world_reputation >= 7000 {

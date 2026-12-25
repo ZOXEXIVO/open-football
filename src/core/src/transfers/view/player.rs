@@ -708,7 +708,13 @@ pub(crate) struct CountryPlayerLookup {
 
 impl CountryPlayerLookup {
     pub(crate) fn build(country: &Country) -> Self {
-        let mut slot_by_player = FxHashMap::default();
+        let total = country
+            .clubs
+            .iter()
+            .flat_map(|club| club.teams.iter())
+            .map(|team| team.players.len())
+            .sum();
+        let mut slot_by_player = FxHashMap::with_capacity_and_hasher(total, Default::default());
         let mut slots = 0u32;
         for (club_idx, club) in country.clubs.iter().enumerate() {
             for team in &club.teams.teams {

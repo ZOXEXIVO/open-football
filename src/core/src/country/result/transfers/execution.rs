@@ -2439,15 +2439,15 @@ impl DevelopmentLoanPathway {
         else {
             return;
         };
+        let Some(level) = ArrivalProjection::development_loan_level(club, player, date) else {
+            return;
+        };
         let fallback;
         let market = if let Some(market) = country.transfer_market.development.as_deref() {
             market
         } else {
             fallback = DevelopmentMarket::countries([&*country], date);
             &fallback
-        };
-        let Some(level) = ArrivalProjection::development_loan_level(club, player, date) else {
-            return;
         };
         if let Some((group, _)) = Self::placement(club, player, country, market, level, date) {
             Self::stage(country, buying_club_id, player_id, group, date);
@@ -5143,7 +5143,7 @@ mod history {
                     &mut data, ops, date,
                 ));
             }
-            TransferTick::conclude(&mut data, Vec::new(), tails, date);
+            TransferTick::conclude(&mut data, tails, date);
             assert!(!data.club(100).unwrap().teams.contains_player(500));
             for (market, buyer, id, won) in [
                 (1, 200, loan_id, loan_first),
@@ -5196,7 +5196,7 @@ mod history {
         ops.deferred_transfers.push(agreement);
         let tail = TransferTick::apply_deferred_transfer_ops(&mut data, ops, date);
         assert_eq!(tail.moves.failed, [0]);
-        TransferTick::conclude(&mut data, Vec::new(), vec![tail], date);
+        TransferTick::conclude(&mut data, vec![tail], date);
         let country = data.country(1).unwrap();
         let history = &country.transfer_market.transfer_history;
         assert_eq!(history.len(), 1);
@@ -5283,7 +5283,7 @@ mod history {
                     tail.moves.failed.len(),
                     usize::from(attempt == 0 && !success)
                 );
-                TransferTick::conclude(&mut data, Vec::new(), vec![tail], date);
+                TransferTick::conclude(&mut data, vec![tail], date);
                 let market = &data.country(1).unwrap().transfer_market;
                 assert_eq!(market.transfer_history.len(), usize::from(success));
                 assert_eq!(market.negotiations[&other].registration_fee, Some(20.));
@@ -5336,7 +5336,7 @@ mod history {
             let mut ops = DeferredTransferOps::empty(1);
             ops.deferred_transfers.push(transfer);
             let tail = TransferTick::apply_deferred_transfer_ops(&mut data, ops, date);
-            TransferTick::conclude(&mut data, Vec::new(), vec![tail], date);
+            TransferTick::conclude(&mut data, vec![tail], date);
             let country = data.country(1).unwrap();
             let buyer = &country.clubs[1];
             assert!(!buyer.teams.contains_player(500));
@@ -5393,7 +5393,7 @@ mod history {
                 let mut ops = DeferredTransferOps::empty(1);
                 ops.deferred_transfers.push(transfer.clone());
                 let tail = TransferTick::apply_deferred_transfer_ops(&mut data, ops, date);
-                TransferTick::conclude(&mut data, Vec::new(), vec![tail], date);
+                TransferTick::conclude(&mut data, vec![tail], date);
                 let country = data.country(1).unwrap();
                 let seller = &country.clubs[0];
                 let buyer = &country.clubs[1];

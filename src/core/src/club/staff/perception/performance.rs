@@ -297,6 +297,22 @@ impl RoleAssessment {
         duty: TacticalDuty,
         scout: &CoachProfile,
     ) -> Option<RoleReading> {
+        Self::drill(
+            execution,
+            player,
+            position,
+            duty,
+            FootballObserver::External(scout),
+        )
+    }
+
+    pub(crate) fn drill(
+        execution: f32,
+        player: u32,
+        position: PlayerPositionType,
+        duty: TacticalDuty,
+        observer: FootballObserver<'_>,
+    ) -> Option<RoleReading> {
         if !(1.0..=20.0).contains(&execution) {
             return None;
         }
@@ -309,7 +325,7 @@ impl RoleAssessment {
             development_share: 1.0,
             ..Default::default()
         }
-        .observed_by(FootballObserver::External(scout), player)
+        .observed_by(observer, player)
         .for_shirt()
     }
 

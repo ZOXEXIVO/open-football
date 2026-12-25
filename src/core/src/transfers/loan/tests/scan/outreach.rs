@@ -1268,7 +1268,7 @@ fn booking_a_visit_invalidates_another_projection_for_the_same_pair() {
     round.prepare(&data, day, [(1, 2)].into_iter());
     round.prepare_contacts(&data, day);
     let mut offer = Invitation::new(&data, 1, 200, day).unwrap();
-    offer.project(&data, &round, 1, 2, visit.fee, None);
+    offer.project(&data, &round, 1, 2, visit.fee, None, 0);
     assert_eq!(
         offer.send(&mut data, 1, 2, Some(visit.fee), 0, &mut round),
         Reply::Booked

@@ -7,6 +7,20 @@
 //! passed on the rest — and the orchestrator folds every country's report
 //! into one of these before the serial drain.
 
+mod assessment;
+mod commitments;
+mod cover;
+#[cfg(feature = "career-census")]
+mod observation;
+mod review;
+
+pub(crate) use assessment::PoolAssessment;
+pub(crate) use commitments::Commitments;
+pub(crate) use cover::CoverSearch;
+#[cfg(feature = "career-census")]
+pub use observation::PoolEvent;
+pub(crate) use review::{ReviewBudget, SearchHistory};
+
 use crate::club::player::transfer::FreeAgentBlockReason;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};

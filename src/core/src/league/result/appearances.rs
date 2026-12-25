@@ -6,8 +6,8 @@ use crate::club::player::statistics::{
 use crate::competitions::global::GlobalCompetitions;
 use crate::continent::Continent;
 use crate::continent::competitions::{CompetitionStage, CompetitionTier};
-use crate::country::result::CountryResult;
 use crate::country::result::transfers::{DeferredTransfer, TransferExecutor};
+use crate::country::result::{CountryResult, LoanReturnChecks};
 use crate::league::{LeagueTableResult, Season};
 use crate::r#match::{
     CompetitionKind, FixtureContext, MatchResult, MatchResultRaw, PlayerMatchEndStats, Score,
@@ -440,7 +440,11 @@ fn a_domestic_league_appearance_settles_both_sides_of_a_foreign_loan_fee_once() 
                 world.club(200).unwrap().finance.balance.income_loan_fees,
                 previous
             );
-            country_result.process(&mut world, &mut SimulationResult::new());
+            country_result.process(
+                &mut world,
+                &mut SimulationResult::new(),
+                &LoanReturnChecks::All,
+            );
             assert_eq!(
                 world.club(100).unwrap().finance.balance.expense_loan_fees,
                 expected

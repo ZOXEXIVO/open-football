@@ -1,5 +1,3 @@
-use crate::club::academy::result::ClubAcademyResult;
-use crate::club::{BoardResult, ClubFinanceResult, PlayerCollectionResult};
 use crate::country::country::Country;
 use crate::league::DeferredContractInteraction;
 use crate::league::result::{
@@ -10,7 +8,7 @@ use crate::shared::CountryLookupIndex;
 use crate::transfers::CompletedTransfer;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::utils::PerformanceProfiler;
-use crate::{Club, ClubResult, PlayerResult, SimulationResult};
+use crate::{Club, ClubResult, PlayerResult};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rayon::prelude::{IntoParallelRefIterator, IntoParallelRefMutIterator};
 use std::mem::take;
@@ -37,10 +35,7 @@ impl CountryClubFanout {
         mut clubs_results: Vec<ClubResult>,
         lookup: &CountryLookupIndex,
         deferred: &mut DeferredGlobalOps,
-    ) -> Vec<ClubResult> {
-        let mut academy_transfers = Vec::new();
-        Self::collect_academy_transfers(&clubs_results, &mut academy_transfers);
-        Self::release_academy_players(&mut clubs_results, deferred);
+    ) {
         country
             .clubs
             .par_iter()
@@ -51,55 +46,8 @@ impl CountryClubFanout {
                         .project_coaching(country, club, world.date.date());
                 }
             });
-        let club_results_after = Self::placeholders(&clubs_results);
-
         let staged_parts = Self::process_parallel(country, world, clubs_results, lookup);
-        Self::merge_staged(
-            country,
-            world,
-            staged_parts,
-            deferred,
-            academy_transfers,
-            lookup,
-        );
-
-        club_results_after
-    }
-
-    fn collect_academy_transfers(
-        clubs_results: &[ClubResult],
-        academy_transfers: &mut Vec<CompletedTransfer>,
-    ) {
-        for result in clubs_results {
-            if !result.academy_transfers.is_empty() {
-                academy_transfers.extend(result.academy_transfers.iter().cloned());
-            }
-        }
-    }
-
-    fn release_academy_players(clubs_results: &mut [ClubResult], deferred: &mut DeferredGlobalOps) {
-        for result in clubs_results {
-            if !result.academy_released_players.is_empty() {
-                deferred
-                    .free_agent_players
-                    .extend(take(&mut result.academy_released_players));
-            }
-        }
-    }
-
-    fn placeholders(clubs_results: &[ClubResult]) -> Vec<ClubResult> {
-        clubs_results
-            .iter()
-            .map(|result| {
-                ClubResult::new(
-                    result.club_id,
-                    ClubFinanceResult::new(),
-                    Vec::new(),
-                    BoardResult::new(),
-                    ClubAcademyResult::new(PlayerCollectionResult::new(Vec::new())),
-                )
-            })
-            .collect()
+        Self::merge_staged(country, world, staged_parts, deferred, lookup);
     }
 
     fn process_parallel(
@@ -107,7 +55,7 @@ impl CountryClubFanout {
         world: WorldSnapshot<'_>,
         clubs_results: Vec<ClubResult>,
         lookup: &CountryLookupIndex,
-    ) -> Vec<(DeferredGlobalOps, StagedClubOps)> {
+    ) -> Vec<ClubEffects> {
         let country_id = country.id;
         let market_strength = country.economic_factors.sponsorship_market_strength;
         let leagues_ref = &country.leagues;
@@ -120,7 +68,7 @@ impl CountryClubFanout {
             .par_iter_mut()
             .zip(clubs_results.into_par_iter())
             .enumerate()
-            .map(|(club_idx, (club, result))| {
+            .filter_map(|(club_idx, (club, result))| {
                 assert_eq!(
                     club.id, result.club_id,
                     "Phase 1c: clubs/results order diverged"
@@ -144,22 +92,23 @@ impl CountryClubFanout {
     fn merge_staged(
         country: &mut Country,
         world: WorldSnapshot<'_>,
-        staged_parts: Vec<(DeferredGlobalOps, StagedClubOps)>,
+        staged_parts: Vec<ClubEffects>,
         deferred: &mut DeferredGlobalOps,
-        academy_transfers: Vec<CompletedTransfer>,
         lookup: &CountryLookupIndex,
     ) {
         let merge = PerformanceProfiler::stage_scope("country_club_staged_merge", 3);
         let mut contract_interactions: Vec<DeferredContractInteraction> = Vec::new();
-        for (worker_deferred, worker_staged) in staged_parts {
-            deferred.merge(worker_deferred);
-            for listing in worker_staged.market_listings {
+        let mut academy_transfers = Vec::new();
+        for effects in staged_parts {
+            deferred.merge(effects.deferred);
+            for listing in effects.staged.market_listings {
                 country.transfer_market.add_listing(listing);
             }
-            for player_id in worker_staged.interest_clears {
+            for player_id in effects.staged.interest_clears {
                 ApproachPass::clear_player_interest(country, player_id);
             }
-            contract_interactions.extend(worker_staged.contract_interactions);
+            contract_interactions.extend(effects.staged.contract_interactions);
+            academy_transfers.extend(effects.academy_transfers);
         }
         drop(merge);
 
@@ -198,6 +147,13 @@ impl CountryClubFanout {
     }
 }
 
+/// Only clubs with work outside their own roster cross the parallel boundary.
+struct ClubEffects {
+    deferred: DeferredGlobalOps,
+    staged: StagedClubOps,
+    academy_transfers: Vec<CompletedTransfer>,
+}
+
 struct CountryClubWorker<'a, 'w> {
     country_id: u32,
     world: WorldSnapshot<'w>,
@@ -212,9 +168,11 @@ impl<'a, 'w> CountryClubWorker<'a, 'w> {
         self,
         club: &mut Club,
         club_idx: u16,
-        result: ClubResult,
-    ) -> (DeferredGlobalOps, StagedClubOps) {
+        mut result: ClubResult,
+    ) -> Option<ClubEffects> {
         let mut worker_deferred = DeferredGlobalOps::new();
+        worker_deferred.free_agent_players = take(&mut result.academy_released_players);
+        let academy_transfers = take(&mut result.academy_transfers);
         let mut worker_staged = StagedClubOps::default();
         let mut ctx_local = ClubProcessCtx {
             club,
@@ -230,7 +188,14 @@ impl<'a, 'w> CountryClubWorker<'a, 'w> {
             deferred: &mut worker_deferred,
             staged: &mut worker_staged,
         };
-        result.process(&mut ctx_local, &mut SimulationResult::new());
-        (worker_deferred, worker_staged)
+        result.apply(&mut ctx_local);
+        if worker_deferred.is_empty() && worker_staged.is_empty() && academy_transfers.is_empty() {
+            return None;
+        }
+        Some(ClubEffects {
+            deferred: worker_deferred,
+            staged: worker_staged,
+            academy_transfers,
+        })
     }
 }

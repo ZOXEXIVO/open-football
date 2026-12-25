@@ -60,7 +60,7 @@ pub(crate) struct TransferTail {
     window_open: bool,
     transfers: Vec<DeferredTransfer>,
     moves: TransferMoves,
-    swept: Vec<u32>,
+    domestic_signed_ids: Vec<u32>,
 }
 
 /// Cross-country tail of the transfer market — populated by
@@ -315,7 +315,6 @@ impl TransferTick {
         let stage = PerformanceProfiler::stage_scope("drain_execute_transfers", 3);
         let moves = TransferExecutor::move_all(data, &ops.deferred_transfers, current_date);
         drop(stage);
-        let swept = moves.moved.clone();
 
         TransferTail {
             global_signings: ops.global_signings,
@@ -323,7 +322,7 @@ impl TransferTick {
             window_open: ops.window_open,
             transfers: ops.deferred_transfers,
             moves,
-            swept,
+            domestic_signed_ids: ops.domestic_signed_ids,
         }
     }
 
@@ -339,16 +338,18 @@ impl TransferTick {
     /// negotiation until every signing in the world has been swept.
     pub(crate) fn conclude(
         data: &mut SimulatorData,
-        signed: Vec<u32>,
         mut tails: Vec<TransferTail>,
         date: NaiveDate,
     ) {
         let offers = tails.iter_mut().flat_map(|t| take(&mut t.global_signings));
-        let pool_signings = GlobalFreeAgentPool::settle_offers(data, offers, date);
-        let swept: Vec<u32> = signed
-            .into_iter()
+        let pool_signings = PerformanceProfiler::stage("drain_pool_signings", 2, || {
+            GlobalFreeAgentPool::settle_offers(data, offers, date)
+        });
+        let swept: Vec<u32> = tails
+            .iter()
+            .flat_map(|t| t.domestic_signed_ids.iter().copied())
             .chain(pool_signings)
-            .chain(tails.iter().flat_map(|t| t.swept.iter().copied()))
+            .chain(tails.iter().flat_map(|t| t.moves.moved.iter().copied()))
             .collect();
         PerformanceProfiler::stage("drain_interest_sweep", 2, || {
             ApproachPass::cleanup_player_transfer_interest_batch(data, &swept)

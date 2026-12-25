@@ -156,6 +156,7 @@ impl TermsFixtures {
             ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
+            history: Default::default(),
             is_global_pool: true,
             nationality_country_id: 0,
             last_country_id: 0,

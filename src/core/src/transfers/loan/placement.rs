@@ -920,6 +920,7 @@ impl Invitations {
         changed: &Openings,
         day: NaiveDate,
         refresh_owner: bool,
+        allow_bonus: bool,
     ) {
         if self.places.is_empty() {
             return;
@@ -973,8 +974,21 @@ impl Invitations {
         if LoanLook::observing(self.player) {
             return;
         }
+        let funds = if search.unanswered && allow_bonus {
+            StartBonus::funds(owner)
+        } else {
+            0
+        };
         for place in places.iter().take(PlacementSearch::SCREENS) {
-            offer.project(data, round, place.country, place.club, place.loan_fee, None);
+            offer.project(
+                data,
+                round,
+                place.country,
+                place.club,
+                place.loan_fee,
+                None,
+                funds,
+            );
         }
     }
 
@@ -1151,8 +1165,8 @@ impl LoanPipeline {
                     && (day - search.reviewed).num_days() <= 365
                     && club
                         .teams
-                        .find_team_with_player(*id)
-                        .and_then(|t| t.players.find(*id))
+                        .iter()
+                        .find_map(|team| team.players.find(*id))
                         .is_some_and(|p| {
                             !p.is_on_loan()
                                 && !p.statuses.has(PlayerStatusType::Trn)
@@ -1391,7 +1405,14 @@ impl LoanPipeline {
             PerformanceProfiler::phase("placement_projections", 2, || {
                 round.prepare_contacts(data, day);
                 group.par_iter_mut().for_each(|i| {
-                    i.project(data, &round, &fresh, day, arrivals.contains(&i.owner));
+                    i.project(
+                        data,
+                        &round,
+                        &fresh,
+                        day,
+                        arrivals.contains(&i.owner),
+                        allow_bonus,
+                    );
                 });
             });
             let _contacts = PerformanceProfiler::phase_scope("placement_contacts", 2);

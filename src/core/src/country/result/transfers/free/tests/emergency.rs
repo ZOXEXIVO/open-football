@@ -199,6 +199,7 @@ impl EmergencyFillFixtures {
             ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
+            history: Default::default(),
             is_global_pool: true,
             nationality_country_id: 0,
             last_country_id: 0,
@@ -273,7 +274,8 @@ impl EmergencyFillFixtures {
         let mut rejected = Vec::new();
         FreeAgentPass::handle_free_agents_emergency_pass(
             country,
-            candidates,
+            EmergencyFillFixtures::d(2026, 3, 10),
+            &FreeAgentPass::group_candidates(candidates),
             config,
             &FreeAgentMarketVisibility::build(0, &MarketMap::default(), &[]),
             signings,
@@ -991,7 +993,8 @@ fn rejected_emergency_offer_updates_offered_and_rejected_ids() {
     let mut rejected = Vec::new();
     FreeAgentPass::handle_free_agents_emergency_pass(
         &country,
-        &candidates,
+        EmergencyFillFixtures::d(2026, 3, 10),
+        &FreeAgentPass::group_candidates(&candidates),
         &TransferConfig::default(),
         &FreeAgentMarketVisibility::build(0, &MarketMap::default(), &[]),
         &mut signings,
@@ -1098,7 +1101,8 @@ fn emergency_signing_marks_matching_transfer_request_fulfilled() {
     let mut rejected = Vec::new();
     FreeAgentPass::handle_free_agents_emergency_pass(
         &country,
-        &candidates,
+        EmergencyFillFixtures::d(2026, 3, 10),
+        &FreeAgentPass::group_candidates(&candidates),
         &TransferConfig::default(),
         &FreeAgentMarketVisibility::build(0, &MarketMap::default(), &[]),
         &mut signings,
@@ -1323,6 +1327,7 @@ impl CrossRegionFixtures {
             ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
+            history: Default::default(),
             is_global_pool: true,
             nationality_country_id: 0,
             last_country_id: 0,
@@ -1794,7 +1799,7 @@ fn picker_prefers_domestic_depth_over_higher_ca_foreign() {
         2000,
         0.95,
     );
-    let candidates = vec![russian, algerian];
+    let candidates = [russian, algerian];
     let signings: Vec<FreeAgentSigning> = Vec::new();
     let rejected: FxHashSet<u32> = FxHashSet::default();
     let slot = EmergencyGroupSlot {
@@ -1802,8 +1807,8 @@ fn picker_prefers_domestic_depth_over_higher_ca_foreign() {
         missing: 1,
         reason: "emergency_squad_fill_depth",
     };
-    let pick = EmergencyCandidatePicker::pick(
-        &candidates,
+    let ranked = EmergencyCandidatePicker::ranked(
+        candidates.iter(),
         &signings,
         &rejected,
         slot,
@@ -1812,7 +1817,8 @@ fn picker_prefers_domestic_depth_over_higher_ca_foreign() {
         &FreeAgentMarketVisibility::build(0, &MarketMap::default(), &[]),
         &mut BlockReasonRecorder::new(),
     );
-    let picked = pick.expect("at least one candidate must clear all gates");
+    let picked = EmergencyTopClusterSelector::choose(&ranked, &buyer, slot.group)
+        .expect("at least one candidate must clear all gates");
     assert_eq!(
         picked.player_id, 10,
         "Strict depth at Algeria must prefer the domestic CA-65 Algerian over the foreign CA-75 Russian"
@@ -1837,7 +1843,7 @@ fn picker_skips_only_unrealistic_candidates_for_depth() {
         3500,
         0.4,
     );
-    let candidates = vec![russian];
+    let candidates = [russian];
     let signings: Vec<FreeAgentSigning> = Vec::new();
     let rejected: FxHashSet<u32> = FxHashSet::default();
     let slot = EmergencyGroupSlot {
@@ -1845,8 +1851,8 @@ fn picker_skips_only_unrealistic_candidates_for_depth() {
         missing: 1,
         reason: "emergency_squad_fill_depth",
     };
-    let pick = EmergencyCandidatePicker::pick(
-        &candidates,
+    let ranked = EmergencyCandidatePicker::ranked(
+        candidates.iter(),
         &signings,
         &rejected,
         slot,
@@ -1856,7 +1862,7 @@ fn picker_skips_only_unrealistic_candidates_for_depth() {
         &mut BlockReasonRecorder::new(),
     );
     assert!(
-        pick.is_none(),
+        ranked.is_empty(),
         "depth slot must skip rather than fall back to an unrealistic cross-region pick"
     );
 }
@@ -2094,6 +2100,7 @@ impl DepthPipelineFixtures {
             ambition_drive: 0.5,
             professionalism_norm: 0.5,
             failed_approach_streak: 0,
+            history: Default::default(),
             last_country_id: if same_country { 1 } else { 2 },
             level_floor: LevelFloor::none(),
             let_go_by: 0,
@@ -2224,7 +2231,8 @@ fn depth_slot_stages_pipeline_request_instead_of_direct_signing() {
     let mut rejected = Vec::new();
     let intents = FreeAgentPass::handle_free_agents_emergency_pass(
         &country,
-        &candidates,
+        EmergencyFillFixtures::d(2026, 3, 10),
+        &FreeAgentPass::group_candidates(&candidates),
         &TransferConfig::default(),
         &FreeAgentMarketVisibility::build(0, &MarketMap::default(), &[]),
         &mut signings,
@@ -3291,4 +3299,248 @@ fn soft_clearing_ignores_cross_continent_candidates() {
             "soft clearing must not reach a cross-continent foreigner below the hard floor"
         );
     }
+}
+
+#[test]
+fn previous_employment_opens_the_early_search_without_changing_the_passport() {
+    let mut country = MarketClearingFixtures::country_thin_in_defenders();
+    let mut player =
+        EmergencyFillFixtures::candidate(8560, 78, 29, PlayerFieldPositionGroup::Defender, false);
+    player.nationality_continent_id = 7;
+    player.nationality_country_id = 71;
+    player.nationality_country_code = "br".into();
+    player.nationality_region = ScoutingRegion::from_country(7, "br");
+    player.career_pressure = 0.6;
+    player.days_free = 120;
+    player.last_country_id = country.id;
+    let tier = MarketClearingTier {
+        min_pressure: 0.4,
+        min_days_free: 75,
+        cap: 2,
+        locality_restricted: true,
+        opportunistic_gate: true,
+        peak_chance_bonus: 0.0,
+    };
+    let eligible = |player| {
+        let group = [player];
+        FreeAgentPass::clearing_queue(
+            &group,
+            &tier,
+            &[],
+            &FxHashSet::default(),
+            country.id,
+            &country.code,
+            country.continent_id,
+        )
+        .len()
+    };
+    assert_eq!(eligible(player.clone()), 0);
+    player.history.employer = Some(71);
+    assert_eq!(eligible(player.clone()), 0);
+    player.history.employer = Some(country.id);
+    assert_eq!(eligible(player.clone()), 1);
+    player.let_go_by = country.clubs[0].id;
+    let config = TransferConfig::default();
+    for _ in 0..50 {
+        assert!(
+            MarketClearingFixtures::run_clearing(&country, &[player.clone()], &config).is_empty()
+        );
+    }
+    player.let_go_by = 0;
+    country.regulations.foreign_player_limit = Some(0);
+    for _ in 0..50 {
+        assert!(
+            MarketClearingFixtures::run_clearing(&country, &[player.clone()], &config).is_empty()
+        );
+    }
+}
+
+impl MarketClearingFixtures {
+    fn cover(
+        country: &Country,
+        man: &FreeAgentCandidate,
+        early: bool,
+        recorder: &mut BlockReasonRecorder,
+    ) -> Option<ClearingOffer> {
+        let map = MarketMap::default();
+        let day = EmergencyFillFixtures::d(2026, 3, 10);
+        let buyers = MarketClearingBuyer::rows_for_country(country, day);
+        let tier = MarketClearingTier {
+            min_pressure: 0.4,
+            min_days_free: 75,
+            cap: 2,
+            locality_restricted: early,
+            opportunistic_gate: early,
+            peak_chance_bonus: 0.0,
+        };
+        FreeAgentPass::clearing_offer(
+            country,
+            man,
+            &buyers,
+            &tier,
+            &FreeAgentMarketVisibility::build(0, &map, &[]),
+            &[],
+            recorder,
+            &map,
+            day,
+            country.reputation,
+            country.continent_id,
+            1.0,
+        )
+    }
+}
+
+#[test]
+fn an_unfunded_club_cannot_hide_a_second_suitable_buyer() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let mut country = MarketClearingFixtures::country_thin_in_defenders();
+    let mut other = country.clubs[0].clone();
+    other.id = 101;
+    other.teams.main_mut().unwrap().club_id = 101;
+    country.clubs.push(other);
+    let man = MarketClearingFixtures::long_term_candidate(10_421);
+    for early in [true, false] {
+        let offer = |country: &Country, recorder: &mut BlockReasonRecorder| {
+            RandomEngine::with_country_stream(42, || {
+                MarketClearingFixtures::cover(country, &man, early, recorder)
+            })
+        };
+        let mut recorder = BlockReasonRecorder::for_country(&country);
+        let lead = offer(&country, &mut recorder).unwrap().buyer_club_id;
+        country.club_mut(lead).unwrap().finance.wage_budget =
+            Some(CurrencyValue::new(0.0, Currency::Usd));
+        let mut recorder = BlockReasonRecorder::for_country(&country);
+        let fallback = offer(&country, &mut recorder).unwrap();
+        assert_ne!(lead, fallback.buyer_club_id);
+        assert!(recorder.offered.is_empty());
+        assert!(!recorder.commitments.contacted(lead, man.player_id));
+        assert_eq!(
+            recorder.reasons.get(&man.player_id),
+            Some(&FreeAgentBlockReason::WageReservationMismatch)
+        );
+        recorder.offer(fallback.buyer_club_id, &man);
+        assert!(offer(&country, &mut recorder).is_none());
+        let mut recorder = BlockReasonRecorder::for_country(&country);
+        recorder.commitments.claim(
+            fallback.buyer_club_id,
+            man.position_group,
+            Some(fallback.place),
+        );
+        assert!(offer(&country, &mut recorder).is_none());
+        country
+            .club_mut(fallback.buyer_club_id)
+            .unwrap()
+            .finance
+            .wage_budget = Some(CurrencyValue::new(0.0, Currency::Usd));
+        let mut recorder = BlockReasonRecorder::for_country(&country);
+        assert!(offer(&country, &mut recorder).is_none());
+        assert!(recorder.offered.is_empty());
+        for club in &mut country.clubs {
+            club.finance.wage_budget = None;
+        }
+    }
+}
+
+#[test]
+fn a_long_wait_can_make_one_season_of_cover_affordable() {
+    let mut country = MarketClearingFixtures::country_thin_in_defenders();
+    let mut man = MarketClearingFixtures::long_term_candidate(10_422);
+    man.career_pressure = 1.0;
+    man.last_salary = 0;
+    man.current_reputation = 6900;
+    man.days_free = 420;
+    let quote = |country: &Country, man: &FreeAgentCandidate| {
+        MarketClearingFixtures::cover(
+            country,
+            man,
+            false,
+            &mut BlockReasonRecorder::for_country(country),
+        )
+    };
+    let ordinary = quote(&country, &man).unwrap().pricing;
+    let limit = ordinary.offer_wage - 1;
+    assert!(
+        limit >= ordinary.reservation_wage,
+        "{limit} vs {}",
+        ordinary.reservation_wage
+    );
+    let wages = country.clubs[0]
+        .teams
+        .iter()
+        .flat_map(|t| t.players.iter())
+        .map(|p| f64::from(p.roster_wage()))
+        .sum::<f64>();
+    country.clubs[0].finance.wage_budget =
+        Some(CurrencyValue::new(wages + f64::from(limit), Currency::Usd));
+    man.history.wait = 89;
+    assert!(quote(&country, &man).is_none());
+    man.history.wait = 90;
+    let reduced = quote(&country, &man).unwrap();
+    let terms = reduced.pricing.signed_terms(&man);
+    assert_eq!((terms.annual_wage, terms.contract_years), (limit, 1));
+    assert!(terms.role.promised_status().is_none());
+    assert_eq!(reduced.place.annual_wage, limit);
+}
+
+#[test]
+fn a_failed_depth_opening_releases_the_vacancy_for_the_next_name() {
+    use crate::transfers::market::{TransferListing, TransferListingType};
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let date = EmergencyFillFixtures::d(2026, 6, 10);
+    let (mut original, mut pool) = DepthPipelineFixtures::staged_depth_country();
+    // A stale local listing still names the buyer as the seller. The
+    // negotiation cannot open even when the approach and budget pass.
+    original.transfer_market.add_listing(TransferListing::new(
+        9000,
+        100,
+        0,
+        CurrencyValue::new(0.0, Currency::Usd),
+        date,
+        TransferListingType::EndOfContract,
+    ));
+    pool.push(DepthPipelineFixtures::pool_summary(
+        9001,
+        80,
+        28,
+        PlayerFieldPositionGroup::Midfielder,
+        true,
+        0.6,
+        4000,
+    ));
+    let mut rolled_both = false;
+    for key in 0..500 {
+        let mut country = original.clone();
+        let (_, offered, rejected) = RandomEngine::with_country_stream(key, || {
+            DepthPipelineFixtures::run_until_negotiation(&mut country, &pool, 1)
+        });
+        assert!(rejected.is_empty());
+        assert!(!offered.contains(&9000));
+        if offered == [9001] {
+            let (mut clean, _) = DepthPipelineFixtures::staged_depth_country();
+            let (_, first_roll, _) = RandomEngine::with_country_stream(key, || {
+                DepthPipelineFixtures::run_until_negotiation(&mut clean, &pool[..1], 1)
+            });
+            if first_roll != [9000] {
+                continue;
+            }
+            let mut first_only = original.clone();
+            let (_, failed, _) = RandomEngine::with_country_stream(key, || {
+                DepthPipelineFixtures::run_until_negotiation(&mut first_only, &pool[..1], 1)
+            });
+            assert!(failed.is_empty());
+            assert!(first_only.transfer_market.negotiations.is_empty());
+            assert!(first_only.transfer_market.pool_arrivals.is_empty());
+            assert_ne!(
+                first_only.clubs[0].transfer_plan.transfer_requests[0].status,
+                TransferRequestStatus::Negotiating
+            );
+            let (_, again, _) =
+                DepthPipelineFixtures::run_until_negotiation(&mut country, &pool, 1);
+            assert!(again.is_empty());
+            assert_eq!(country.transfer_market.negotiations.len(), 1);
+            rolled_both = true;
+            break;
+        }
+    }
+    assert!(rolled_both);
 }

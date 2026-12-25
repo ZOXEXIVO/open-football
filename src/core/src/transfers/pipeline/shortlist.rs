@@ -380,6 +380,26 @@ impl ShortlistPass {
         let mut results: Vec<ShortlistResult> = Vec::new();
         {
             let plan = &club.transfer_plan;
+            let existing_shortlist_request_ids: Vec<u32> = plan
+                .shortlists
+                .iter()
+                .map(|s| s.transfer_request_id)
+                .collect();
+            // A scouted name can still qualify for a funded request in
+            // another state. All other routes require an open request.
+            if !plan.transfer_requests.iter().any(|request| {
+                !existing_shortlist_request_ids.contains(&request.id)
+                    && (matches!(
+                        request.status,
+                        TransferRequestStatus::Pending | TransferRequestStatus::ScoutingActive
+                    ) || request.budget_allocation > 0.0
+                        && plan.scouting_assignments.iter().any(|a| {
+                            a.transfer_request_id == request.id
+                                && (a.completed || a.reports_produced > 0)
+                        }))
+            }) {
+                return results;
+            }
             let buyer = ShortlistBuyer {
                 development: plan
                     .transfer_requests
@@ -397,12 +417,6 @@ impl ShortlistPass {
                 world,
                 market_map,
             };
-
-            let existing_shortlist_request_ids: Vec<u32> = plan
-                .shortlists
-                .iter()
-                .map(|s| s.transfer_request_id)
-                .collect();
 
             Self::shortlists_from_names_behind(
                 country,

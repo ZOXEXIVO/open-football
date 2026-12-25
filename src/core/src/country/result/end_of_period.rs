@@ -60,6 +60,69 @@ use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 
+/// Only eligibility is read ahead. Buyouts, returns and recalls must see
+/// earlier countries' changes to budgets, players and squad depth.
+pub(crate) enum LoanReturnChecks {
+    All,
+    Due(FxHashSet<u32>),
+}
+
+impl LoanReturnChecks {
+    pub(crate) fn prepare<'a>(
+        data: &SimulatorData,
+        results: impl Iterator<Item = &'a CountryResult>,
+    ) -> Self {
+        let date = data.date.date();
+        if Self::review_surplus(date) {
+            // These days already fan out the full review across each country's clubs.
+            return Self::All;
+        }
+        let mut due: FxHashSet<_> = data
+            .continents
+            .par_iter()
+            .flat_map(|area| area.countries.par_iter())
+            .filter_map(|country| {
+                country
+                    .clubs
+                    .iter()
+                    .any(|club| {
+                        club.teams
+                            .players_by_side()
+                            .any(|(_, player)| Self::due(player, club.id, date))
+                    })
+                    .then_some(country.id)
+            })
+            .collect();
+        // A country can receive a new loan before its own turn in the drain.
+        for ops in results.filter_map(|result| result.deferred_transfer_ops.as_ref()) {
+            for transfer in &ops.deferred_transfers {
+                if transfer.is_loan && transfer.buying_country_id != ops.country_id {
+                    due.insert(transfer.buying_country_id);
+                }
+            }
+        }
+        Self::Due(due)
+    }
+
+    fn review_surplus(date: NaiveDate) -> bool {
+        date.day() == 1 || date.day() >= 28
+    }
+
+    fn due(player: &Player, borrower: u32, date: NaiveDate) -> bool {
+        player
+            .contract_loan
+            .as_ref()
+            .is_some_and(|loan| loan.expiration <= date || loan.loan_from_club_id == Some(borrower))
+    }
+
+    pub(super) fn includes(&self, country_id: u32) -> bool {
+        match self {
+            Self::All => true,
+            Self::Due(countries) => countries.contains(&country_id),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct LoanReturnEvent {
     proposal: Option<LoanReturnReason>,
@@ -604,7 +667,7 @@ impl CountryResult {
         let scan = |club: &Club| Self::expired_loan_events(data, country, club, date);
         // A surplus review projects minutes and replacement cover. On other
         // dates most countries just check expiry dates on a few dozen squads.
-        if date.day() == 1 || date.day() >= 28 {
+        if LoanReturnChecks::review_surplus(date) {
             country.clubs.par_iter().flat_map_iter(scan).collect()
         } else {
             country.clubs.iter().flat_map(scan).collect()
@@ -618,17 +681,17 @@ impl CountryResult {
         date: NaiveDate,
     ) -> Vec<LoanReturnEvent> {
         let mut events = Vec::new();
-        let review_surplus = date.day() == 1 || date.day() >= 28;
+        let review_surplus = LoanReturnChecks::review_surplus(date);
         for team in club.teams.iter() {
             let mut loanees = team
                 .players
                 .iter()
                 .filter(|player| {
-                    player.contract_loan.as_ref().is_some_and(|loan| {
-                        review_surplus
-                            || loan.expiration <= date
-                            || loan.loan_from_club_id == Some(club.id)
-                    })
+                    if review_surplus {
+                        player.is_on_loan()
+                    } else {
+                        LoanReturnChecks::due(player, club.id, date)
+                    }
                 })
                 .peekable();
             if loanees.peek().is_none() {
@@ -3219,15 +3282,56 @@ mod tests {
     }
 
     #[test]
+    fn ordinary_loan_checks_include_self_loans_and_incoming_deals() {
+        use crate::country::result::transfers::{DeferredTransfer, DeferredTransferOps};
+        use std::iter::{empty, once};
+
+        let mut data = option_world(1, 7_000);
+        data.date = d(2027, 5, 11).and_time(data.date.time());
+        assert!(!LoanReturnChecks::prepare(&data, empty()).includes(1));
+
+        let mut incoming = DeferredTransfer::unnegotiated(72, 2, 300, 1, 200, 0.0, 7_000, None);
+        incoming.is_loan = true;
+        let mut ops = DeferredTransferOps::empty(2);
+        ops.deferred_transfers.push(incoming);
+        let mut other = CountryResult::new(2, vec![], vec![]);
+        other.deferred_transfer_ops = Some(ops);
+        assert!(LoanReturnChecks::prepare(&data, once(&other)).includes(1));
+
+        data.player_mut(55)
+            .unwrap()
+            .contract_loan
+            .as_mut()
+            .unwrap()
+            .loan_from_club_id = Some(200);
+        assert!(LoanReturnChecks::prepare(&data, empty()).includes(1));
+        for day in [1, 28, 31] {
+            data.date = d(2027, 5, day).and_time(data.date.time());
+            assert!(matches!(
+                LoanReturnChecks::prepare(&data, empty()),
+                LoanReturnChecks::All
+            ));
+        }
+    }
+
+    #[test]
     fn a_loan_ending_mid_month_returns_on_its_expiration_date() {
+        use crate::SimulationResult;
+        use std::iter::once;
+
         let mut data = option_world(1, 7_000);
         let expiry = d(2027, 5, 12);
         let loan = data.player_mut(55).unwrap().contract_loan.as_mut().unwrap();
         loan.expiration = expiry;
         loan.loan_future_fee = None;
-        CountryResult::process_loan_returns(&mut data, 1, d(2027, 5, 11));
-        assert!(holds_player(&data, 200).is_some());
-        CountryResult::process_loan_returns(&mut data, 1, expiry);
+        for today in [d(2027, 5, 11), expiry] {
+            data.date = today.and_time(data.date.time());
+            let result = CountryResult::new(1, vec![], vec![]);
+            let checks = LoanReturnChecks::prepare(&data, once(&result));
+            assert_eq!(checks.includes(1), today == expiry);
+            result.process(&mut data, &mut SimulationResult::new(), &checks);
+            assert_eq!(holds_player(&data, 200).is_some(), today < expiry);
+        }
         let returned = holds_player(&data, 100).unwrap();
         assert!(returned.contract_loan.is_none());
         assert_completed_spell(returned);

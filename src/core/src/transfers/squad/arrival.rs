@@ -1867,6 +1867,21 @@ impl ArrivalProjection {
         if !Self::can_receive(country, club, candidate, offer, is_loan, foreign, term) {
             return false;
         }
+        Self::project_admitted(country, club, candidate, offer, is_loan, date, term)
+    }
+
+    /// Resolve a job after the caller has checked its exact registration term,
+    /// wages and costs. The pool pass reuses the room for comparable bids.
+    pub(crate) fn project_admitted(
+        country: &Country,
+        club: &Club,
+        candidate: ArrivalCandidate,
+        offer: &mut TransferOffer,
+        is_loan: bool,
+        date: NaiveDate,
+        term: ArrivalTerm,
+    ) -> bool {
+        let buyer = club.id;
         if is_loan
             && let Some(terms) = offer
                 .personal_terms
@@ -1881,7 +1896,8 @@ impl ArrivalProjection {
         if let Some(terms) = offer.personal_terms.as_mut()
             && let Some(team) = terms.youth_team
         {
-            if is_loan || !Self::youth_place(country, club, team, candidate, date, term.start) {
+            if is_loan || !Self::youth_place(Some(country), club, team, candidate, date, term.start)
+            {
                 return false;
             }
             terms.squad_status_promise = Some(PromisedSquadStatus::HotProspectForTheFuture);
@@ -2079,6 +2095,33 @@ impl ArrivalProjection {
         date: NaiveDate,
         start: NaiveDate,
     ) -> Result<(), LoanCondition> {
+        Self::check_role(country, buyer, terms, date, start, Some(country))
+    }
+
+    /// There is no domestic registration to look up for a player in the
+    /// global pool. Keep the ordinary lookup for a different assessment.
+    pub(crate) fn still_offered_from_pool(
+        country: &Country,
+        buyer: u32,
+        terms: &PersonalTermsOffer,
+        date: NaiveDate,
+        player: u32,
+    ) -> bool {
+        let roster = terms
+            .arrival_assessment
+            .filter(|c| c.id != player)
+            .map(|_| country);
+        Self::check_role(country, buyer, terms, date, date, roster).is_ok()
+    }
+
+    fn check_role(
+        country: &Country,
+        buyer: u32,
+        terms: &PersonalTermsOffer,
+        date: NaiveDate,
+        start: NaiveDate,
+        roster: Option<&Country>,
+    ) -> Result<(), LoanCondition> {
         if let Some(team) = terms.youth_team {
             return (terms.agreed_youth_team().is_some()
                 && terms.arrival_assessment.is_some_and(|candidate| {
@@ -2087,7 +2130,7 @@ impl ArrivalProjection {
                         .iter()
                         .find(|c| c.id == buyer)
                         .is_some_and(|club| {
-                            Self::youth_place(country, club, team, candidate, date, date)
+                            Self::youth_place(roster, club, team, candidate, date, date)
                         })
                 }))
             .then_some(())
@@ -2152,8 +2195,9 @@ impl ArrivalProjection {
             .then_some(())
             .ok_or(LoanCondition::Fixtures);
         }
-        let candidate =
-            PlayerView::find_player_in_country(country, candidate.id).map_or(candidate, |player| {
+        let candidate = roster
+            .and_then(|c| PlayerView::find_player_in_country(c, candidate.id))
+            .map_or(candidate, |player| {
                 let mut observed = ArrivalCandidate::observed(player, date);
                 observed.roles.retain(|p| candidate.roles.can_play(p));
                 observed
@@ -2175,14 +2219,15 @@ impl ArrivalProjection {
     }
 
     fn youth_place(
-        country: &Country,
+        roster: Option<&Country>,
         club: &Club,
         team: u32,
         candidate: ArrivalCandidate,
         today: NaiveDate,
         start: NaiveDate,
     ) -> bool {
-        let age = PlayerView::find_player_in_country(country, candidate.id)
+        let age = roster
+            .and_then(|c| PlayerView::find_player_in_country(c, candidate.id))
             .and_then(|p| start.years_since(p.birth_date))
             .and_then(|years| u8::try_from(years).ok())
             .unwrap_or(candidate.age);

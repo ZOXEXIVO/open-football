@@ -105,7 +105,11 @@ impl ClubResult {
         }
     }
 
-    pub fn process<D: LeagueProcessAccess>(mut self, data: &mut D, _result: &mut SimulationResult) {
+    pub fn process<D: LeagueProcessAccess>(self, data: &mut D, _result: &mut SimulationResult) {
+        self.apply(data);
+    }
+
+    pub(crate) fn apply<D: LeagueProcessAccess>(mut self, data: &mut D) {
         self.finance.process(data);
         self.process_teams(data);
         self.board.process(data);

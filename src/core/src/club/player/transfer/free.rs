@@ -214,6 +214,11 @@ pub struct FreeAgentMarketState {
 }
 
 impl FreeAgentMarketState {
+    #[cfg(feature = "career-census")]
+    pub fn confirmed_release(&self) -> Option<NaiveDate> {
+        self.known_release.then_some(self.free_since)
+    }
+
     /// Number of offers received in the last 30 days. Computed from
     /// `recent_offer_dates`; the helper prunes stale entries on every
     /// `on_offer_received` so the vector stays small.

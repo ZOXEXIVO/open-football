@@ -32,7 +32,6 @@
 use std::any::Any;
 use std::cmp::Reverse;
 use std::mem::take;
-use std::ops::Range;
 use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 
@@ -42,11 +41,9 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 use super::country_workers::{CountryPhase, CountryWorkers};
 use crate::MatchRuntime;
 use crate::club::player::model::settlement::AssuranceOutcome;
-use crate::continent::{
-    Continent, ContinentBuildOutput, ContinentBuildState, ContinentResult, CountryWork,
-};
-use crate::country::CountryResult;
+use crate::continent::{Continent, ContinentBuildOutput, ContinentResult, CountryWork};
 use crate::country::result::transfers::{TransferTail, TransferTick};
+use crate::country::{CountryResult, LoanReturnChecks};
 use crate::league::result::WorldSnapshot;
 use crate::r#match::{Match, MatchResult};
 use crate::transfers::pool::FreeAgentBumpBatch;
@@ -126,29 +123,16 @@ impl<'gc> WorldMatchdayResult<'gc> {
     /// `continents` is `&mut data.continents` — taken as a split
     /// borrow alongside the immutable `world` snapshot.
     pub fn process(&mut self, continents: &mut [Continent], world: WorldSnapshot<'_>) {
-        let builds = take(&mut self.builds);
-
-        // 1. Flatten every continent's matches into one global Vec
-        //    while remembering each continent's slice as a `Range`
-        //    so we can split results back without re-grouping by id.
-        let mut global_matches: Vec<Match> = Vec::new();
-        let mut continent_ranges: Vec<Range<usize>> = Vec::with_capacity(builds.len());
-        let mut build_states: Vec<Option<ContinentBuildState<'gc>>> =
-            Vec::with_capacity(builds.len());
-        for build in builds {
-            let start = global_matches.len();
-            match build {
-                Some(ContinentBuildOutput { matches, state, .. }) => {
-                    global_matches.extend(matches);
-                    continent_ranges.push(start..global_matches.len());
-                    build_states.push(Some(state));
-                }
-                None => {
-                    continent_ranges.push(start..start);
-                    build_states.push(None);
-                }
-            }
-        }
+        let mut global_matches: Vec<Match> = Vec::with_capacity(self.match_total());
+        let build_states: Vec<_> = take(&mut self.builds)
+            .into_iter()
+            .map(|build| {
+                let ContinentBuildOutput { matches, state, .. } = build?;
+                let count = matches.len();
+                global_matches.extend(matches);
+                Some((state, count))
+            })
+            .collect();
 
         // 2. ONE global engine_pool dispatch. The DistributedDispatcher
         //    sees a single batch covering the whole world's matchday
@@ -167,46 +151,35 @@ impl<'gc> WorldMatchdayResult<'gc> {
         };
         drop(phase);
 
-        // 3. Hand each continent its share of the results, in the order
-        //    the ranges were captured — consecutive, so draining the
-        //    global batch front to back moves every result exactly once.
+        // Send the dispatch buffer straight into the country queues. Keep
+        // continent boundaries even if a build failed or a slot is missing.
         let phase = PerformanceProfiler::phase_scope("A2a_result_split", 1);
         let mut played = global_results.into_iter();
-        let per_continent: Vec<Vec<MatchResult>> = continent_ranges
-            .iter()
-            .map(|r| played.by_ref().take(r.len()).collect())
-            .collect();
-        drop(phase);
-
-        // 4. Every country of every continent in one queue, heaviest
-        //    first, so the countries that set the tail start first and
-        //    the light ones fill in behind them. A panic still costs its
-        //    whole continent: recorded once on the global counter and
-        //    substituted with an empty result, same shape as the
-        //    simulate-side guard.
-        let phase = PerformanceProfiler::phase_scope("A2b_continent_fanout", 1);
         let identities: Vec<(u32, String, bool)> = continents
             .iter()
             .zip(&build_states)
             .map(|(continent, state)| (continent.id, continent.name.clone(), state.is_some()))
             .collect();
-        let mut queue: Vec<(usize, usize, CountryWork<'_, 'gc>)> = Vec::new();
-        for (continent_idx, ((continent, state), results)) in continents
-            .iter_mut()
-            .zip(build_states)
-            .zip(per_continent)
-            .enumerate()
+        let mut queue = Vec::new();
+        for (continent_idx, (continent, state)) in
+            continents.iter_mut().zip(build_states).enumerate()
         {
-            if let Some(state) = state {
-                for (country_idx, work) in continent
-                    .country_work(state, results)
-                    .into_iter()
-                    .enumerate()
-                {
-                    queue.push((continent_idx, country_idx, work));
-                }
+            if let Some((state, count)) = state {
+                let mut results = played.by_ref().take(count);
+                let countries = continent.country_work(state, &mut results);
+                results.for_each(drop);
+                queue.extend(
+                    countries
+                        .into_iter()
+                        .enumerate()
+                        .map(|(country_idx, work)| (continent_idx, country_idx, work)),
+                );
             }
         }
+        drop(played);
+        drop(phase);
+
+        let phase = PerformanceProfiler::phase_scope("A2b_continent_fanout", 1);
         queue.sort_by_key(|(_, _, work)| Reverse(work.weight()));
         let mut done = Self::run_countries(queue, world);
         done.sort_unstable_by_key(|(continent_idx, country_idx, _)| (*continent_idx, *country_idx));
@@ -286,18 +259,6 @@ impl<'gc> WorldMatchdayResult<'gc> {
         )
     }
 
-    /// Collect every domestically-signed player id staged on each
-    /// country's `DeferredTransferOps`, for the drain's world-wide
-    /// interest sweep.
-    fn collect_domestic_signed_ids(&self) -> Vec<u32> {
-        self.continents
-            .iter()
-            .flat_map(|cr| cr.countries.iter())
-            .filter_map(|country_r| country_r.deferred_transfer_ops.as_ref())
-            .flat_map(|ops| ops.domestic_signed_ids.iter().copied())
-            .collect()
-    }
-
     /// Aggregate every country's free-agent market bumps (offer / reject
     /// / block-reason) into one [`FreeAgentBumpBatch`]. Fed to the
     /// world-wide `apply_free_agent_market_bumps_batch` pass so the
@@ -343,13 +304,16 @@ impl<'gc> WorldMatchdayResult<'gc> {
         PerformanceProfiler::phase("C7_confirm_purchases", 1, || {
             data.confirm_future_purchases(date)
         });
-        let signed = self.collect_domestic_signed_ids();
+        result.match_results.reserve(self.dispatched);
+        let checks = PerformanceProfiler::phase("C7_loan_checks", 1, || {
+            LoanReturnChecks::prepare(data, self.continents.iter().flat_map(|c| &c.countries))
+        });
         let moving_coaches = self.take_promises_for_departing_staff();
         let drain = PerformanceProfiler::phase_scope("C7_continent_results", 1);
         let tails: Vec<TransferTail> = self
             .continents
             .into_iter()
-            .flat_map(|continent_result| continent_result.process(data, result))
+            .flat_map(|continent_result| continent_result.process(data, result, &checks))
             .collect();
         drop(drain);
         for promise in moving_coaches {
@@ -359,7 +323,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
             data.settle_future_purchases(date)
         });
         PerformanceProfiler::phase("C7_finish_transfers", 1, || {
-            TransferTick::conclude(data, signed, tails, date)
+            TransferTick::conclude(data, tails, date)
         });
     }
 

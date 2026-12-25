@@ -44,6 +44,7 @@ pub use term::{LoanLength, LoanTerm};
 
 use crate::PlayerValueCalculator;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::transfers::deal::negotiation::TransferNegotiation;
 use crate::transfers::view::player::PlayerView;
 use crate::transfers::view::world::ForeignPool;
 use chrono::{Datelike, NaiveDate, Weekday};
@@ -119,43 +120,47 @@ impl LoanPipeline {
     ) -> FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>> {
         let mut map: FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>> = FxHashMap::default();
         for negotiation in country.transfer_market.negotiations.values() {
-            if !negotiation.is_loan {
-                continue;
-            }
-            if !negotiation.reserves_arrival() {
-                continue;
-            }
-            // Stamped profile first — a FOREIGN loan target can't be
-            // resolved by the in-country walk, which made in-flight
-            // cross-border loans invisible to the depth cap (a borrower
-            // could stack a domestic keeper loan on top of a pending
-            // foreign one against the same "1 GK" snapshot).
-            let assessed = negotiation
-                .current_offer
-                .personal_terms
-                .as_ref()
-                .and_then(|terms| {
-                    let player = terms.arrival_assessment?;
-                    let role = terms
-                        .playing_time
-                        .as_ref()
-                        .map_or(player.position, |r| r.position);
-                    Some((role.position_group(), player.level))
-                });
-            if let Some(profile) = assessed.or(negotiation.loan_target_profile) {
+            if let Some(profile) = Self::pending_profile(country, date, negotiation) {
                 map.entry(negotiation.buying_club_id)
                     .or_default()
                     .push(profile);
-            } else if let Some(player) =
-                PlayerView::find_player_in_country(country, negotiation.player_id)
-            {
-                map.entry(negotiation.buying_club_id).or_default().push((
-                    player.position().position_group(),
-                    AbilityEstimator::level_on(player, date),
-                ));
             }
         }
         map
+    }
+
+    fn pending_profile(
+        country: &Country,
+        date: NaiveDate,
+        negotiation: &TransferNegotiation,
+    ) -> Option<(PlayerFieldPositionGroup, u8)> {
+        if !negotiation.is_loan || !negotiation.reserves_arrival() {
+            return None;
+        }
+        // Stamped profile first — a FOREIGN loan target can't be
+        // resolved by the in-country walk, which made in-flight
+        // cross-border loans invisible to the depth cap (a borrower
+        // could stack a domestic keeper loan on top of a pending
+        // foreign one against the same "1 GK" snapshot).
+        let assessed = negotiation
+            .current_offer
+            .personal_terms
+            .as_ref()
+            .and_then(|terms| {
+                let player = terms.arrival_assessment?;
+                let role = terms
+                    .playing_time
+                    .as_ref()
+                    .map_or(player.position, |r| r.position);
+                Some((role.position_group(), player.level))
+            });
+        assessed.or(negotiation.loan_target_profile).or_else(|| {
+            let player = PlayerView::find_player_in_country(country, negotiation.player_id)?;
+            Some((
+                player.position().position_group(),
+                AbilityEstimator::level_on(player, date),
+            ))
+        })
     }
 
     /// The date the borrower offers for a rest-of-season loan.

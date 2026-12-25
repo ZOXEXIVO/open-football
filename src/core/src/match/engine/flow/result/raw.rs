@@ -211,10 +211,36 @@ impl MatchResultRaw {
     }
 
     pub fn copy_without_data_positions(&self) -> Self {
-        let mut copy = self.clone();
-        copy.position_data = ResultMatchPositionData::empty();
-        copy.recording_artifacts = None;
-        copy
+        // A replay can be several MB. Leave both local tracks and remote
+        // recording chunks on the original that the replay writer consumes.
+        Self {
+            score: self.score.clone(),
+            fixture: self.fixture,
+            position_data: ResultMatchPositionData::empty(),
+            recording_artifacts: None,
+            left_team_players: self.left_team_players.clone(),
+            right_team_players: self.right_team_players.clone(),
+            match_time_ms: self.match_time_ms,
+            additional_time_ms: self.additional_time_ms,
+            player_stats: self.player_stats.clone(),
+            substitutions: self.substitutions.clone(),
+            chances: self.chances.clone(),
+            physical_snapshots: self.physical_snapshots.clone(),
+            penalty_shootout: self.penalty_shootout.clone(),
+            player_of_the_match_id: self.player_of_the_match_id,
+            starting_home_tactic: self.starting_home_tactic,
+            starting_away_tactic: self.starting_away_tactic,
+            final_home_tactic: self.final_home_tactic,
+            final_away_tactic: self.final_away_tactic,
+            coach_home: self.coach_home.clone(),
+            coach_away: self.coach_away.clone(),
+            tally: self.tally.clone(),
+            weather: self.weather,
+            pitch: self.pitch,
+            standard_of_football: self.standard_of_football,
+            penalty_saves: self.penalty_saves.clone(),
+            penalty_misses: self.penalty_misses.clone(),
+        }
     }
 
     /// Every goal in the order it was scored: when, on the match clock, and
@@ -465,6 +491,33 @@ impl PartialEq for MatchResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_copy_keeps_the_match_report_and_leaves_replays_on_the_original() {
+        use nalgebra::Vector3;
+
+        let mut raw = MatchResultRaw::with_match_time(5_400_000);
+        raw.position_data = ResultMatchPositionData::new();
+        raw.position_data
+            .add_ball_positions(100, Vector3::new(1.0, 2.0, 3.0));
+        raw.recording_artifacts = Some(RecordingArtifacts {
+            chunks: vec![(1, vec![1, 2, 3])],
+            metadata: vec![4, 5],
+        });
+        raw.player_of_the_match_id = Some(17);
+        raw.left_team_players.main.push(17);
+        raw.penalty_saves.push(12);
+
+        let stored = raw.copy_without_data_positions();
+        assert!(stored.position_data.is_empty());
+        assert!(stored.recording_artifacts.is_none());
+        assert_eq!(stored.match_time_ms, raw.match_time_ms);
+        assert_eq!(stored.player_of_the_match_id, Some(17));
+        assert_eq!(stored.left_team_players.main, [17]);
+        assert_eq!(stored.penalty_saves, [12]);
+        assert_eq!(raw.position_data.ball_track().len(), 1);
+        assert_eq!(raw.recording_artifacts.unwrap().byte_len(), 5);
+    }
 
     fn kick(goalkeeper_id: Option<u32>, scored: bool) -> PenaltyShootoutKick {
         PenaltyShootoutKick {

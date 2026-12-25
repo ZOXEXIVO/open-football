@@ -27,6 +27,7 @@ use crate::{
 use crate::{PathwayStage, TransferItem};
 use chrono::NaiveDate;
 use log::debug;
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 #[cfg_attr(test, derive(Debug))]
@@ -54,6 +55,32 @@ pub(crate) struct MarketPresence {
 }
 
 impl MarketPresence {
+    /// Both the squad review and authorised sales read the same open rows.
+    /// Preserve the first loan date in market order, including deferred rows.
+    fn snapshot(market: &TransferMarket) -> FxHashMap<(u32, u32), Self> {
+        let mut by_player: FxHashMap<_, Self> = FxHashMap::default();
+        for row in market
+            .listings
+            .open()
+            .filter(|row| row.is_seller_advertised())
+        {
+            let key = (row.club_id, row.player_id);
+            match row.listing_type {
+                TransferListingType::Transfer => by_player.entry(key).or_default().for_sale = true,
+                TransferListingType::Loan => {
+                    by_player
+                        .entry(key)
+                        .or_default()
+                        .loan_listed_since
+                        .get_or_insert(row.listed_date);
+                }
+                TransferListingType::EndOfContract => {}
+            }
+        }
+        by_player
+    }
+
+    #[cfg(test)]
     pub(crate) fn of(market: &TransferMarket, owner: u32, player_id: u32) -> Self {
         Self {
             for_sale: market
@@ -129,9 +156,25 @@ impl PendingListing {
 /// name goes on each decision.
 struct ClubListingScope<'c> {
     club: &'c Club,
+    market: &'c FxHashMap<(u32, u32), MarketPresence>,
     date: NaiveDate,
     price_level: f32,
     decided_by: String,
+}
+
+impl ClubListingScope<'_> {
+    fn presence(&self, player: u32) -> MarketPresence {
+        self.market
+            .get(&(self.club.id, player))
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+#[derive(Default)]
+struct ClubListings {
+    pending: Vec<PendingListing>,
+    private: Vec<(u32, u32)>,
 }
 
 /// What the numeric listing gates measure a player against: his own
@@ -159,38 +202,46 @@ impl ListingPass {
         date: NaiveDate,
         summary: &mut TransferActivitySummary,
     ) {
-        let mut listings_to_add: Vec<PendingListing> = Vec::new();
         Self::withdraw_what_he_stopped_asking_for(country, date);
-        let mut private = Vec::new();
+        let market = MarketPresence::snapshot(&country.transfer_market);
         let price_level = country.settings.pricing.price_level;
         let window_mgr = TransferWindowManager::for_country(country.id, &country.code, date);
         let current_window = window_mgr.current_window_dates(country.id, date);
 
-        for club in &country.clubs {
-            let squad_analysis = Self::analyze_squad_needs(club, date);
+        let decisions: Vec<_> = country
+            .clubs
+            .par_iter()
+            .filter_map(|club| {
+                let main_team = club.teams.teams.first()?;
+                let squad_analysis = Self::analyze_squad_needs(club, date);
+                let scope = ClubListingScope {
+                    club,
+                    market: &market,
+                    date,
+                    price_level,
+                    decided_by: main_team.staffs.head_coach_name(),
+                };
 
-            if club.teams.teams.is_empty() {
-                continue;
-            }
-
-            let main_team = &club.teams.teams[0];
-            let scope = ClubListingScope {
-                club,
-                date,
-                price_level,
-                decided_by: main_team.staffs.head_coach_name(),
-            };
-
-            Self::main_squad_listings(
-                country,
-                &scope,
-                main_team,
-                &squad_analysis,
-                current_window,
-                &mut listings_to_add,
-                &mut private,
-            );
-            Self::authorised_listings(country, &scope, &mut listings_to_add);
+                let mut rows = ClubListings::default();
+                Self::main_squad_listings(
+                    country,
+                    &scope,
+                    main_team,
+                    &squad_analysis,
+                    current_window,
+                    &mut rows.pending,
+                    &mut rows.private,
+                );
+                Self::authorised_listings(country, &scope, &mut rows.pending);
+                Some(rows)
+            })
+            .collect();
+        // Quotas and publication follow the original club and squad order.
+        let mut listings_to_add = Vec::new();
+        let mut private = Vec::new();
+        for rows in decisions {
+            listings_to_add.extend(rows.pending);
+            private.extend(rows.private);
         }
         for (owner, player) in private {
             if let Some(p) = country.club_mut(owner).and_then(|club| {
@@ -219,152 +270,187 @@ impl ListingPass {
 
     /// A pending negotiation defers withdrawal only for the row it uses.
     pub(crate) fn withdraw_what_he_stopped_asking_for(country: &mut Country, date: NaiveDate) {
-        let market = &mut country.transfer_market;
-        for club in &mut country.clubs {
-            club.review_public_sales(market, date);
-            club.renew_releases(date);
-            let incompatible: Vec<_> = club
-                .transfer_plan
-                .loan_out_candidates
-                .iter()
-                .filter_map(|c| {
-                    let p = club
-                        .teams
-                        .find_team_with_player(c.player_id)?
-                        .players
-                        .find(c.player_id)?;
-                    ((!p.placement_term_available(date)
-                        || LoanAssetGuard::committed(club, p, date, &country.code))
-                        && !p.move_is_agreed()
-                        && !club.placement_committed(p))
-                    .then_some((p.id, p.placement_held(date)))
-                })
-                .collect();
-            let plan = &mut club.transfer_plan;
-            for (id, temporary) in incompatible {
-                if temporary {
-                    plan.hold_placement(id);
-                } else {
-                    plan.withdraw_placement(id);
-                }
-            }
-            for row in market
-                .listings
-                .open_mut()
-                .filter(|l| l.club_id == club.id && l.is_seller_advertised())
-            {
-                row.defer_withdrawal(false);
-                let id = row.player_id;
-                let player = club
-                    .teams
-                    .teams
-                    .iter_mut()
-                    .find_map(|t| t.players.find_mut(id));
-                if let Some(p) = player {
-                    if row.listing_type == TransferListingType::Loan {
-                        if !plan.loan_withdrawals.contains(&id)
-                            && p.placement_term_available(date)
-                            && plan
-                                .loan_out_candidates
-                                .iter()
-                                .any(|candidate| candidate.player_id == id)
-                        {
-                            continue;
-                        }
-                    } else if row.is_live_sale() {
-                        if let Some(sale) = plan.public_sales.get(&id) {
-                            if sale.origin() != row.origin
-                                || row.reason.as_deref().is_some_and(|r| r != sale.reason())
-                            {
-                                p.decision_history.add(
-                                    date,
-                                    "dec_transfer_listed".into(),
-                                    sale.reason().into(),
-                                    String::new(),
-                                );
-                                row.reason = Some(sale.reason().into());
-                                row.origin = sale.origin();
-                            }
-                            continue;
-                        }
-                        if row.status == TransferListingStatus::Available {
-                            if row.origin == TransferListingOrigin::PlayerAsked {
-                                p.on_listing_withdrawn(date);
-                            }
-                            plan.transfer_broadcasts.remove(&id);
-                        }
-                    } else {
-                        continue;
-                    }
-                }
-                if row.status == TransferListingStatus::Available {
-                    row.withdraw();
-                } else {
-                    row.defer_withdrawal(true);
-                }
-            }
-            plan.loan_withdrawals.retain(|id| {
-                market
-                    .public_listing(club.id, *id, TransferListingType::Loan)
-                    .is_some()
-            });
-        }
-        Self::reconcile_stale_market_statuses(country);
+        let market = &country.transfer_market;
+        country
+            .clubs
+            .par_iter_mut()
+            .for_each(|club| club.review_public_sales(market, date));
+        Self::refresh_listings(country, Some(date));
     }
 
     /// The team list is a single price per player. Mirror the sale when
     /// available and otherwise the remaining route, including after a move.
     fn reconcile_stale_market_statuses(country: &mut Country) {
-        let mut quotes = FxHashMap::default();
+        Self::refresh_listings(country, None);
+    }
+
+    fn refresh_listings(country: &mut Country, withdrawal: Option<NaiveDate>) {
+        // Partition the actual rows, not copies. Each job has exclusive
+        // access to one club and its own listings, including pending bids.
+        let mut owners = FxHashMap::default();
         for row in country
             .transfer_market
             .listings
             .open_mut()
-            .filter(|l| l.is_seller_advertised())
+            .filter(|row| row.is_seller_advertised())
         {
-            let pair = quotes
-                .entry((row.club_id, row.player_id))
-                .or_insert((None, None, None));
+            owners.entry(row.club_id).or_insert_with(Vec::new).push(row);
+        }
+        let jobs: Vec<_> = country
+            .clubs
+            .iter_mut()
+            .map(|club| {
+                let rows = owners.remove(&club.id).unwrap_or_default();
+                (club, rows)
+            })
+            .collect();
+        let code = &country.code;
+        jobs.into_par_iter().for_each(|(club, mut rows)| {
+            if let Some(date) = withdrawal {
+                Self::withdraw_club(club, &mut rows, date, code);
+            }
+            Self::refresh_teams(club, rows);
+        });
+    }
+
+    fn withdraw_club(
+        club: &mut Club,
+        rows: &mut [&mut TransferListing],
+        date: NaiveDate,
+        code: &str,
+    ) {
+        club.renew_releases(date);
+        let incompatible: Vec<_> = club
+            .transfer_plan
+            .loan_out_candidates
+            .iter()
+            .filter_map(|c| {
+                let p = club
+                    .teams
+                    .iter()
+                    .find_map(|team| team.players.find(c.player_id))?;
+                ((!p.placement_term_available(date)
+                    || LoanAssetGuard::committed(club, p, date, code))
+                    && !p.move_is_agreed()
+                    && !club.placement_committed(p))
+                .then_some((p.id, p.placement_held(date)))
+            })
+            .collect();
+        let plan = &mut club.transfer_plan;
+        for (id, temporary) in incompatible {
+            if temporary {
+                plan.hold_placement(id);
+            } else {
+                plan.withdraw_placement(id);
+            }
+        }
+        for row in rows.iter_mut() {
+            row.defer_withdrawal(false);
+            let id = row.player_id;
+            let player = club
+                .teams
+                .teams
+                .iter_mut()
+                .find_map(|t| t.players.find_mut(id));
+            if let Some(p) = player {
+                if row.listing_type == TransferListingType::Loan {
+                    if !plan.loan_withdrawals.contains(&id)
+                        && p.placement_term_available(date)
+                        && plan
+                            .loan_out_candidates
+                            .iter()
+                            .any(|candidate| candidate.player_id == id)
+                    {
+                        continue;
+                    }
+                } else if row.is_live_sale() {
+                    if let Some(sale) = plan.public_sales.get(&id) {
+                        if sale.origin() != row.origin
+                            || row.reason.as_deref().is_some_and(|r| r != sale.reason())
+                        {
+                            p.decision_history.add(
+                                date,
+                                "dec_transfer_listed".into(),
+                                sale.reason().into(),
+                                String::new(),
+                            );
+                            row.reason = Some(sale.reason().into());
+                            row.origin = sale.origin();
+                        }
+                        continue;
+                    }
+                    if row.status == TransferListingStatus::Available {
+                        if row.origin == TransferListingOrigin::PlayerAsked {
+                            p.on_listing_withdrawn(date);
+                        }
+                        plan.transfer_broadcasts.remove(&id);
+                    }
+                } else {
+                    continue;
+                }
+            }
+            if row.status == TransferListingStatus::Available {
+                row.withdraw();
+            } else {
+                row.defer_withdrawal(true);
+            }
+        }
+
+        club.transfer_plan.loan_withdrawals.retain(|id| {
+            rows.iter().any(|row| {
+                row.player_id == *id
+                    && row.status.is_open()
+                    && row.is_seller_advertised()
+                    && row.listing_type == TransferListingType::Loan
+            })
+        });
+    }
+
+    fn refresh_teams(club: &mut Club, rows: Vec<&mut TransferListing>) {
+        let mut quotes = FxHashMap::default();
+        for row in rows
+            .into_iter()
+            .filter(|row| row.status.is_open() && row.is_seller_advertised())
+        {
+            let pair = quotes.entry(row.player_id).or_insert((None, None, None));
             match row.listing_type {
                 TransferListingType::Transfer => pair.0 = Some(row),
                 TransferListingType::Loan => pair.1 = Some(row),
                 TransferListingType::EndOfContract => pair.2 = Some(row),
             }
         }
-        for club in &mut country.clubs {
-            for team in &mut club.teams.teams {
-                team.transfer_list = Default::default();
-                for p in &mut team.players.players {
-                    let mut sale = None;
-                    let mut loan = None;
-                    let mut free = None;
-                    if let Some((a, b, c)) = quotes.remove(&(club.id, p.id)) {
-                        sale = a;
-                        loan = b;
-                        free = c;
-                    }
-                    if let Some(contract) = p.contract.as_mut() {
-                        contract.is_transfer_listed = sale
-                            .as_ref()
-                            .is_some_and(|row| row.origin == TransferListingOrigin::SellerListed);
-                    }
-                    for (route, status) in [
-                        (&mut sale, PlayerStatusType::Lst),
-                        (&mut loan, PlayerStatusType::Loa),
-                    ] {
-                        if let Some(row) = route {
-                            row.team_id = team.id;
-                            if !p.statuses.has(status) {
-                                p.statuses.add(row.listed_date, status);
-                            }
-                        } else {
-                            p.statuses.remove(status);
+        for team in &mut club.teams.teams {
+            team.transfer_list = Default::default();
+            for p in &mut team.players.players {
+                let mut sale = None;
+                let mut loan = None;
+                let mut free = None;
+                if let Some((a, b, c)) = quotes.remove(&p.id) {
+                    sale = a;
+                    loan = b;
+                    free = c;
+                }
+                if let Some(contract) = p.contract.as_mut() {
+                    contract.is_transfer_listed = sale
+                        .as_ref()
+                        .is_some_and(|row| row.origin == TransferListingOrigin::SellerListed);
+                }
+                for (route, status) in [
+                    (&mut sale, PlayerStatusType::Lst),
+                    (&mut loan, PlayerStatusType::Loa),
+                ] {
+                    if let Some(row) = route {
+                        row.team_id = team.id;
+                        if !p.statuses.has(status) {
+                            p.statuses.add(row.listed_date, status);
                         }
+                    } else {
+                        p.statuses.remove(status);
                     }
-                    if let Some(row) = sale.or(loan).or(free) {
-                        team.transfer_list
-                            .add(TransferItem::new(p.id, row.asking_price.clone()));
-                    }
+                }
+                if let Some(row) = sale.or(loan).or(free) {
+                    team.transfer_list
+                        .add(TransferItem::new(p.id, row.asking_price.clone()));
                 }
             }
         }
@@ -1288,7 +1374,7 @@ impl ListingPass {
         let decided_by = &scope.decided_by;
 
         for player in &main_team.players.players {
-            let presence = MarketPresence::of(&country.transfer_market, club.id, player.id);
+            let presence = scope.presence(player.id);
             match ListingPass::evaluate_player_listing(
                 player,
                 squad_analysis,
@@ -1350,10 +1436,7 @@ impl ListingPass {
         for (index, team) in club.teams.teams.iter().enumerate() {
             for p in team.players.iter() {
                 if let Some(sale) = club.transfer_plan.public_sales.get(&p.id)
-                    && country
-                        .transfer_market
-                        .public_listing(club.id, p.id, TransferListingType::Transfer)
-                        .is_none()
+                    && !scope.presence(p.id).for_sale
                 {
                     let asking_price = match sale.evidence {
                         SaleGrounds::Board { minimum, .. } => {
@@ -1385,10 +1468,7 @@ impl ListingPass {
                 if index > 0
                     && let Some(ListingDecision::Loan { reason, purpose }) =
                         Self::loan_candidacy_verdict(p, club)
-                    && country
-                        .transfer_market
-                        .public_listing(club.id, p.id, TransferListingType::Loan)
-                        .is_none()
+                    && scope.presence(p.id).loan_listed_since.is_none()
                     && p.placement_term_available(scope.date)
                     && !Self::retains_cover(p, scope.date)
                     && LoanAssetGuard::for_approach(club, p, scope.date, &country.code).entertains()
@@ -3053,6 +3133,51 @@ mod tests {
                 band_target: None,
             });
         Fixture::country(club)
+    }
+
+    #[test]
+    fn listing_snapshot_agrees_with_public_rows_for_each_owner_and_route() {
+        let day = Fixture::date(2026, 6, 12);
+        let mut market = TransferMarket::new();
+        let listing = |owner, kind| {
+            TransferListing::new(
+                101,
+                owner,
+                10,
+                CurrencyValue::new(1_000.0, Currency::Usd),
+                day,
+                kind,
+            )
+        };
+        let mut cold = listing(100, TransferListingType::Transfer);
+        cold.origin = TransferListingOrigin::SyntheticUnsolicited;
+        market.listings.push(cold);
+        let mut cancelled = listing(200, TransferListingType::Loan);
+        cancelled.withdraw();
+        market.listings.push(cancelled);
+        let mut pending = listing(100, TransferListingType::Loan);
+        pending.status = TransferListingStatus::InNegotiation;
+        pending.defer_withdrawal(true);
+        market.listings.push(pending);
+        let mut later = listing(100, TransferListingType::Loan);
+        later.listed_date = day.succ_opt().unwrap();
+        market.listings.push(later);
+        market
+            .listings
+            .push(listing(200, TransferListingType::Transfer));
+        market
+            .listings
+            .push(listing(300, TransferListingType::EndOfContract));
+        let index = MarketPresence::snapshot(&market);
+        for owner in [100, 200, 300, 400] {
+            let old = MarketPresence::of(&market, owner, 101);
+            let found = index.get(&(owner, 101)).copied().unwrap_or_default();
+            assert_eq!(found.for_sale, old.for_sale);
+            assert_eq!(found.loan_listed_since, old.loan_listed_since);
+        }
+        assert_eq!(index[&(100, 101)].loan_listed_since, Some(day));
+        assert!(!index[&(100, 101)].for_sale);
+        assert!(index[&(200, 101)].for_sale);
     }
 
     #[test]

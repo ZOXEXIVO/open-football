@@ -5,7 +5,7 @@ use crate::club::player::transfer::PreContractAgreement;
 use crate::transfers::deal::negotiation::TransferNegotiation;
 use crate::transfers::deal::offer::{ArrivalTerm, TransferClause};
 use crate::transfers::gate::fit::SquadRegistrationLimits;
-use crate::transfers::market::PreContractSources;
+use crate::transfers::market::{PoolArrival, PreContractSources};
 use crate::transfers::pipeline::TransferRequest;
 use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::view::player::PlayerView;
@@ -172,6 +172,24 @@ impl ArrivalRoom {
         loans: impl Iterator<Item = LoanRegistration>,
         youth: Option<u32>,
     ) -> Self {
+        Self::with_pending(country, club, except, term, loans, youth, &[])
+    }
+
+    pub(crate) fn wage_limit(&self) -> Option<u32> {
+        self.wage.map(|room| room.floor() as u32)
+    }
+
+    /// The country pass has not published today's accepted offers yet.
+    /// Book their exact terms in the same calendar as older commitments.
+    pub(crate) fn with_pending(
+        country: &Country,
+        club: &Club,
+        except: u32,
+        term: ArrivalTerm,
+        loans: impl Iterator<Item = LoanRegistration>,
+        youth: Option<u32>,
+        pending: &[PoolArrival],
+    ) -> Self {
         let mut calendar = RegistrationCalendar {
             term,
             opening: RegistrationUse::default(),
@@ -200,7 +218,13 @@ impl ArrivalRoom {
         for loan in loans {
             loan.book(&mut calendar, country.id, youth.is_none());
         }
-        for pool in country.transfer_market.incoming_from_pool(club.id, except) {
+        let mut fees = 0.0;
+        for pool in country
+            .transfer_market
+            .incoming_from_pool(club.id, except)
+            .chain(pending)
+        {
+            fees += pool.upfront;
             calendar.book(
                 pool.term,
                 pool.youth_team == youth,
@@ -220,7 +244,6 @@ impl ArrivalRoom {
                 agreement.annual_wage,
             );
         }
-        let mut fees = 0.0;
         for talk in country.transfer_market.incoming_for(club.id, except) {
             fees += Self::unreserved_fee(talk);
             let stay =
@@ -279,11 +302,20 @@ impl ArrivalRoom {
         if talk.registration_fee.is_some() {
             return 0.0;
         }
-        TransferClause::upfront_after_installments(
-            talk.current_offer.base_fee.amount,
-            talk.is_loan || talk.selling_country_id.is_some(),
-            &talk.current_offer.clauses,
-        )
+        let signing = if talk.selling_club_id == 0 && !talk.is_loan {
+            talk.current_offer
+                .personal_terms
+                .as_ref()
+                .map_or(0.0, |terms| terms.signing_costs())
+        } else {
+            0.0
+        };
+        signing
+            + TransferClause::upfront_after_installments(
+                talk.current_offer.base_fee.amount,
+                talk.is_loan || talk.selling_country_id.is_some(),
+                &talk.current_offer.clauses,
+            )
     }
 
     fn talk_wage(talk: &TransferNegotiation) -> u32 {

@@ -1,5 +1,6 @@
 use crate::club::staff::StaffPool;
 mod end_of_period;
+pub(crate) use end_of_period::LoanReturnChecks;
 pub mod transfers;
 
 use crate::club::board::manager::ManagerMarketTick;
@@ -16,8 +17,10 @@ use crate::{ClubResult, SimulationResult};
 pub struct CountryResult {
     pub country_id: u32,
     pub leagues: Vec<LeagueResult>,
+    /// Kept for callers that construct results directly. The matchday
+    /// workers consume their club results before producing this value.
     pub clubs: Vec<ClubResult>,
-    /// MatchResults already fanned through `LeagueResult::process_local`
+    /// Match results already applied through `LeagueResult::take_processed`
     /// during Phase A. Phase C just pushes them into the world
     /// `SimulationResult.match_results` — no further per-match work
     /// remains. The tuple keys are league_id, kept so callers can
@@ -53,28 +56,13 @@ impl CountryResult {
         self,
         data: &mut SimulatorData,
         result: &mut SimulationResult,
+        loan_checks: &LoanReturnChecks,
     ) -> Option<TransferTail> {
         let current_date = data.date.date();
-        let country_id = self.get_country_id(data);
-
-        // Country-local subphases (media coverage, country reputation,
-        // end-of-period, international competitions, economic factors,
-        // preseason) all moved into `Country::simulate` (Phase A) so
-        // they parallelize across countries via the existing
-        // `countries.par_iter_mut()`.
-
-        // Phase 1: Drain match results that `LeagueResult::process_local`
-        // already fanned through in Phase A. The per-match stat /
-        // morale / discipline pipeline has run inside the parallel
-        // pass; here we just publish the results into the world
-        // SimulationResult so callers downstream of the simulator
-        // (UI, match storage) see them.
+        let country_id = self.country_id;
         let any_new_season = self.leagues.iter().any(|l| l.new_season_started);
-
-        for (_lid, match_results) in self.processed_match_results {
-            for mr in match_results {
-                result.match_results.push(mr);
-            }
+        for (_, matches) in self.processed_match_results {
+            result.match_results.extend(matches);
         }
         // Apply deferred global ops emitted by Phase A with world access.
         for fee in self.deferred_global_ops.loan_appearance_fees {
@@ -131,16 +119,12 @@ impl CountryResult {
 
         drop(stage);
 
-        // Phase 2: Club result processing was driven from
-        // `Country::simulate` (Phase A) via CountryProcessCtx. Nothing
-        // to do here for the per-club mutations; placeholder shells
-        // sit in self.clubs only to preserve the type signature.
-        let _ = &self.clubs;
-
         // Regular loan return check for non-season-end days
         let stage = PerformanceProfiler::stage_scope("drain_loans", 2);
         if !any_new_season {
-            Self::process_loan_returns(data, country_id, current_date);
+            if loan_checks.includes(country_id) {
+                Self::process_loan_returns(data, country_id, current_date);
+            }
             // Monthly mid-loan recall pass: depth emergencies at the
             // parent and failing loans convert the (previously unused)
             // recall window into an actual early return.
@@ -166,9 +150,5 @@ impl CountryResult {
                 TransferTick::apply_deferred_transfer_ops(data, ops, current_date)
             })
         })
-    }
-
-    fn get_country_id(&self, _data: &SimulatorData) -> u32 {
-        self.country_id
     }
 }

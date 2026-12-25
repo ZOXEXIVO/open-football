@@ -1,24 +1,22 @@
-use crate::club::ClubResult;
 use crate::context::GlobalContext;
 use crate::country::CountryResult;
 use crate::country::country::{Country, CountryPendingState};
 use crate::country::result::transfers::DeferredTransferOps;
-use crate::league::LeagueResult;
 use crate::league::result::{DeferredGlobalOps, LeaguePendingState};
+use crate::league::{League, LeagueResult};
 use crate::r#match::MatchResult;
 use crate::utils::PerformanceProfiler;
 use chrono::NaiveDate;
+use rayon::iter::{IntoParallelIterator, ParallelExtend, ParallelIterator};
 use rustc_hash::FxHashMap;
-use std::mem::take;
 
 /// The day's match results as the country routes them: league, cup and
 /// playoff results plus the processed-match and deferred-op state that
 /// travel to the final `CountryResult`.
 pub struct CountryMatchdayResults {
-    league_results: Vec<LeagueResult>,
-    clubs_results: Vec<ClubResult>,
-    processed_match_results: Vec<(u32, Vec<MatchResult>)>,
-    deferred_global_ops: DeferredGlobalOps,
+    pub(crate) league_results: Vec<LeagueResult>,
+    pub(crate) processed_match_results: Vec<(u32, Vec<MatchResult>)>,
+    pub(crate) deferred_global_ops: DeferredGlobalOps,
 }
 
 impl CountryMatchdayResults {
@@ -74,7 +72,6 @@ impl CountryMatchdayResults {
         drop(stage);
         Self {
             league_results,
-            clubs_results: Vec::new(),
             processed_match_results: Vec::new(),
             deferred_global_ops: DeferredGlobalOps::new(),
         }
@@ -88,20 +85,34 @@ impl CountryMatchdayResults {
         by_league: &mut FxHashMap<u32, Vec<MatchResult>>,
         league_results: &mut Vec<LeagueResult>,
     ) {
-        for (league, slot) in country.leagues.leagues.iter_mut().zip(pending) {
-            let Some(pending) = slot else {
-                continue;
+        // Claim each batch in league order. Standings and schedules are
+        // league-owned, while squad changes wait for the ordered fan-out.
+        // Small rounds already share the pool across countries. Splitting
+        // those again can leave a league waiting behind a whole market tick.
+        const PARALLEL_FIXTURES: usize = 32;
+        let split = by_league.len() > 1
+            && by_league.values().map(Vec::len).sum::<usize>() >= PARALLEL_FIXTURES;
+        let jobs = country
+            .leagues
+            .leagues
+            .iter_mut()
+            .zip(pending)
+            .filter_map(|(league, slot)| {
+                let pending = slot?;
+                let results = by_league.remove(&league.id).unwrap_or_default();
+                Some((league, pending, results))
+            });
+        let process =
+            |(league, pending, results): (&mut League, LeaguePendingState, Vec<MatchResult>)| {
+                let league_ctx =
+                    ctx.with_league(league.id, league.slug.clone(), &[], league.reputation);
+                league.simulate_process(results, pending, &country.clubs, &league_ctx, current_date)
             };
-            let results = by_league.remove(&league.id).unwrap_or_default();
-            let league_ctx =
-                ctx.with_league(league.id, league.slug.clone(), &[], league.reputation);
-            league_results.push(league.simulate_process(
-                results,
-                pending,
-                &country.clubs,
-                &league_ctx,
-                current_date,
-            ));
+        if split {
+            let batch: Vec<_> = jobs.collect();
+            league_results.par_extend(batch.into_par_iter().map(process));
+        } else {
+            league_results.extend(jobs.map(process));
         }
     }
 
@@ -179,41 +190,12 @@ impl CountryMatchdayResults {
         }
     }
 
-    pub fn league_results(&self) -> &[LeagueResult] {
-        &self.league_results
-    }
-
-    pub fn with_clubs(mut self, clubs_results: Vec<ClubResult>) -> Self {
-        self.clubs_results = clubs_results;
-        self
-    }
-
-    pub fn take_clubs(&mut self) -> Vec<ClubResult> {
-        take(&mut self.clubs_results)
-    }
-
-    pub fn take_league_results(&mut self) -> Vec<LeagueResult> {
-        take(&mut self.league_results)
-    }
-
-    pub fn set_league_results(&mut self, league_results: Vec<LeagueResult>) {
-        self.league_results = league_results;
-    }
-
-    pub fn record_processed(&mut self, processed: Vec<(u32, Vec<MatchResult>)>) {
-        self.processed_match_results = processed;
-    }
-
-    pub fn deferred_global_ops_mut(&mut self) -> &mut DeferredGlobalOps {
-        &mut self.deferred_global_ops
-    }
-
     pub fn into_country_result(
         self,
         country_id: u32,
         deferred_transfer_ops: DeferredTransferOps,
     ) -> CountryResult {
-        let mut result = CountryResult::new(country_id, self.league_results, self.clubs_results);
+        let mut result = CountryResult::new(country_id, self.league_results, Vec::new());
         result.processed_match_results = self.processed_match_results;
         result.deferred_global_ops = self.deferred_global_ops;
         result.deferred_transfer_ops = Some(deferred_transfer_ops);

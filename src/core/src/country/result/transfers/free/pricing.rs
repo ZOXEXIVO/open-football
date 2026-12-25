@@ -106,6 +106,7 @@ impl BuyerRoleFit {
 /// — so role inference, the wage model, and the contract-length policy
 /// cannot drift between entry points.
 pub(super) struct FreeAgentOfferPricing {
+    pub one_year: bool,
     pub role: BuyerRoleFit,
     pub reservation_wage: u32,
     pub offer_wage: u32,
@@ -148,6 +149,7 @@ impl FreeAgentOfferPricing {
             candidate.career_pressure,
         );
         FreeAgentOfferPricing {
+            one_year: false,
             role,
             reservation_wage,
             offer_wage,
@@ -166,11 +168,15 @@ impl FreeAgentOfferPricing {
             pitch: None,
             pitch_eligible: None,
             annual_wage: self.offer_wage,
-            contract_years: FreeAgentMarketCalculator::stage_contract_years(
-                MarketStage::from_days_free(candidate.days_free),
-                candidate.age,
-                candidate.ability,
-            ),
+            contract_years: if self.one_year {
+                1
+            } else {
+                FreeAgentMarketCalculator::stage_contract_years(
+                    MarketStage::from_days_free(candidate.days_free),
+                    candidate.age,
+                    candidate.ability,
+                )
+            },
             role: self.role,
         }
     }

@@ -1070,6 +1070,11 @@ impl PlayerTraining {
     /// Skill-match score for the session type. Maps to 1..20 to mirror
     /// the rest of the breakdown's units.
     fn session_fit_score(player: &Player, session: &TrainingSession) -> f32 {
+        Self::drill_execution(player, &session.session_type)
+    }
+
+    /// The observable execution of a drill, before motivation or training effects.
+    pub(crate) fn drill_execution(player: &Player, drill: &TrainingType) -> f32 {
         let p = &player.skills.physical;
         let t = &player.skills.technical;
         let m = &player.skills.mental;
@@ -1081,7 +1086,7 @@ impl PlayerTraining {
                 xs.iter().sum::<f32>() / xs.len() as f32
             }
         };
-        let raw = match session.session_type {
+        let raw = match drill {
             TrainingType::Endurance => avg(&[p.stamina, p.natural_fitness]),
             TrainingType::Strength => avg(&[p.strength, p.jumping]),
             TrainingType::Speed => avg(&[p.pace, p.agility]),

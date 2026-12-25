@@ -825,13 +825,7 @@ impl LeagueResult {
             let Some(context) = ScoutingMemoryContext::for_side(side.team_id, data) else {
                 continue;
             };
-            let appeared: Vec<u32> = side
-                .main
-                .iter()
-                .copied()
-                .chain(side.substitutes_used.iter().copied())
-                .collect();
-            for player_id in appeared {
+            for &player_id in side.main.iter().chain(&side.substitutes_used) {
                 if let Some(action) = Self::scouting_memory_action(
                     player_id,
                     fixture,
@@ -2237,12 +2231,11 @@ impl EffectiveRatingCalculator {
             .and_then(|i| i.get_player_location(player_id));
         let country_code = location
             .and_then(|(_, country_id, _, _)| data.country_info().get(&country_id))
-            .map(|ci| ci.code.clone())
+            .map(|ci| ci.code.as_str())
             .unwrap_or_default();
-        let club_rep = location
-            .and_then(|(_, _, _, team_id)| data.team(team_id))
-            .map(|t| t.reputation.overall_score())
-            .unwrap_or(0.0);
+        let team = location.and_then(|(_, _, _, team_id)| data.team(team_id));
+        let club_rep = team.map_or(0.0, |t| t.reputation.overall_score());
+        let player = data.player(player_id);
 
         // Build the public/effective rating in two stages:
         //   1) settlement adjustment — single source of truth for the
@@ -2259,11 +2252,10 @@ impl EffectiveRatingCalculator {
         // `RatingContext` upstream stays purely stat-line — the
         // raw/public split is owned here.
         let adjusted_from_settlement = Self::settlement_adjusted_rating(
-            player_id,
+            player,
             stats,
-            data,
             now,
-            &country_code,
+            country_code,
             club_rep,
             side_ctx,
             location,
@@ -2275,11 +2267,8 @@ impl EffectiveRatingCalculator {
         // canonical source; the per-player
         // `relations.get_team_chemistry()` is reserved for the
         // adaptation read above where there's no clean team context.
-        let team_chem = location
-            .and_then(|(_, _, _, team_id)| data.team(team_id))
-            .map(|t| t.team_chemistry())
-            .unwrap_or(50.0);
-        let inputs = Self::shape_inputs(player_id, data, club_rep, opponent_rep, team_chem);
+        let team_chem = team.map_or(50.0, Team::team_chemistry);
+        let inputs = Self::shape_inputs(player, club_rep, opponent_rep, team_chem);
         Self::shape_rating(
             player_id,
             stats,
@@ -2293,18 +2282,16 @@ impl EffectiveRatingCalculator {
     /// Settlement adjustment plus its adaptation context. The raw stat-line
     /// rating is returned unchanged when the player isn't found or the
     /// adaptation model has nothing to apply.
-    #[allow(clippy::too_many_arguments)]
-    fn settlement_adjusted_rating<D: LeagueProcessAccess>(
-        player_id: u32,
+    fn settlement_adjusted_rating(
+        player: Option<&Player>,
         stats: &PlayerMatchEndStats,
-        data: &D,
         now: NaiveDate,
         country_code: &str,
         club_rep: f32,
         side_ctx: Option<&MatchSideContext>,
         location: Option<(u32, u32, u32, u32)>,
     ) -> f32 {
-        data.player(player_id)
+        player
             .map(|p| {
                 // TODO: mentor_quality is not yet surfaced by the
                 // squad-life system as a per-player snapshot — the
@@ -2350,15 +2337,13 @@ impl EffectiveRatingCalculator {
     /// Personality and team-state inputs for the rating shape. Defaults match
     /// an unknown player: neutral temperament, pressure, professionalism and
     /// chemistry, baseline big-match weighting and neutral morale.
-    fn shape_inputs<D: LeagueProcessAccess>(
-        player_id: u32,
-        data: &D,
+    fn shape_inputs(
+        player: Option<&Player>,
         club_rep: f32,
         opponent_rep: f32,
         team_chem: f32,
     ) -> RatingShapeInputs {
-        let (consistency, big_match, temperament, pressure, professionalism) = data
-            .player(player_id)
+        let (consistency, big_match, temperament, pressure, professionalism) = player
             .map(|p| {
                 (
                     p.attributes.consistency,
@@ -2369,10 +2354,7 @@ impl EffectiveRatingCalculator {
                 )
             })
             .unwrap_or((10.0, 10.0, 10.0, 10.0, 10.0));
-        let morale = data
-            .player(player_id)
-            .map(|p| p.happiness().morale)
-            .unwrap_or(50.0);
+        let morale = player.map_or(50.0, |p| p.happiness().morale);
         RatingShapeInputs {
             club_rep,
             opponent_rep,

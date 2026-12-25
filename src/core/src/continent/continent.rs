@@ -352,7 +352,7 @@ impl Continent {
     pub fn country_work<'a, 'gc>(
         &'a mut self,
         state: ContinentBuildState<'gc>,
-        results: Vec<MatchResult>,
+        results: impl IntoIterator<Item = MatchResult>,
     ) -> Vec<CountryWork<'a, 'gc>> {
         let mut played = results.into_iter();
         self.countries

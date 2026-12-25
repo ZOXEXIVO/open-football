@@ -19,6 +19,7 @@ use crate::SimulatorData;
 use crate::club::player::happiness::CompletedLoanSpell;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::transfers::TransferRoutePolicy;
+use crate::transfers::deal::negotiation::TransferNegotiation;
 use crate::transfers::loan::LoanPipeline;
 use crate::transfers::market::knowledge::PlacementReach;
 use crate::transfers::market::window::MarketCadence;
@@ -302,7 +303,7 @@ impl<'a> ForeignBorrower<'a> {
         quoted_fee: Option<u32>,
         funds: u32,
         projected: Option<PlacementQuote>,
-    ) -> Result<(PlacementQuote, Option<StartBonus>), Reply> {
+    ) -> Result<InvitationBid, Reply> {
         let day = self.date;
         let borrower = self.club.id;
         let timing = PerformanceProfiler::stage_scope("placement_role", 4);
@@ -340,7 +341,24 @@ impl<'a> ForeignBorrower<'a> {
         {
             return Err(Reply::Alternative);
         }
-        Ok((offer, quote.bonus))
+        if country.id == summary.country_id {
+            return Ok(InvitationBid::Domestic(offer, quote.bonus));
+        }
+        let mut action = self.approach(
+            board,
+            summary,
+            TransferReason::key("signing_reason_loan_broadcast"),
+            None,
+            false,
+        );
+        action.bonus = quote.bonus;
+        if action.is_development {
+            action.terms = Some(offer.terms);
+        }
+        if let Some(quoted) = quoted_fee {
+            action.offer_amount = action.offer_amount.min(f64::from(quoted));
+        }
+        Ok(InvitationBid::Foreign(Box::new(action)))
     }
 
     fn asking(p: &PlayerSummary) -> f64 {
@@ -859,6 +877,7 @@ impl<'a> ForeignBorrower<'a> {
 
 /// What one club's turn needs from the rest of the market: who already has a
 /// pursuit in flight, and how many negotiations each club is carrying.
+#[derive(Default)]
 pub(super) struct MarketLoad {
     pending_loans: FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>>,
     active_counts: FxHashMap<u32, u32>,
@@ -873,26 +892,31 @@ impl MarketLoad {
     }
 
     fn read(country: &Country, date: NaiveDate) -> Self {
-        let mut active_counts = FxHashMap::default();
-        let mut active_pairs = FxHashSet::default();
-        let mut reserved_pairs = FxHashSet::default();
+        let mut load = Self::default();
         for talk in country.transfer_market.negotiations.values() {
-            let pair = (talk.player_id, talk.buying_club_id);
-            if talk.status.is_active() {
-                *active_counts.entry(talk.buying_club_id).or_default() += 1;
-                active_pairs.insert(pair);
-            }
-            // An accepted transfer awaiting registration still blocks an
-            // invitation, even though it no longer counts as active talks.
-            if talk.reserves_arrival() {
-                reserved_pairs.insert(pair);
-            }
+            load.record(country, date, talk);
         }
-        Self {
-            pending_loans: LoanPipeline::pending_incoming_loans_by_club(country, date),
-            active_counts,
-            active_pairs,
-            reserved_pairs,
+        load
+    }
+
+    /// During an invitation round talks are only added. Update the same
+    /// counts and squad depth for the new arrival as for the morning read.
+    fn record(&mut self, country: &Country, date: NaiveDate, talk: &TransferNegotiation) {
+        let pair = (talk.player_id, talk.buying_club_id);
+        if talk.status.is_active() {
+            *self.active_counts.entry(talk.buying_club_id).or_default() += 1;
+            self.active_pairs.insert(pair);
+        }
+        // An accepted transfer awaiting registration still blocks an
+        // invitation, even though it no longer counts as active talks.
+        if talk.reserves_arrival() {
+            self.reserved_pairs.insert(pair);
+            if let Some(profile) = LoanPipeline::pending_profile(country, date, talk) {
+                self.pending_loans
+                    .entry(talk.buying_club_id)
+                    .or_default()
+                    .push(profile);
+            }
         }
     }
 }
@@ -1211,7 +1235,7 @@ impl InvitationRound {
     }
 
     /// Earlier invitations can fill the last slot after the morning market
-    /// reading. Opening talks invalidates this same load in `Invitation::send`.
+    /// reading. Opening talks updates this same load in `Invitation::answer`.
     pub(super) fn still_has_room(
         &mut self,
         data: &SimulatorData,
@@ -1325,6 +1349,15 @@ enum Projection {
     Deferred,
     Visit(u8, Box<LoanVisit>),
     Ready(PlacementQuote),
+    Decision {
+        funds: u32,
+        outcome: Result<InvitationBid, Reply>,
+    },
+}
+
+enum InvitationBid {
+    Domestic(PlacementQuote, Option<StartBonus>),
+    Foreign(Box<ForeignLoanAction>),
 }
 
 impl Invitation {
@@ -1348,7 +1381,15 @@ impl Invitation {
             .filter_map(|((owner, player), reports)| {
                 let mut offer = Self::new(data, owner, player, day)?;
                 for (market, visit) in reports {
-                    offer.project(data, round, market, visit.borrower, visit.fee, Some(visit));
+                    offer.project(
+                        data,
+                        round,
+                        market,
+                        visit.borrower,
+                        visit.fee,
+                        Some(visit),
+                        0,
+                    );
                 }
                 Some(((owner, player), Box::new(offer)))
             })
@@ -1434,6 +1475,7 @@ impl Invitation {
         borrower: u32,
         fee: u32,
         report: Option<&LoanVisit>,
+        funds: u32,
     ) {
         let (Some(country), Some(load), Some(outlook)) = (
             data.country(market),
@@ -1445,9 +1487,25 @@ impl Invitation {
         self.quote(Some(fee));
         let result = self
             .borrower(country, borrower, load, &data.market_map, outlook)
-            .and_then(|(_, suitor, _)| suitor.project(&self.summary, Some(fee), report));
+            .and_then(|(_, suitor, board)| {
+                let quote = suitor.project(&self.summary, Some(fee), report)?;
+                // A staged report is only visible to the role projection.
+                // Wait for the diary to be restored before consulting it again.
+                if report.is_some() {
+                    return Ok(Projection::Ready(quote));
+                }
+                let outcome = suitor.answer(
+                    country,
+                    &board,
+                    &self.summary,
+                    Some(fee),
+                    funds,
+                    Some(quote),
+                );
+                Ok(Projection::Decision { funds, outcome })
+            });
         let result = match result {
-            Ok(quote) => Projection::Ready(quote),
+            Ok(projection) => projection,
             Err(Reply::Skipped(reason)) => Projection::Skipped(reason),
             Err(Reply::Deferred) => Projection::Deferred,
             Err(Reply::Question(priority, wage)) => country
@@ -1497,10 +1555,6 @@ impl Invitation {
                 self.book(data, country_id, borrower, priority, *visit, round)
             }
             other => {
-                let terms = match other {
-                    Some(Projection::Ready(quote)) => Some(quote),
-                    _ => None,
-                };
                 self.quote(quoted_fee);
                 let map = data.market_map.clone();
                 let Some(country) = data.country_mut(country_id) else {
@@ -1522,7 +1576,7 @@ impl Invitation {
                     .or_insert_with(|| MarketLoad::read(country, day));
                 let outlook = round.outlooks.entry(borrower).or_default();
                 match self.answer(
-                    country, borrower, quoted_fee, funds, load, &map, outlook, terms,
+                    country, borrower, quoted_fee, funds, load, &map, outlook, other,
                 ) {
                     Reply::Question(priority, wage) => self
                         .propose_visit(data, country_id, borrower, quoted_fee, wage)
@@ -1543,7 +1597,6 @@ impl Invitation {
             round.changed_borrowers.insert(borrower);
         }
         if matches!(reply, Reply::Opened(_)) {
-            round.loads.remove(&country_id);
             round.new_arrivals.insert(borrower);
             if let Some(outlook) = round.outlooks.get_mut(&borrower) {
                 outlook.arrival_reserved();
@@ -1717,65 +1770,74 @@ impl Invitation {
         borrower: u32,
         quoted_fee: Option<u32>,
         funds: u32,
-        load: &MarketLoad,
+        load: &mut MarketLoad,
         map: &MarketMap,
         outlook: &LoanOutlook,
-        projected: Option<PlacementQuote>,
+        projected: Option<Projection>,
     ) -> Reply {
         let summary = &self.summary;
         let player = summary.player_id;
         let day = self.day;
-        let country_id = country.id;
-        let timing = PerformanceProfiler::stage_scope("placement_facts", 4);
-        let (idx, suitor, board) = match self.borrower(country, borrower, load, map, outlook) {
-            Ok(parts) => parts,
-            Err(reply) => return reply,
-        };
-        drop(timing);
-        let (quote, bonus) =
-            match suitor.answer(country, &board, summary, quoted_fee, funds, projected) {
-                Ok(terms) => terms,
-                Err(Reply::Referred(lead)) => {
-                    let leads = &mut country.clubs[idx].transfer_plan.loan_leads;
-                    if leads.iter().any(|l| l.player == player) {
-                        return Reply::Skipped("existing_lead");
+        // An earlier placement by this parent may have spent its bonus
+        // budget. In that case obtain a live answer with the new limit.
+        let outcome = match projected {
+            Some(Projection::Decision {
+                funds: previous,
+                outcome,
+            }) if previous == funds => outcome,
+            other => {
+                let timing = PerformanceProfiler::stage_scope("placement_facts", 4);
+                let (idx, suitor, board) =
+                    match self.borrower(country, borrower, load, map, outlook) {
+                        Ok(parts) => parts,
+                        Err(reply) => return reply,
+                    };
+                drop(timing);
+                let terms = match other {
+                    Some(Projection::Ready(quote)) => Some(quote),
+                    _ => None,
+                };
+                match suitor.answer(country, &board, summary, quoted_fee, funds, terms) {
+                    Err(Reply::Referred(lead)) => {
+                        let leads = &mut country.clubs[idx].transfer_plan.loan_leads;
+                        if leads.iter().any(|l| l.player == player) {
+                            return Reply::Skipped("existing_lead");
+                        }
+                        leads.push(lead);
+                        return Reply::Referred(lead);
                     }
-                    leads.push(lead);
-                    return Reply::Referred(lead);
+                    result => result,
                 }
-                Err(other) => return other,
-            };
-        if country_id == summary.country_id {
-            ListingBroadcast::open_invitation(
-                country,
-                day,
-                borrower,
-                summary,
-                quote.fee,
-                bonus,
-                quote.terms,
-            );
-        } else {
-            let mut action = suitor.approach(
-                &board,
-                summary,
-                TransferReason::key("signing_reason_loan_broadcast"),
-                None,
-                false,
-            );
-            action.bonus = bonus;
-            if action.is_development {
-                action.terms = Some(quote.terms);
             }
-            if let Some(quoted) = quoted_fee {
-                action.offer_amount = action.offer_amount.min(f64::from(quoted));
+        };
+        // Either route opens at most one negotiation via start_for_parent.
+        // Use its allocated id instead of scanning the entire market again.
+        let opening = country.transfer_market.next_negotiation_id;
+        let bonus = match outcome {
+            Err(reply) => return reply,
+            Ok(InvitationBid::Domestic(quote, bonus)) => {
+                ListingBroadcast::open_invitation(
+                    country,
+                    day,
+                    borrower,
+                    summary,
+                    quote.fee,
+                    bonus,
+                    quote.terms,
+                );
+                bonus
             }
-            ForeignLoanScan::open(country, day, action);
-        }
-        if country
-            .transfer_market
-            .has_active_negotiation_for(player, borrower)
+            Ok(InvitationBid::Foreign(action)) => {
+                let bonus = action.bonus;
+                ForeignLoanScan::open(country, day, *action);
+                bonus
+            }
+        };
+        if let Some(talk) = country.transfer_market.negotiations.get(&opening)
+            && talk.reserves_arrival()
         {
+            debug_assert_eq!((talk.player_id, talk.buying_club_id), (player, borrower));
+            load.record(country, day, talk);
             Reply::Opened(bonus.map_or(0, |b| b.limit))
         } else {
             Reply::Declined
@@ -2636,5 +2698,49 @@ impl ForeignLoanScan {
             negotiation.target_nationality = Some(action.player.nationality_country_id);
             negotiation.open_salary_at(action.player.salary);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transfers::deal::NegotiationStatus;
+    use crate::transfers::tests::kit::{TestCountry, TestDate};
+
+    #[test]
+    fn incremental_loan_load_matches_rebuilding_after_an_invitation() {
+        let date = TestDate::today();
+        let mut country = TestCountry::new(1).build();
+        let talk = |id, buyer| {
+            let offer = TransferOffer::new(CurrencyValue::new(100., Currency::Usd), buyer, date);
+            TransferNegotiation::new(id, 100 + id, 0, 1, buyer, offer, date, 0.5, 0.5, 22, 0.5)
+        };
+        let mut accepted = talk(1, 2);
+        accepted.status = NegotiationStatus::Accepted;
+        accepted.registration_fee = Some(0.);
+        country.transfer_market.negotiations.insert(1, accepted);
+        country.transfer_market.negotiations.insert(2, talk(2, 3));
+        let mut current = MarketLoad::read(&country, date);
+        let mut invited = talk(3, 2);
+        invited.is_loan = true;
+        invited.loan_target_profile = Some((PlayerFieldPositionGroup::Defender, 135));
+        country.transfer_market.negotiations.insert(3, invited);
+        current.record(&country, date, &country.transfer_market.negotiations[&3]);
+        let rebuilt = MarketLoad::read(&country, date);
+        assert_eq!(current.active_counts, rebuilt.active_counts);
+        assert_eq!(current.active_pairs, rebuilt.active_pairs);
+        assert_eq!(current.reserved_pairs, rebuilt.reserved_pairs);
+        assert_eq!(current.pending_loans, rebuilt.pending_loans);
+        assert_eq!(
+            current.pending_loans,
+            LoanPipeline::pending_incoming_loans_by_club(&country, date)
+        );
+        assert_eq!(current.active_counts[&2], 1);
+        assert!(current.reserved_pairs.contains(&(101, 2)));
+        assert!(current.active_pairs.contains(&(103, 2)));
+        assert_eq!(
+            current.pending_loans[&2],
+            [(PlayerFieldPositionGroup::Defender, 135)]
+        );
     }
 }

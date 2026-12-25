@@ -59,34 +59,31 @@ impl LeagueResult {
         }
     }
 
-    pub fn process(self, data: &mut SimulatorData, result: &mut SimulationResult) {
-        if let Some(match_results) = self.match_results {
-            for mut match_result in match_results {
-                if Self::process_match_results(&mut match_result, data) {
-                    result.match_results.push(match_result);
-                }
-            }
+    pub fn process(mut self, data: &mut SimulatorData, result: &mut SimulationResult) {
+        if let Some(matches) = self.take_processed(data) {
+            result.match_results.extend(matches);
         }
     }
 
-    /// Country-local entry point. Same per-match pipeline as `process`,
-    /// but driven through a `CountryProcessCtx` so it can run inside
-    /// `Country::simulate` (Phase A) without `&mut SimulatorData`. The
-    /// processed match results are pushed onto `out_match_results`; the
-    /// simulator's serial Phase C drains them into
-    /// `SimulationResult.match_results` after the parallel pass joins.
     pub fn process_local(
-        self,
+        mut self,
         ctx: &mut CountryProcessCtx<'_>,
         out_match_results: &mut Vec<MatchResult>,
     ) {
-        if let Some(match_results) = self.match_results {
-            for mut match_result in match_results {
-                if Self::process_match_results(&mut match_result, ctx) {
-                    out_match_results.push(match_result);
-                }
-            }
+        if let Some(matches) = self.take_processed(ctx) {
+            out_match_results.extend(matches);
         }
+    }
+
+    /// Keep season flags on the league and forward its original fixture buffer.
+    /// Later corrections need to see earlier fixtures in the same batch.
+    pub(crate) fn take_processed<D: LeagueProcessAccess>(
+        &mut self,
+        data: &mut D,
+    ) -> Option<Vec<MatchResult>> {
+        let mut matches = self.match_results.take()?;
+        matches.retain_mut(|fixture| Self::process_match_results(fixture, data));
+        Some(matches)
     }
 
     /// Process a cup match result (Champions League, etc.) through the stat pipeline.
@@ -147,8 +144,8 @@ impl LeagueResult {
         let kickoff = data.league_mut(result.league_id).and_then(|league| {
             league
                 .schedule
-                .update_match_result(&result.id, &result.score);
-            league.schedule.kickoff_of(&result.id).map(|at| at.time())
+                .record_and_get_kickoff(&result.id, &result.score)
+                .map(|at| at.time())
         });
         let match_id: Arc<str> = Arc::from(result.id.as_str());
         let home_team_id = result.score.home_team.team_id;

@@ -133,14 +133,26 @@ impl Schedule {
     }
 
     pub fn update_match_result(&mut self, id: &str, score: &Score) {
-        let mut _updated = false;
+        self.record_and_get_kickoff(id, score);
+    }
 
-        for tour in &mut self.tours.iter_mut().filter(|t| !t.played()) {
-            if let Some(item) = tour.items.iter_mut().find(|i| i.id == id) {
-                item.result = Some(score.clone());
-                _updated = true;
+    /// The original kickoff is also needed for a lineup correction after
+    /// the round has closed. Only unfinished rounds can change their score.
+    pub(crate) fn record_and_get_kickoff(
+        &mut self,
+        id: &str,
+        score: &Score,
+    ) -> Option<NaiveDateTime> {
+        let mut kickoff = None;
+        for tour in &mut self.tours {
+            if let Some(index) = tour.items.iter().position(|i| i.id == id) {
+                kickoff.get_or_insert(tour.items[index].date);
+                if !tour.played() {
+                    tour.items[index].result = Some(score.clone());
+                }
             }
         }
+        kickoff
     }
 
     /// Every team with a fixture on `date`, played or not — the continental
@@ -355,7 +367,10 @@ mod tests {
         let sunday: Vec<ScheduleItem> = schedule.get_matches(at(2026, 10, 11, 0, 0));
         assert_eq!(sunday.len(), 1);
         assert_eq!(sunday[0].id, id);
-        schedule.update_match_result(&id, &Score::new(1, 2));
+        assert_eq!(
+            schedule.record_and_get_kickoff(&id, &Score::new(1, 2)),
+            Some(at(2026, 10, 11, 16, 30))
+        );
         assert!(schedule.tours[0].items.last().unwrap().result.is_some());
     }
 

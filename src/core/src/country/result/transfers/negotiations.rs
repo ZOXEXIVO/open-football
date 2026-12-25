@@ -54,6 +54,8 @@ use crate::transfers::pipeline::LoanOutReason;
 use crate::transfers::pipeline::advice::report::AdviceReport;
 use crate::transfers::pipeline::approach::ApproachPass;
 use crate::transfers::pipeline::trace::TransferTrace;
+#[cfg(feature = "career-census")]
+use crate::transfers::pool::PoolEvent;
 use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::squad::ledger::{FreshIncome, ReplacementScarcity};
 use crate::transfers::squad::ledger::{LedgerContext, LedgerPressure};
@@ -360,6 +362,16 @@ impl NegotiationPass {
     }
 
     fn negotiation_data(country: &Country, neg_id: u32) -> Option<NegotiationData> {
+        let mut deal = Self::negotiation_terms(country, neg_id)?;
+        deal.player_is_available = CountryRoster::find(country, deal.player_id).is_some_and(|p| {
+            AvailabilityView::read(p, deal.is_loan, deal.listing_origin).available_soft
+        });
+        Some(deal)
+    }
+
+    // The global fee pass reads availability at the seller, including loans
+    // registered abroad. It has no need to search the buyer's squads first.
+    fn negotiation_terms(country: &Country, neg_id: u32) -> Option<NegotiationData> {
         let negotiation = country.transfer_market.negotiations.get(&neg_id)?;
         // Another medical in this pass may already have closed a rival's bid.
         if !negotiation.status.is_active() {
@@ -376,10 +388,6 @@ impl NegotiationPass {
             .map(|listing| listing.status.is_open())
             .unwrap_or(false);
         let listing_origin = listing_ref.map(|listing| listing.origin);
-        let player_is_available = CountryRoster::find(country, negotiation.player_id)
-            .map(|player| AvailabilityView::read(player, negotiation.is_loan, listing_origin))
-            .map(|view| view.available_soft)
-            .unwrap_or(false);
         let sell_on_percentage = negotiation.current_offer.clauses.iter().find_map(|clause| {
             if let TransferClause::SellOnClause(pct) = clause {
                 Some(*pct)
@@ -403,7 +411,7 @@ impl NegotiationPass {
             player_ambition: negotiation.player_ambition,
             asking_price,
             has_market_listing,
-            player_is_available,
+            player_is_available: false,
             listing_origin,
             selling_country_id: negotiation.selling_country_id,
             selling_continent_id: negotiation.selling_continent_id,
@@ -1517,6 +1525,8 @@ impl NegotiationPass {
         // it counted against his market state — the "player actually rejected
         // a negotiated offer" moment, not the candidate scan.
         if neg_data.selling_country_id.is_none() && neg_data.selling_club_id == 0 {
+            #[cfg(feature = "career-census")]
+            PoolEvent::Refused(neg_data.player_id, neg_data.buying_club_id).record();
             outcomes.free_agent_rejected_ids.push(neg_data.player_id);
         }
         ApproachPass::on_negotiation_resolved(
@@ -4186,11 +4196,19 @@ impl SellerBidOrdering {
     /// seller's preferred bid resolves first within each (player_id)
     /// group. Across players the original order is preserved.
     pub fn order(country: &Country, date: NaiveDate) -> Vec<u32> {
+        Self::filtered(country, date, |_| true)
+    }
+
+    fn filtered(
+        country: &Country,
+        date: NaiveDate,
+        include: impl Fn(&TransferNegotiation) -> bool,
+    ) -> Vec<u32> {
         let mut entries: Vec<(u32, u32, f64)> = country
             .transfer_market
             .negotiations
             .values()
-            .filter(|n| n.is_phase_ready(date))
+            .filter(|n| n.is_phase_ready(date) && include(n))
             .map(|n| {
                 let pressed = country
                     .clubs
@@ -7331,7 +7349,7 @@ mod tournament_contacts {
                 let mut ops = DeferredTransferOps::empty(1);
                 ops.deferred_transfers = registration.clone();
                 let tail = TransferTick::apply_deferred_transfer_ops(&mut world, ops, date);
-                TransferTick::conclude(&mut world, Vec::new(), vec![tail], date);
+                TransferTick::conclude(&mut world, vec![tail], date);
                 let country = world.country(1).unwrap();
                 let buyer = &country.clubs[1];
                 let seller = &country.clubs[0];
