@@ -37,7 +37,9 @@ use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutingRegion;
-use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
+use crate::transfers::deal::offer::{
+    ArrivalTerm, PersonalTermsOffer, TransferClause, TransferOffer,
+};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::fit::{SquadFitSnapshot, SquadRegistrationLimits};
 use crate::transfers::loan::interest::{DestinationAppeal, InterestDraw, LoanApproachMemory};
@@ -207,6 +209,7 @@ struct Sellable {
 /// A loan a parent club is offering around, and to whom.
 struct LoanPushAction {
     bonus: Option<StartBonus>,
+    terms: Option<Box<PersonalTermsOffer>>,
     evidence: Option<RecruitmentObservation>,
     borrower_id: u32,
     player_id: u32,
@@ -248,6 +251,7 @@ impl ListingBroadcast {
         player: &PlayerSummary,
         fee: f64,
         bonus: Option<StartBonus>,
+        terms: Box<PersonalTermsOffer>,
     ) {
         Self::loan_open(
             country,
@@ -255,6 +259,7 @@ impl ListingBroadcast {
             LoanRoute::Invitation,
             vec![LoanPushAction {
                 bonus,
+                terms: Some(terms),
                 evidence: player.experience.sample().cloned(),
                 borrower_id,
                 player_id: player.player_id,
@@ -523,6 +528,7 @@ impl ListingBroadcast {
             if let Some(borrower_id) = InterestDraw::pick(&destinations) {
                 actions.push(LoanPushAction {
                     bonus: None,
+                    terms: None,
                     evidence: b.experience.sample().cloned(),
                     borrower_id,
                     player_id: b.player_id,
@@ -924,7 +930,11 @@ impl ListingBroadcast {
     /// worth to the parent, relative to one inside it.
     const OFF_CASCADE: f32 = 0.35;
 
-    fn loan_offer(country: &Country, date: NaiveDate, action: &LoanPushAction) -> TransferOffer {
+    fn loan_offer(
+        country: &Country,
+        date: NaiveDate,
+        action: &mut LoanPushAction,
+    ) -> TransferOffer {
         let mut clauses = Vec::new();
         if let Some(option_fee) = LoanPipeline::loan_option_fee(country, action, date) {
             clauses.push(TransferClause::LoanOptionToBuy(CurrencyValue {
@@ -942,15 +952,17 @@ impl ListingBroadcast {
             clauses,
             contract_length_years: None,
             loan_duration_months: Some(TransferOffer::remaining_loan_months(date, end)),
-            personal_terms: LoanPromise::domestic(
-                country,
-                action.borrower_id,
-                action.selling_club_id,
-                action.player_id,
-                action.is_development,
-                end,
-                date,
-            ),
+            personal_terms: action.terms.take().map(|t| *t).or_else(|| {
+                LoanPromise::domestic(
+                    country,
+                    action.borrower_id,
+                    action.selling_club_id,
+                    action.player_id,
+                    action.is_development,
+                    end,
+                    date,
+                )
+            }),
             offering_club_id: action.borrower_id,
             offered_date: date,
         }
@@ -966,13 +978,13 @@ impl ListingBroadcast {
         // ── Pass 4 (mut market): open the loan negotiations ─────────────
         // The interested club's "response". The player already carries an
         // Available loan listing, so `start_negotiation` has its anchor.
-        for action in actions {
+        for mut action in actions {
             let selling_rep = ClubView::get_club_reputation(country, action.selling_club_id);
             let buying_rep = ClubView::get_club_reputation(country, action.borrower_id);
             let (p_age, p_ambition) =
                 PlayerView::get_player_negotiation_data(country, action.player_id, date);
 
-            let mut offer = Self::loan_offer(country, date, &action);
+            let mut offer = Self::loan_offer(country, date, &mut action);
             if let Some(terms) = &mut offer.personal_terms {
                 terms.loan_start_bonus = action.bonus;
             }

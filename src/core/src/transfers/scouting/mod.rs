@@ -69,13 +69,8 @@ use crate::{Player, Team};
 use chrono::Weekday;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::OnceCell;
 use std::sync::Arc;
-
-struct ScoutAssignmentAction {
-    club_id: u32,
-    assignment: ScoutingAssignment,
-    request_id: u32,
-}
 
 struct ScoutingObservationResult {
     role: RoleAssessment,
@@ -296,71 +291,82 @@ impl ScoutingPass {
         market_map: &MarketMap,
         date: NaiveDate,
     ) {
-        let mut actions: Vec<ScoutAssignmentAction> = Vec::new();
+        // A club owns both its requests and its assignment sequence. Keep
+        // their priority order and scout rotation inside that club.
+        let seeded: Vec<_> = country
+            .clubs
+            .par_iter_mut()
+            .enumerate()
+            .filter_map(|(index, club)| Self::assign_club_scouts(club, date).then_some(index))
+            .collect();
+        Self::seed_shadow_reports(country, world, market_map, date, seeded);
+    }
 
-        for club in &mut country.clubs {
-            Self::close_covered_requests(club, date);
-            Self::close_superseded_assignments(&mut club.transfer_plan);
-            let plan = &club.transfer_plan;
-            if !plan.initialized {
-                continue;
-            }
-
-            let pending_requests = Self::assignable_scout_requests(plan);
-            if pending_requests.is_empty() {
-                continue;
-            }
-
-            let Some(team) = club.first_team() else {
-                continue;
-            };
-            let resolved = team.staffs.resolve_for_transfers();
-
-            let mut sorted_requests = pending_requests;
-            Self::sort_scout_requests(&mut sorted_requests);
-
-            let mut scout_idx = 0;
-            let next_assign_id = plan.next_assignment_id;
-
-            for (i, request) in sorted_requests.iter().enumerate() {
-                let scout_id = if !resolved.scouts.is_empty() {
-                    let s = resolved.scouts[scout_idx % resolved.scouts.len()];
-                    scout_idx += 1;
-                    Some(s.id)
-                } else {
-                    None
-                };
-
-                let mut assignment = ScoutingAssignment::new(
-                    next_assign_id + i as u32,
-                    request.id,
-                    scout_id,
-                    request.position,
-                    request.min_ability,
-                    request.preferred_age_min,
-                    request.preferred_age_max,
-                    request.budget_allocation,
-                );
-                assignment.horizon = request.horizon();
-                assignment.duty = request.duty;
-                assignment.reason = Some(request.reason.clone());
-                assignment.priority = request.priority.clone();
-                assignment.urgency = request.urgency;
-                assignment.internal_cover = request.internal_cover;
-
-                actions.push(ScoutAssignmentAction {
-                    club_id: club.id,
-                    assignment,
-                    request_id: request.id,
-                });
-            }
+    fn assign_club_scouts(club: &mut Club, date: NaiveDate) -> bool {
+        Self::close_covered_requests(club, date);
+        Self::close_superseded_assignments(&mut club.transfer_plan);
+        let plan = &club.transfer_plan;
+        if !plan.initialized {
+            return false;
         }
 
-        let seeded_clubs = Self::stage_scout_assignments(country, actions);
+        let pending_requests = Self::assignable_scout_requests(plan);
+        if pending_requests.is_empty() {
+            return false;
+        }
 
-        // After fresh assignments exist, seed any matching shadow reports
-        // into the active window — saves clubs from cold-starting each window.
-        Self::seed_shadow_reports(country, world, market_map, date, seeded_clubs);
+        let Some(team) = club.first_team() else {
+            return false;
+        };
+        let resolved = team.staffs.resolve_for_transfers();
+
+        let mut sorted_requests = pending_requests;
+        Self::sort_scout_requests(&mut sorted_requests);
+
+        let mut assignments = Vec::with_capacity(sorted_requests.len());
+        let next_assign_id = plan.next_assignment_id;
+
+        for (i, request) in sorted_requests.iter().enumerate() {
+            let scout_id = if !resolved.scouts.is_empty() {
+                let s = resolved.scouts[i % resolved.scouts.len()];
+                Some(s.id)
+            } else {
+                None
+            };
+
+            let mut assignment = ScoutingAssignment::new(
+                next_assign_id + i as u32,
+                request.id,
+                scout_id,
+                request.position,
+                request.min_ability,
+                request.preferred_age_min,
+                request.preferred_age_max,
+                request.budget_allocation,
+            );
+            assignment.horizon = request.horizon();
+            assignment.duty = request.duty;
+            assignment.reason = Some(request.reason.clone());
+            assignment.priority = request.priority.clone();
+            assignment.urgency = request.urgency;
+            assignment.internal_cover = request.internal_cover;
+
+            assignments.push(assignment);
+        }
+
+        let plan = &mut club.transfer_plan;
+        for assignment in assignments {
+            if let Some(req) = plan
+                .transfer_requests
+                .iter_mut()
+                .find(|r| r.id == assignment.transfer_request_id)
+            {
+                req.status = TransferRequestStatus::ScoutingActive;
+            }
+            plan.next_assignment_id = assignment.id + 1;
+            plan.scouting_assignments.push(assignment);
+        }
+        true
     }
 
     fn close_superseded_assignments(plan: &mut ClubTransferPlan) {
@@ -498,72 +504,39 @@ impl ScoutingPass {
         });
     }
 
-    /// Pass 2 of [`Self::assign_scouts`] — write the staged assignments onto
-    /// each club's plan and return the clubs that received one.
-    fn stage_scout_assignments(
-        country: &mut Country,
-        actions: Vec<ScoutAssignmentAction>,
-    ) -> Vec<u32> {
-        let mut seeded_clubs: Vec<u32> = Vec::new();
-        for action in actions {
-            if let Some(club) = country.clubs.iter_mut().find(|c| c.id == action.club_id) {
-                let plan = &mut club.transfer_plan;
-
-                if let Some(req) = plan
-                    .transfer_requests
-                    .iter_mut()
-                    .find(|r| r.id == action.request_id)
-                {
-                    req.status = TransferRequestStatus::ScoutingActive;
-                }
-
-                plan.next_assignment_id = action.assignment.id + 1;
-                plan.scouting_assignments.push(action.assignment);
-                if !seeded_clubs.contains(&club.id) {
-                    seeded_clubs.push(club.id);
-                }
-            }
-        }
-        seeded_clubs
-    }
-
-    /// Seed any matching shadow reports into the active window. A report is
-    /// read again first: a man who has since moved out of the club's standing
-    /// seeds nothing.
+    /// Evaluate only reports that can enter an active assignment. The
+    /// country must stay immutable until every club has finished its review.
     fn seed_shadow_reports(
         country: &mut Country,
         world: WorldPool<'_>,
         market_map: &MarketMap,
         date: NaiveDate,
-        seeded_clubs: Vec<u32>,
+        seeded_clubs: Vec<usize>,
     ) {
-        for club_id in seeded_clubs {
-            let Some(index) = country.clubs.iter().position(|c| c.id == club_id) else {
-                continue;
-            };
-            let keeps: FxHashSet<u32> = {
+        let reports: Vec<_> = seeded_clubs
+            .into_par_iter()
+            .filter_map(|index| {
                 let club = &country.clubs[index];
-                let suitor = Suitor::of(country, club, date);
-                club.transfer_plan
-                    .shadow_reports
-                    .iter()
-                    .map(|s| s.report.player_id)
-                    .filter(|player_id| {
-                        world.find(*player_id).is_some_and(|summary| {
-                            TransferMovePlausibility::read(
-                                &suitor,
-                                summary,
-                                MoveTerms::purchase(true).when_available(summary),
-                                market_map,
-                            )
-                            .reaches(PursuitAction::KeepFile.needs())
-                        })
+                let suitor = OnceCell::new();
+                let reports = club.transfer_plan.reports_from_shadow(|player| {
+                    world.find(player).is_some_and(|summary| {
+                        TransferMovePlausibility::read(
+                            suitor.get_or_init(|| Suitor::of(country, club, date)),
+                            summary,
+                            MoveTerms::purchase(true).when_available(summary),
+                            market_map,
+                        )
+                        .reaches(PursuitAction::KeepFile.needs())
                     })
-                    .collect()
-            };
+                });
+                (!reports.is_empty()).then_some((index, reports))
+            })
+            .collect();
+        for (index, additions) in reports {
             country.clubs[index]
                 .transfer_plan
-                .seed_active_reports_from_shadow(|player_id| keeps.contains(&player_id));
+                .scouting_reports
+                .extend(additions);
         }
     }
 
@@ -2473,6 +2446,49 @@ mod shadow_seed_tests {
                 recorded_on: TestDate::on(2026, 1, 31),
             }
         }
+    }
+
+    #[test]
+    fn only_new_matching_files_are_valued_once_in_report_order() {
+        use std::cell::RefCell;
+
+        let mut plan = TestClub::new(1).build().transfer_plan;
+        for id in [42, 17] {
+            plan.scouting_assignments.push(ScoutingAssignment::new(
+                id,
+                id,
+                None,
+                PlayerPositionType::MidfielderCenter,
+                80,
+                19,
+                29,
+                1_000_000.0,
+            ));
+        }
+        plan.scouting_reports.push(Fx::shadow(1).report);
+        let mut unmatched = Fx::shadow(2);
+        unmatched.position_group = PlayerFieldPositionGroup::Forward;
+        plan.shadow_reports = vec![
+            Fx::shadow(1),
+            unmatched,
+            Fx::shadow(3),
+            Fx::shadow(3),
+            Fx::shadow(4),
+            Fx::shadow(4),
+            Fx::shadow(5),
+        ];
+        let checked = RefCell::new(Vec::new());
+        plan.seed_active_reports_from_shadow(|player| {
+            checked.borrow_mut().push(player);
+            player != 4
+        });
+        assert_eq!(checked.into_inner(), [3, 4, 5]);
+        let reports: Vec<_> = plan
+            .scouting_reports
+            .iter()
+            .map(|report| (report.player_id, report.assignment_id))
+            .collect();
+        assert_eq!(reports, [(1, 1), (3, 42), (5, 42)]);
     }
 
     /// A new window reads last window's reports again before they seed

@@ -331,6 +331,7 @@ impl LoanPromise {
             until,
             date,
             None,
+            None,
         )
     }
 
@@ -343,6 +344,7 @@ impl LoanPromise {
         until: NaiveDate,
         date: NaiveDate,
         request: Option<u32>,
+        report: Option<&LoanVisit>,
     ) -> Option<PersonalTermsOffer> {
         let parent = country.clubs.iter().find(|c| c.id == seller)?;
         let player = PlayerView::find_player_in_club(parent, player_id)?;
@@ -371,6 +373,7 @@ impl LoanPromise {
                     date,
                     request,
                     AbilityEstimator::roles(player, date).as_ref(),
+                    report,
                 )?
                 .for_placement(placement),
             development,
@@ -406,6 +409,7 @@ impl LoanPromise {
         until: NaiveDate,
         date: NaiveDate,
         request: Option<u32>,
+        report: Option<&LoanVisit>,
     ) -> Option<PersonalTermsOffer> {
         if development
             && i64::from(player.contract_months_remaining) * 30 <= (until - date).num_days() + 90
@@ -413,7 +417,14 @@ impl LoanPromise {
             return None;
         }
         let candidate = ArrivalCandidate::from_market(player)
-            .for_loan_request(country, buyer, date, request, player.public_roles.as_ref())?
+            .for_loan_request(
+                country,
+                buyer,
+                date,
+                request,
+                player.public_roles.as_ref(),
+                report,
+            )?
             .for_placement(player.placement);
         let mut terms = Self::plan(
             country,
@@ -749,6 +760,7 @@ impl ArrivalCandidate {
         date: NaiveDate,
         request: Option<u32>,
         roles: Option<&PublicRoles>,
+        report: Option<&LoanVisit>,
     ) -> Option<Self> {
         let club = country.club(buyer)?;
         let brief = match request {
@@ -760,7 +772,9 @@ impl ArrivalCandidate {
             ),
             None => None,
         };
-        self.for_loan(club, date, brief, roles).ok()
+        let scout = ScoutView::for_brief(&club.transfer_plan, self.id, date, brief);
+        self.loan_reading(club, date, brief, roles, scout, report)
+            .ok()
     }
 
     pub(crate) fn from_market(player: &PlayerSummary) -> Self {

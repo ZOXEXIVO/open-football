@@ -112,15 +112,83 @@ struct ResolvedNeg {
     staged_sporting_drop: f32,
 }
 
-/// The pass itself: read the shortlists, resolve each name, write the result.
+struct ForeignMarket {
+    buyer: u32,
+    candidates: Vec<ForeignCandidate>,
+}
+
+struct Decisions {
+    offers: Vec<ResolvedNeg>,
+    rejections: Vec<PlausibilityReject>,
+}
+
+/// Read the shortlists, resolve each name and write the result.
 pub(crate) struct ForeignApproachPass;
 impl ForeignApproachPass {
-    pub(crate) fn run(data: &mut SimulatorData, country_id: u32, date: NaiveDate) {
-        let candidates = Self::candidates(data, country_id);
-        if candidates.is_empty() {
+    pub(crate) fn run(data: &mut SimulatorData, countries: &[u32], date: NaiveDate) {
+        // Opening a foreign approach writes only the buying country. Its
+        // shortlist and active talks are local, so gather them all together.
+        let markets: Vec<_> = countries
+            .par_iter()
+            .filter_map(|&buyer| {
+                let candidates = Self::candidates(data, buyer);
+                (!candidates.is_empty()).then_some(ForeignMarket { buyer, candidates })
+            })
+            .collect();
+        let mut remaining = markets.as_slice();
+        while !remaining.is_empty() {
+            let count = Self::independent_markets(data, remaining);
+            let (batch, later) = remaining.split_at(count);
+            Self::open(data, batch, date);
+            remaining = later;
+        }
+    }
+
+    // A seller may have just bid on a replacement. Preserve that order
+    // when reading its cover and finances. An unverified location must
+    // go through the live world lookup after the preceding writes.
+    fn independent_markets(data: &SimulatorData, markets: &[ForeignMarket]) -> usize {
+        let mut buyers = FxHashSet::default();
+        for (i, market) in markets.iter().enumerate() {
+            if i != 0
+                && market.candidates.iter().any(|c| {
+                    data.indexed_player_place(c.player_id)
+                        .is_none_or(|(seller, ..)| buyers.contains(&seller))
+                })
+            {
+                return i;
+            }
+            buyers.insert(market.buyer);
+        }
+        markets.len()
+    }
+
+    fn open(data: &mut SimulatorData, batch: &[ForeignMarket], date: NaiveDate) {
+        if let [market] = batch {
+            let decisions = Self::review(data, market, date);
+            if let Some(country) = data.country_mut(market.buyer) {
+                Self::commit(country, date, decisions);
+            }
             return;
         }
+        let mut pending: FxHashMap<_, _> = batch
+            .par_iter()
+            .map(|market| (market.buyer, Self::review(data, market, date)))
+            .collect();
+        let ready: Vec<_> = data
+            .continents
+            .iter_mut()
+            .flat_map(|area| &mut area.countries)
+            .filter_map(|country| pending.remove(&country.id).map(|d| (country, d)))
+            .collect();
+        ready
+            .into_par_iter()
+            .for_each(|(country, decisions)| Self::commit(country, date, decisions));
+    }
 
+    fn review(data: &SimulatorData, market: &ForeignMarket, date: NaiveDate) -> Decisions {
+        let country_id = market.buyer;
+        let candidates = &market.candidates;
         let mut resolved: Vec<ResolvedNeg> = Vec::new();
         // Foreign candidates the final cross-border gate refuses — marked
         // on the shortlist so the cursor advances instead of stalling.
@@ -149,11 +217,9 @@ impl ForeignApproachPass {
             }
         }
 
-        Self::commit(data, country_id, date, resolved);
-        if let Some(country) = data.country_mut(country_id) {
-            for reject in foreign_rejected {
-                reject.apply(country);
-            }
+        Decisions {
+            offers: resolved,
+            rejections: foreign_rejected,
         }
     }
 
@@ -887,19 +953,8 @@ impl ForeignApproachPass {
     }
 
     /// Pass 3 — write: create the listings and open the negotiations.
-    fn commit(
-        data: &mut SimulatorData,
-        country_id: u32,
-        date: NaiveDate,
-        resolved: Vec<ResolvedNeg>,
-    ) {
-        // Pass 3: Write — create listings and negotiations
-        for mut action in resolved {
-            let country = match data.country_mut(country_id) {
-                Some(c) => c,
-                None => continue,
-            };
-
+    fn commit(country: &mut Country, date: NaiveDate, decisions: Decisions) {
+        for mut action in decisions.offers {
             if !ApproachPass::prepare_offer(
                 country,
                 action.arrival,
@@ -994,6 +1049,9 @@ impl ForeignApproachPass {
                 );
             }
         }
+        for reject in decisions.rejections {
+            reject.apply(country);
+        }
     }
 }
 
@@ -1059,4 +1117,44 @@ enum Resolution {
     Refused(PlausibilityReject),
     /// Nothing to mark — the player moved, is protected, or could not be read.
     Skip,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::competitions::global::GlobalCompetitions;
+    use crate::continent::Continent;
+    use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
+
+    #[test]
+    fn shared_sellers_can_be_read_together_until_a_previous_buyer_must_be_read() {
+        let countries = (1..=4)
+            .map(|id| {
+                let player = TestPlayer::new(id * 100).build();
+                let club = TestClub::new(id * 10).players(vec![player]).build();
+                TestCountry::new(id).clubs(vec![club]).build()
+            })
+            .collect();
+        let world = SimulatorData::new(
+            TestDate::today().and_hms_opt(12, 0, 0).unwrap(),
+            vec![Continent::new(1, "Europe".into(), countries, vec![])],
+            GlobalCompetitions::new(vec![]),
+        );
+        let market = |buyer: u32, player_id| ForeignMarket {
+            buyer,
+            candidates: vec![ForeignCandidate {
+                buying_club_id: buyer * 10,
+                player_id,
+                shortlist_request_id: 1,
+            }],
+        };
+        let independent =
+            |markets: &[ForeignMarket]| ForeignApproachPass::independent_markets(&world, markets);
+        let shared = [market(1, 400), market(2, 400), market(3, 100)];
+        assert_eq!(independent(&shared), 2);
+        assert_eq!(independent(&shared[2..]), 1);
+        // Reading a seller before it becomes a buyer needs no barrier.
+        assert_eq!(independent(&[market(1, 200), market(2, 300)]), 2);
+        assert_eq!(independent(&[market(1, 400), market(3, 999)]), 1);
+    }
 }

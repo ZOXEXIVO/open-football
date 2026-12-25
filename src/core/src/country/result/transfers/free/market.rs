@@ -107,6 +107,8 @@ struct FreeAgentMarket<'a> {
 /// one accumulator rather than a per-club return value.
 struct MatchState<'a> {
     signings: Vec<FreeAgentSigning>,
+    /// Includes direct signings and the players reserved by depth offers.
+    claimed: FxHashSet<u32>,
     approached_today: FxHashSet<(u32, u32)>,
     depth_offers: Vec<DepthNegotiationAction>,
     recorder: BlockReasonRecorder,
@@ -152,21 +154,11 @@ enum CandidateOutcome {
     Filled,
 }
 
-/// Why one request's turn ended.
-enum RequestOutcome {
-    /// Move on to the club's next request.
-    Next,
-    /// The day's signing cap is spent; the club is done, and so is every club
-    /// after it.
-    DayFull,
-}
-
-/// Why one club's turn ended.
-enum ClubOutcome {
-    /// Move on to the next club.
-    Next,
-    /// The day's signing cap is spent; no club after this one gets a turn.
-    DayFull,
+/// Only record a block if the request gets a turn while the player is still free.
+struct RankedRequest<'a> {
+    brief: RequestBrief<'a>,
+    ranked: Vec<(&'a FreeAgentCandidate<'a>, f32, BuyerRoleFit)>,
+    blocked: Vec<(u32, FreeAgentBlockReason)>,
 }
 
 /// The pass itself.
@@ -222,7 +214,7 @@ impl FreeAgentMarketPass {
         // now has an expired contract (cleared by the release sweep
         // above). Route the agreed free transfer to his future club
         // FIRST — pushed ahead of the emergency / request / clearing
-        // passes so their `signings.iter().any(...)` dedup leaves him be.
+        // passes so they can exclude players already claimed.
         // Pass 3 executes it through the ordinary in-country path.
         FreeAgentPass::collect_pre_contract_signings(country, date, &mut signings);
 
@@ -231,8 +223,7 @@ impl FreeAgentMarketPass {
         // under MIN_FIRST_TEAM_SQUAD don't have to wait for the
         // scouting/shortlist pipeline. Pushes into the same
         // `signings` vec so Pass 3 executes them through the existing
-        // path and the normal matcher's `signings.iter().any(...)`
-        // dedup naturally skips already-claimed candidates.
+        // path and the request matcher starts with those players claimed.
         //
         // Depth shortfalls are NOT signed here — the pass returns them
         // as intents and they become DepthCover pipeline requests
@@ -279,6 +270,7 @@ impl FreeAgentMarketPass {
         let emergency_signing_count = signings.len();
 
         let mut state = MatchState {
+            claimed: signings.iter().map(|s| s.player_id).collect(),
             signings,
             approached_today,
             depth_offers,
@@ -621,40 +613,46 @@ impl FreeAgentMarketPass {
         }
     }
 
-    /// Pass 2 — offer the market to every club that has an unfilled request.
+    /// Clubs see the same roster and pool all day. Rank their requests in
+    /// parallel, then use the original club and request order for every
+    /// claim, rejection and random draw.
     fn match_to_clubs(country: &Country, market: &FreeAgentMarket<'_>, state: &mut MatchState<'_>) {
-        for club in &country.clubs {
-            match Self::serve_club(country, club, market, state) {
-                ClubOutcome::Next => {}
-                ClubOutcome::DayFull => break,
+        if market.max_signings_per_day == 0 {
+            return;
+        }
+        // Country ticks already share the pool. Leave a few clubs per
+        // job so a busy transfer window doesn't schedule each separately.
+        let boards: Vec<_> = country
+            .clubs
+            .par_iter()
+            .with_min_len(4)
+            .filter_map(|club| Self::rank_club(club, market))
+            .collect();
+        for (buyer, requests) in boards {
+            for request in requests {
+                if state.signings.len() - state.emergency_signing_count
+                    >= market.max_signings_per_day
+                {
+                    return;
+                }
+                Self::serve_request(&buyer, request, market, state);
             }
         }
     }
 
-    /// One club's turn: read what it can pay and register, then work its
-    /// requests in order until the day's cap is spent.
-    fn serve_club(
-        country: &Country,
-        club: &Club,
-        market: &FreeAgentMarket<'_>,
-        state: &mut MatchState<'_>,
-    ) -> ClubOutcome {
+    fn rank_club<'a>(
+        club: &'a Club,
+        market: &'a FreeAgentMarket<'a>,
+    ) -> Option<(FreeAgentBuyer<'a>, Vec<RankedRequest<'a>>)> {
         let registration = market.registration;
-        let max_signings_per_day = market.max_signings_per_day;
-        let emergency_signing_count = state.emergency_signing_count;
-        let signings = &state.signings;
-
-        if signings.len() - emergency_signing_count >= max_signings_per_day {
-            return ClubOutcome::DayFull;
-        }
-
+        let country = market.country;
         if club.teams.teams.is_empty() {
-            return ClubOutcome::Next;
+            return None;
         }
 
         let plan = &club.transfer_plan;
         if !plan.initialized {
-            return ClubOutcome::Next;
+            return None;
         }
 
         // Check unfulfilled transfer requests
@@ -667,9 +665,7 @@ impl FreeAgentMarketPass {
                     && r.status != TransferRequestStatus::Negotiating
             })
             .peekable();
-        if unfulfilled.peek().is_none() {
-            return ClubOutcome::Next;
-        }
+        unfulfilled.peek()?;
 
         // Pre-compute the buyer's tier anchors. Used for role
         // inference and the quality-fit band — the same numbers
@@ -679,9 +675,7 @@ impl FreeAgentMarketPass {
         // lowest of the three — understated every buyer's band and
         // biased the whole pool toward `AboveMaximumAbility`.
         let main_team = club.first_team();
-        let Some(ladder) = main_team.map(|t| t.squad_ladder()) else {
-            return ClubOutcome::Next;
-        };
+        let ladder = main_team?.squad_ladder();
         let buyer_club_score = main_team
             .map(|t| t.reputation.overall_score().clamp(0.0, 1.0))
             .unwrap_or(0.0);
@@ -714,37 +708,22 @@ impl FreeAgentMarketPass {
             foreign_slots: buyer_foreign_slots,
             benefactor: buyer_benefactor,
         };
-        for request in unfulfilled {
-            match Self::serve_request(country, &buyer, request, market, state) {
-                RequestOutcome::Next => {}
-                RequestOutcome::DayFull => return ClubOutcome::DayFull,
-            }
-        }
 
-        ClubOutcome::Next
+        let requests = unfulfilled
+            .filter(|r| ClubView::can_accept_for(club, r.youth_team()))
+            .map(|r| Self::ranked_candidates(&buyer, r, market))
+            .collect();
+        Some((buyer, requests))
     }
 
-    /// One request's turn: rank who is visible and plausible for the shirt,
-    /// then work down the slate until somebody says yes or the attempts run out.
     fn serve_request(
-        country: &Country,
         buyer: &FreeAgentBuyer<'_>,
-        request: &TransferRequest,
+        request: RankedRequest<'_>,
         market: &FreeAgentMarket<'_>,
         state: &mut MatchState<'_>,
-    ) -> RequestOutcome {
+    ) {
         let club = buyer.club;
-        let signings_so_far = state.signings.len();
-        let emergency_signing_count = state.emergency_signing_count;
-        if signings_so_far - emergency_signing_count >= market.max_signings_per_day {
-            return RequestOutcome::DayFull;
-        }
-
-        let group = request.position.position_group();
-        let is_depth_request = request.is_emergency_free_agent_depth();
-        if !ClubView::can_accept_for(club, request.youth_team()) {
-            return RequestOutcome::Next;
-        }
+        let group = request.brief.group;
         if state
             .signings
             .iter()
@@ -754,36 +733,38 @@ impl FreeAgentMarketPass {
                 .iter()
                 .any(|offer| offer.to_club_id == club.id && offer.arrival.group == group)
         {
-            return RequestOutcome::Next;
+            return;
         }
-
-        let buyer_ctx = Self::buyer_context(buyer, market, request);
-        let ranked = Self::ranked_candidates(
-            &buyer_ctx,
-            request,
-            group,
-            is_depth_request,
-            club.id,
-            market,
-            state,
-        );
-        if ranked.is_empty() {
-            return RequestOutcome::Next;
+        for (player, reason) in request.blocked {
+            if !state.claimed.contains(&player) {
+                state.recorder.record(player, reason);
+            }
         }
-
-        Self::attempt_candidates(
-            country,
-            buyer,
-            request,
-            group,
-            is_depth_request,
-            Self::request_urgency(request),
-            market,
-            state,
-            ranked,
-        );
-
-        RequestOutcome::Next
+        let mut attempts = 0;
+        for (candidate, _, role) in request.ranked {
+            if attempts >= market.config.free_agent_attempts_per_request {
+                break;
+            }
+            if state.claimed.contains(&candidate.player_id)
+                || request.brief.is_depth_request
+                    && market
+                        .country
+                        .transfer_market
+                        .has_active_negotiation_for(candidate.player_id, club.id)
+                || !state
+                    .approached_today
+                    .insert((club.id, candidate.player_id))
+            {
+                continue;
+            }
+            attempts += 1;
+            if let CandidateOutcome::Filled =
+                Self::try_candidate(buyer, &request.brief, candidate, role, market, state)
+            {
+                state.claimed.insert(candidate.player_id);
+                break;
+            }
+        }
     }
 
     fn buyer_context<'a>(
@@ -817,33 +798,23 @@ impl FreeAgentMarketPass {
     }
 
     fn ranked_candidates<'a>(
-        buyer_ctx: &RequestBuyerContext<'_>,
-        request: &TransferRequest,
-        group: PlayerFieldPositionGroup,
-        is_depth_request: bool,
-        club_id: u32,
+        buyer: &FreeAgentBuyer<'_>,
+        request: &'a TransferRequest,
         market: &'a FreeAgentMarket<'a>,
-        state: &mut MatchState<'_>,
-    ) -> Vec<(&'a FreeAgentCandidate<'a>, f32, BuyerRoleFit)> {
+    ) -> RankedRequest<'a> {
+        let buyer_ctx = Self::buyer_context(buyer, market, request);
+        let group = request.position.position_group();
+        let is_depth_request = request.is_emergency_free_agent_depth();
         let mut ranked = Vec::new();
-        for &candidate in &market.by_group[group.index()] {
-            if candidate.was_let_go_by(club_id) {
-                continue;
-            }
-            if state
-                .signings
-                .iter()
-                .any(|signing| signing.player_id == candidate.player_id)
-                || state
-                    .depth_offers
-                    .iter()
-                    .any(|offer| offer.player_id == candidate.player_id)
-            {
+        let group_candidates = &market.by_group[group.index()];
+        let mut blocked = Vec::with_capacity(group_candidates.len());
+        for &candidate in group_candidates {
+            if candidate.was_let_go_by(buyer.club.id) {
                 continue;
             }
             match RequestCandidateGates::evaluate(
                 candidate,
-                buyer_ctx,
+                &buyer_ctx,
                 request,
                 group,
                 is_depth_request,
@@ -851,19 +822,28 @@ impl FreeAgentMarketPass {
             ) {
                 Ok(role) => {
                     let priority = RequestCandidateOrdering::priority(
-                        candidate, buyer_ctx, request, group, role,
+                        candidate, &buyer_ctx, request, group, role,
                     );
                     ranked.push((candidate, priority, role));
                 }
                 Err(reason) => {
                     if candidate.is_global_pool {
-                        state.recorder.record(candidate.player_id, reason);
+                        blocked.push((candidate.player_id, reason));
                     }
                 }
             }
         }
         ranked.sort_by(RequestCandidateOrdering::cmp);
-        ranked
+        RankedRequest {
+            brief: RequestBrief {
+                request,
+                group,
+                is_depth_request,
+                urgency_bonus: Self::request_urgency(request),
+            },
+            ranked,
+            blocked,
+        }
     }
 
     fn request_urgency(request: &TransferRequest) -> f32 {
@@ -877,64 +857,7 @@ impl FreeAgentMarketPass {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn attempt_candidates(
-        country: &Country,
-        buyer: &FreeAgentBuyer<'_>,
-        request: &TransferRequest,
-        group: PlayerFieldPositionGroup,
-        is_depth_request: bool,
-        urgency_bonus: f32,
-        market: &FreeAgentMarket<'_>,
-        state: &mut MatchState<'_>,
-        ranked: Vec<(&FreeAgentCandidate<'_>, f32, BuyerRoleFit)>,
-    ) {
-        let club = buyer.club;
-        let emergency_signing_count = state.emergency_signing_count;
-        let mut attempts = 0usize;
-        for (candidate, _priority, role) in ranked {
-            if attempts >= market.config.free_agent_attempts_per_request {
-                break;
-            }
-            if state.signings.len() - emergency_signing_count >= market.max_signings_per_day {
-                break;
-            }
-            if is_depth_request
-                && country
-                    .transfer_market
-                    .has_active_negotiation_for(candidate.player_id, club.id)
-            {
-                continue;
-            }
-            if !state
-                .approached_today
-                .insert((club.id, candidate.player_id))
-            {
-                continue;
-            }
-            attempts += 1;
-
-            match Self::try_candidate(
-                buyer,
-                &RequestBrief {
-                    request,
-                    group,
-                    is_depth_request,
-                    urgency_bonus,
-                },
-                candidate,
-                role,
-                market,
-                state,
-            ) {
-                CandidateOutcome::Next => {}
-                CandidateOutcome::Filled => break,
-            }
-        }
-    }
-
-    /// One name on the slate: roll the daily approach chance, and if he answers
-    /// either stage a depth pursuit, surface a global-pool intent, or sign him.
+    /// Roll the approach chance, then stage an offer or sign the player.
     fn try_candidate(
         buyer: &FreeAgentBuyer<'_>,
         brief: &RequestBrief<'_>,

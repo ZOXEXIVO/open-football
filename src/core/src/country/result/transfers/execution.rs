@@ -634,6 +634,12 @@ pub(crate) struct TransferMoves {
     pathways: Vec<(usize, u8)>,
 }
 
+impl TransferMoves {
+    pub(super) fn needs_settlement(&self) -> bool {
+        !self.pathways.is_empty() || !self.failed.is_empty()
+    }
+}
+
 struct CrossCountryLoan {
     opening: LoanOpening,
     player: Player,

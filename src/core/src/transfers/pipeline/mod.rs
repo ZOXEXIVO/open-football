@@ -3545,42 +3545,39 @@ impl ClubTransferPlan {
     /// windows a warm start instead of rescouting from scratch — for the men
     /// the club may still keep a file on.
     pub fn seed_active_reports_from_shadow(&mut self, keeps_file: impl Fn(u32) -> bool) {
-        if self.shadow_reports.is_empty() || self.scouting_assignments.is_empty() {
-            return;
-        }
-        let assignments: Vec<(u32, PlayerFieldPositionGroup)> = self
-            .scouting_assignments
-            .iter()
-            .map(|a| (a.id, a.target_position.position_group()))
-            .collect();
+        let reports = self.reports_from_shadow(keeps_file);
+        self.scouting_reports.extend(reports);
+    }
 
-        for shadow in &self.shadow_reports {
-            if !keeps_file(shadow.report.player_id) {
-                continue;
-            }
-            // Bind this shadow report to the first matching active assignment.
-            // Dedupe against existing active reports for the same player.
-            if let Some((assign_id, _)) = assignments
-                .iter()
-                .find(|(_, g)| *g == shadow.position_group)
-            {
-                let already_active = self
-                    .scouting_reports
-                    .iter()
-                    .any(|r| r.player_id == shadow.report.player_id);
-                if already_active {
-                    continue;
+    pub(crate) fn reports_from_shadow(
+        &self,
+        keeps_file: impl Fn(u32) -> bool,
+    ) -> Vec<DetailedScoutingReport> {
+        if self.shadow_reports.is_empty() || self.scouting_assignments.is_empty() {
+            return Vec::new();
+        }
+        let mut first = [None; PlayerFieldPositionGroup::COUNT];
+        for assignment in &self.scouting_assignments {
+            first[assignment.target_position.position_group().index()].get_or_insert(assignment.id);
+        }
+        let mut seen: FxHashSet<_> = self.scouting_reports.iter().map(|r| r.player_id).collect();
+        let config = ScoutingConfig::default();
+        self.shadow_reports
+            .iter()
+            .filter_map(|shadow| {
+                let assignment = first[shadow.position_group.index()]?;
+                let player = shadow.report.player_id;
+                // Plausibility is a property of the player at this club today.
+                // A second file on the same player needs no second valuation.
+                if !seen.insert(player) || !keeps_file(player) {
+                    return None;
                 }
                 let mut seeded = shadow.report.clone();
-                seeded.assignment_id = *assign_id;
-                // Shadow confidence decays with age — a 12-month-old report is
-                // meaningfully less sharp than a fresh one. Decay rate and
-                // floor/ceiling live in `ScoutingConfig::shadow`.
-                seeded.confidence =
-                    ScoutingConfig::default().seeded_shadow_confidence(seeded.confidence);
-                self.scouting_reports.push(seeded);
-            }
-        }
+                seeded.assignment_id = assignment;
+                seeded.confidence = config.seeded_shadow_confidence(seeded.confidence);
+                Some(seeded)
+            })
+            .collect()
     }
 
     pub fn remember_known_player(&mut self, memory: KnownPlayerMemory) {

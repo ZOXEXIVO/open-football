@@ -1398,6 +1398,7 @@ impl LoanScanCommit {
                 end,
                 date,
                 action.request_id,
+                None,
             ),
             offering_club_id: action.club_id,
             offered_date: date,

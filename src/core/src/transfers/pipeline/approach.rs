@@ -2461,7 +2461,11 @@ impl ApproachPass {
         country_id: u32,
         date: NaiveDate,
     ) {
-        ForeignApproachPass::run(data, country_id, date);
+        Self::open_foreign_markets(data, &[country_id], date);
+    }
+
+    pub(crate) fn open_foreign_markets(data: &mut SimulatorData, markets: &[u32], date: NaiveDate) {
+        ForeignApproachPass::run(data, markets, date);
     }
 
     /// Reconcile an older negotiation or a free-agent pursuit with its live shortlist.

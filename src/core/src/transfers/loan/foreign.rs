@@ -39,7 +39,9 @@ use std::cell::{OnceCell, RefCell};
 use crate::club::staff::coach::projection::ArrivalCandidate;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::ScoutingRegion;
-use crate::transfers::deal::offer::{ArrivalTerm, TransferClause, TransferOffer};
+use crate::transfers::deal::offer::{
+    ArrivalTerm, PersonalTermsOffer, TransferClause, TransferOffer,
+};
 use crate::transfers::deal::reason::TransferReason;
 use crate::transfers::gate::build::Suitor;
 use crate::transfers::gate::stance::PlayerStanceBuilder;
@@ -233,7 +235,7 @@ impl<'a> ForeignBorrower<'a> {
         summary: &PlayerSummary,
         quoted_fee: Option<u32>,
         report: Option<&LoanVisit>,
-    ) -> Result<(f64, PlacementMinutes), Reply> {
+    ) -> Result<PlacementQuote, Reply> {
         let ordinary_fee = self.quoted(summary) * LoanMoney::OFFER_SHARE;
         let fee = quoted_fee.map_or(ordinary_fee, |quoted| ordinary_fee.min(f64::from(quoted)));
         let minimum = summary.placement.map_or(0.50, |r| r.minimum);
@@ -263,7 +265,33 @@ impl<'a> ForeignBorrower<'a> {
         {
             return Err(Reply::Skipped("minutes"));
         }
-        Ok((fee, minutes))
+        // The diary is restored in order after the parallel review. Use
+        // the staged report exactly as though it had just been restored.
+        let country = self.country;
+        let borrower = self.club.id;
+        let day = self.date;
+        let end = LoanPipeline::season_end(country, borrower, day);
+        let terms = if country.id == summary.country_id {
+            LoanPromise::domestic_for(
+                country,
+                borrower,
+                summary.club_id,
+                summary.player_id,
+                true,
+                end,
+                day,
+                None,
+                report,
+            )
+        } else {
+            LoanPromise::foreign(country, borrower, summary, true, end, day, None, report)
+        }
+        .ok_or(Reply::Skipped("terms"))?;
+        Ok(PlacementQuote {
+            fee,
+            minutes,
+            terms: Box::new(terms),
+        })
     }
 
     fn answer(
@@ -273,42 +301,28 @@ impl<'a> ForeignBorrower<'a> {
         summary: &PlayerSummary,
         quoted_fee: Option<u32>,
         funds: u32,
-        projected: Option<(f64, PlacementMinutes)>,
-    ) -> Result<(f64, Option<StartBonus>), Reply> {
+        projected: Option<PlacementQuote>,
+    ) -> Result<(PlacementQuote, Option<StartBonus>), Reply> {
         let day = self.date;
         let borrower = self.club.id;
         let timing = PerformanceProfiler::stage_scope("placement_role", 4);
-        let (fee, minutes) = match projected {
+        let offer = match projected {
             Some(terms) => terms,
             None => self.project(summary, quoted_fee, None)?,
         };
         drop(timing);
         let end = LoanPipeline::season_end(country, borrower, day);
-        let terms = if country.id == summary.country_id {
-            LoanPromise::domestic(
-                country,
-                borrower,
-                summary.club_id,
-                summary.player_id,
-                true,
-                end,
-                day,
-            )
-        } else {
-            LoanPromise::foreign(country, borrower, summary, true, end, day, None)
-        };
-        let Some(terms) = terms else {
-            return Err(Reply::Skipped("terms"));
-        };
-        let quote = Quote::read(&terms, day, summary.salary, fee, funds);
+        let fee = offer.fee;
+        let terms = &offer.terms;
+        let quote = Quote::read(terms, day, summary.salary, fee, funds);
         self.look(summary, None).outreach(Outreach::Package {
             market: country.id,
             fee: fee.round() as u32,
             salary: summary.salary,
             wage: terms.borrower_wage,
             charge: terms.loan_match_fee,
-            forecast_pct: (terms.loan_job.map_or(minutes.away, |j| j.forecast) * 100.0).round()
-                as u8,
+            forecast_pct: (terms.loan_job.map_or(offer.minutes.away, |j| j.forecast) * 100.0)
+                .round() as u8,
             end: terms.loan_end.unwrap_or(end),
         });
         let Some((_, level, _)) = self.agreement_for(board, summary, None, &mut None, true) else {
@@ -326,7 +340,7 @@ impl<'a> ForeignBorrower<'a> {
         {
             return Err(Reply::Alternative);
         }
-        Ok((fee, quote.bonus))
+        Ok((offer, quote.bonus))
     }
 
     fn asking(p: &PlayerSummary) -> f64 {
@@ -426,6 +440,7 @@ impl<'a> ForeignBorrower<'a> {
         let staged = ForeignLoanStance::read(&self.facts().buyer_ctx, best, self.market_map);
         ForeignLoanAction {
             bonus: None,
+            terms: None,
             club_id: self.club.id,
             player: best.clone(),
             offer_amount: FormattingUtils::round_fee(self.quoted(best) * LoanMoney::OFFER_SHARE),
@@ -1299,11 +1314,17 @@ struct Screening {
     result: Projection,
 }
 
+struct PlacementQuote {
+    fee: f64,
+    minutes: PlacementMinutes,
+    terms: Box<PersonalTermsOffer>,
+}
+
 enum Projection {
     Skipped(&'static str),
     Deferred,
     Visit(u8, Box<LoanVisit>),
-    Ready(f64, PlacementMinutes),
+    Ready(PlacementQuote),
 }
 
 impl Invitation {
@@ -1403,8 +1424,8 @@ impl Invitation {
         }
     }
 
-    /// Only the first football and budget checks are independent. Leave
-    /// terms, competing bids and any scout appointment to the ordered turn.
+    /// Prepare a provisional offer against the current roster. Competing
+    /// bids, funding and scout appointments still use the ordered turn.
     pub(super) fn project(
         &mut self,
         data: &SimulatorData,
@@ -1426,7 +1447,7 @@ impl Invitation {
             .borrower(country, borrower, load, &data.market_map, outlook)
             .and_then(|(_, suitor, _)| suitor.project(&self.summary, Some(fee), report));
         let result = match result {
-            Ok((fee, minutes)) => Projection::Ready(fee, minutes),
+            Ok(quote) => Projection::Ready(quote),
             Err(Reply::Skipped(reason)) => Projection::Skipped(reason),
             Err(Reply::Deferred) => Projection::Deferred,
             Err(Reply::Question(priority, wage)) => country
@@ -1477,7 +1498,7 @@ impl Invitation {
             }
             other => {
                 let terms = match other {
-                    Some(Projection::Ready(fee, minutes)) => Some((fee, minutes)),
+                    Some(Projection::Ready(quote)) => Some(quote),
                     _ => None,
                 };
                 self.quote(quoted_fee);
@@ -1699,7 +1720,7 @@ impl Invitation {
         load: &MarketLoad,
         map: &MarketMap,
         outlook: &LoanOutlook,
-        projected: Option<(f64, PlacementMinutes)>,
+        projected: Option<PlacementQuote>,
     ) -> Reply {
         let summary = &self.summary;
         let player = summary.player_id;
@@ -1711,7 +1732,7 @@ impl Invitation {
             Err(reply) => return reply,
         };
         drop(timing);
-        let (fee, bonus) =
+        let (quote, bonus) =
             match suitor.answer(country, &board, summary, quoted_fee, funds, projected) {
                 Ok(terms) => terms,
                 Err(Reply::Referred(lead)) => {
@@ -1725,7 +1746,15 @@ impl Invitation {
                 Err(other) => return other,
             };
         if country_id == summary.country_id {
-            ListingBroadcast::open_invitation(country, day, borrower, summary, fee, bonus);
+            ListingBroadcast::open_invitation(
+                country,
+                day,
+                borrower,
+                summary,
+                quote.fee,
+                bonus,
+                quote.terms,
+            );
         } else {
             let mut action = suitor.approach(
                 &board,
@@ -1735,6 +1764,9 @@ impl Invitation {
                 false,
             );
             action.bonus = bonus;
+            if action.is_development {
+                action.terms = Some(quote.terms);
+            }
             if let Some(quoted) = quoted_fee {
                 action.offer_amount = action.offer_amount.min(f64::from(quoted));
             }
@@ -1817,6 +1849,7 @@ pub(super) struct ForeignLoanScan;
 /// A cross-border loan approach one club decided to make.
 struct ForeignLoanAction {
     bonus: Option<StartBonus>,
+    terms: Option<Box<PersonalTermsOffer>>,
     club_id: u32,
     player: PlayerSummary,
     offer_amount: f64,
@@ -2375,7 +2408,7 @@ impl ForeignLoanScan {
 
     /// One approach: back it with a listing, price the offer, and stamp the
     /// room with everything the borrower knows about a seller abroad.
-    fn open(country: &mut Country, date: NaiveDate, action: ForeignLoanAction) {
+    fn open(country: &mut Country, date: NaiveDate, mut action: ForeignLoanAction) {
         // Unsolicited foreign approaches target players their club never
         // loan-listed: tag the backing listing synthetic so the resolver
         // withholds the "seller-advertised" acceptance bonus. A genuinely
@@ -2395,7 +2428,7 @@ impl ForeignLoanScan {
         let coming_home = action.player.home_return_wanted
             && action.player.nationality_country_id != 0
             && action.player.nationality_country_id == country.id;
-        let mut offer = Self::offer(country, &action, date, coming_home);
+        let mut offer = Self::offer(country, &mut action, date, coming_home);
         if let Some(terms) = &mut offer.personal_terms {
             terms.loan_start_bonus = action.bonus;
         }
@@ -2506,7 +2539,7 @@ impl ForeignLoanScan {
     /// and the shirt promise the loan exists to buy.
     fn offer(
         country: &Country,
-        action: &ForeignLoanAction,
+        action: &mut ForeignLoanAction,
         date: NaiveDate,
         coming_home: bool,
     ) -> TransferOffer {
@@ -2528,15 +2561,18 @@ impl ForeignLoanScan {
             clauses,
             contract_length_years: None,
             loan_duration_months: Some(TransferOffer::remaining_loan_months(date, end)),
-            personal_terms: LoanPromise::foreign(
-                country,
-                action.club_id,
-                &action.player,
-                action.is_development,
-                end,
-                date,
-                action.request_id,
-            ),
+            personal_terms: action.terms.take().map(|t| *t).or_else(|| {
+                LoanPromise::foreign(
+                    country,
+                    action.club_id,
+                    &action.player,
+                    action.is_development,
+                    end,
+                    date,
+                    action.request_id,
+                    None,
+                )
+            }),
             offering_club_id: action.club_id,
             offered_date: date,
         }

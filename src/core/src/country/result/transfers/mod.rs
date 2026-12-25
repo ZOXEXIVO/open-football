@@ -355,7 +355,13 @@ impl TransferTick {
         });
 
         let loanees = OnceCell::new();
+        let mut markets = Vec::new();
         for tail in tails {
+            // A pathway or failed delivery can change either club's plans.
+            // Finish earlier approaches before changing the market again.
+            if tail.moves.needs_settlement() {
+                Self::open_foreign_markets(data, date, &mut markets);
+            }
             TransferExecutor::stage_pathways(data, &loanees, &tail.transfers, &tail.moves, date);
             for index in &tail.moves.failed {
                 let transfer = &tail.transfers[*index];
@@ -395,10 +401,18 @@ impl TransferTick {
 
             // Foreign negotiation initiation (domestic priority).
             if tail.window_open {
-                PerformanceProfiler::stage("drain_foreign_negotiations", 3, || {
-                    ApproachPass::initiate_foreign_negotiations(data, tail.country_id, date)
-                });
+                markets.push(tail.country_id);
             }
+        }
+        Self::open_foreign_markets(data, date, &mut markets);
+    }
+
+    fn open_foreign_markets(data: &mut SimulatorData, date: NaiveDate, markets: &mut Vec<u32>) {
+        if !markets.is_empty() {
+            PerformanceProfiler::phase("drain_foreign_negotiations", 2, || {
+                ApproachPass::open_foreign_markets(data, markets, date)
+            });
+            markets.clear();
         }
     }
 

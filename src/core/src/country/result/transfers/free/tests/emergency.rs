@@ -2756,13 +2756,19 @@ impl MarketClearingFixtures {
     /// transfer plan initialized with a single open SquadPadding
     /// request for a defender.
     fn country_with_defender_request() -> Country {
+        EmergencyFillFixtures::country(vec![Self::requesting_club(0)])
+    }
+
+    fn requesting_club(offset: u32) -> Club {
         use crate::club::player::statistics::TestDisplay;
         let mut squad = DepthPipelineFixtures::balanced_squad();
         for player in &mut squad {
+            player.id += offset * 100;
             TestDisplay::at_level(player, EmergencyFillFixtures::d(2026, 6, 10), 62);
         }
-        let main = EmergencyFillFixtures::team(10, "FC", "fc", squad);
-        let mut club = EmergencyFillFixtures::club(100, "FC", main);
+        let mut main = EmergencyFillFixtures::team(10 + offset, "FC", "fc", squad);
+        main.club_id = 100 + offset;
+        let mut club = EmergencyFillFixtures::club(main.club_id, "FC", main);
         club.transfer_plan.initialized = true;
         club.transfer_plan
             .transfer_requests
@@ -2775,7 +2781,7 @@ impl MarketClearingFixtures {
                 80,
                 0.0,
             ));
-        EmergencyFillFixtures::country(vec![club])
+        club
     }
 
     /// Long-tail global-pool candidate for the clearing pass:
@@ -2855,6 +2861,75 @@ impl MarketClearingFixtures {
         let club = EmergencyFillFixtures::club(100, "FC", main);
         EmergencyFillFixtures::country(vec![club])
     }
+}
+
+#[test]
+fn rival_clubs_claim_free_agents_in_the_same_order_across_workers() {
+    use rayon::ThreadPoolBuilder;
+
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let date = EmergencyFillFixtures::d(2026, 6, 10);
+    let pool: Vec<_> = [75, 74, 15]
+        .into_iter()
+        .enumerate()
+        .map(|(i, level)| {
+            DepthPipelineFixtures::pool_summary(
+                8100 + i as u32,
+                level,
+                28,
+                PlayerFieldPositionGroup::Defender,
+                true,
+                0.7,
+                3500,
+            )
+        })
+        .collect();
+    let trial = || {
+        let clubs = (0..16)
+            .map(MarketClearingFixtures::requesting_club)
+            .collect();
+        let mut country = EmergencyFillFixtures::country(clubs);
+        let mut offered = Vec::new();
+        let mut rejected = Vec::new();
+        let mut blocked = Vec::new();
+        let signings = FreeAgentPass::handle_free_agents(
+            &mut country,
+            date,
+            &FreeAgentWorld {
+                global_pool: &pool,
+                market_map: &MarketMap::default(),
+                config: &TransferConfig::default(),
+            },
+            &mut FreeAgentLedger {
+                summary: &mut TransferActivitySummary::new(),
+                domestic_signed_ids: &mut Vec::new(),
+                global_offered_ids: &mut offered,
+                global_rejected_ids: &mut rejected,
+                global_blocked: &mut blocked,
+            },
+        );
+        let claims: Vec<_> = signings
+            .iter()
+            .map(|s| (s.buying_club_id, s.player_id))
+            .collect();
+        let unique: FxHashSet<_> = claims.iter().map(|&(_, player)| player).collect();
+        assert_eq!(unique.len(), claims.len());
+        (claims, offered, rejected, blocked, RandomEngine::gen_f64())
+    };
+    let replay = |workers| {
+        ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                (0..32)
+                    .map(|key| RandomEngine::with_country_stream(key, trial))
+                    .collect::<Vec<_>>()
+            })
+    };
+    let single = replay(1);
+    assert!(single.iter().any(|(claims, ..)| !claims.is_empty()));
+    assert_eq!(single, replay(4));
 }
 
 #[test]
