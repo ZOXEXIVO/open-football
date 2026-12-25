@@ -12,8 +12,8 @@ use core::transfers::pipeline::TransferTrace;
 use core::{
     Club, ClubColors, ClubFacilities, ClubFinances, ClubLevelAnchor, ClubPhilosophy, ClubStatus,
     CountryEconomicFactors, FacilityLevel, Player, PlayerCollection, PlayerFieldPositionGroup,
-    ReputationLevel, SponsorPerformance, SponsorRenewalContext, StaffCollection, TacticsSelector,
-    Team, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
+    ReputationLevel, SponsorPerformance, SponsorRenewalContext, Staff, StaffCollection,
+    TacticsSelector, Team, TeamCollection, TeamReputation, TeamType, TrainingSchedule,
 };
 use rayon::prelude::*;
 use std::cmp::Reverse;
@@ -22,6 +22,7 @@ use std::mem::take;
 use std::str::FromStr;
 
 use super::DatabaseGenerator;
+use super::appointments::Appointments;
 use super::staffs::ScoutMarketSeed;
 
 impl DatabaseGenerator {
@@ -314,6 +315,11 @@ impl ClubFactory<'_, '_> {
         academy_quality: f32,
         recruitment_quality: f32,
     ) -> TeamCollection {
+        let mut appointments = Appointments::for_club(
+            &club.teams,
+            self.data.staff_odb.for_club(club.id),
+            self.opening,
+        );
         TeamCollection::new(
             club.teams
                 .iter()
@@ -321,6 +327,7 @@ impl ClubFactory<'_, '_> {
                     self.team(
                         club,
                         team,
+                        appointments.remove(&team.id).unwrap_or_default(),
                         odb_for_club,
                         academy_rating,
                         youth_quality,
@@ -336,6 +343,7 @@ impl ClubFactory<'_, '_> {
         &self,
         club: &ClubEntity,
         team: &ClubTeamEntity,
+        appointments: Vec<Staff>,
         odb_for_club: Option<&HashMap<TeamType, Vec<OdbPlayer>>>,
         academy_rating: u8,
         youth_quality: f32,
@@ -377,6 +385,7 @@ impl ClubFactory<'_, '_> {
             self.scout_seed,
             team_rep,
             &team_type,
+            appointments,
         ));
 
         let mut team = Team::builder()

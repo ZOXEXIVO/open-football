@@ -57,6 +57,7 @@ use crate::transfers::pipeline::{
 };
 use crate::transfers::scouting::breakout::LeaguePerformanceLookup;
 use crate::transfers::scouting::config::ScoutingConfig;
+use crate::transfers::value::scouting::ScoutingFees;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::utils::IntegerUtils;
 use crate::utils::PerformanceProfiler;
@@ -1336,12 +1337,11 @@ impl ScoutingPass {
         // serial walk produced — the scouting partitions and the data
         // pre-filter's sort both read that order. This is the country's
         // domestic pool AND, once per country, its slice of the world pool.
-        country
-            .clubs
-            .par_iter()
-            .map(|club| {
+        ScoutingFees::by_club(country)
+            .map(|(club, fees)| {
                 let mut players = Vec::new();
-                let ctx = SummaryClubContext::of(country, club, date, stage_parent_loan);
+                let ctx =
+                    SummaryClubContext::with_fees(country, club, date, stage_parent_loan, fees);
                 for (team, player) in club.teams.players_by_side() {
                     if !include_loans && player.is_on_loan() {
                         continue;

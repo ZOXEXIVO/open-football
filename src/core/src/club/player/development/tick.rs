@@ -6,7 +6,7 @@ use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
 use super::layoff::Layoff;
 use super::ledger::GrowthSource;
-use super::skills_array::SKILL_COUNT;
+use super::skills_array::{SK_ACCELERATION, SK_MATCH_READINESS, SKILL_COUNT};
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
 use crate::club::player::player::Player;
 use crate::utils::DateUtils;
@@ -27,25 +27,21 @@ impl Player {
         let age = DateUtils::age_in_years(self.birth_date, now);
         let worked = self.development.layoff.close_week();
         if !self.development.layoff.laid_off() {
-            self.mature(age);
+            self.mature(age, now);
         }
-        self.age_a_week(age);
-        self.idle_or_repay(worked);
+        self.age_a_week(age, now);
+        self.idle_or_repay(worked, now);
         self.refresh_ability_marker(now);
     }
 
     /// The physical and explosive families of a body still growing rise with
     /// its maturity, each attribute by the share of its height its family
     /// gained this week, up to its ceiling.
-    fn mature(&mut self, age: f32) {
+    fn mature(&mut self, age: f32, date: NaiveDate) {
         let held_now = PositionalSkillCeilings::unplayed_shares(self, age);
         let held_next = PositionalSkillCeilings::unplayed_shares(self, age + Self::WEEK);
         let ceilings = PositionalSkillCeilings::without_football(self, age + Self::WEEK);
-        let targets = SkillBlueprint::targets(
-            &self.development.weights(self),
-            self.position(),
-            self.player_attributes.potential_ability,
-        );
+        let targets = self.development.targets(self);
         let before = self.skills_to_array();
         let mut after = before;
         for i in 0..SKILL_COUNT {
@@ -68,7 +64,7 @@ impl Player {
             let rise = (before[i] - floor).max(0.0) * growth * Self::MATURATION;
             after[i] = (before[i] + rise).min(ceilings.at(i));
         }
-        self.settle(before, after, GrowthSource::Maturation);
+        self.settle(before, after, GrowthSource::Maturation, date);
     }
 
     /// How much of what ageing takes he still gives: natural fitness and
@@ -81,7 +77,7 @@ impl Player {
     /// Each attribute above the scale's zero loses the share of its height
     /// his body no longer sustains this week, slowed by natural fitness and
     /// professionalism. Position does not enter.
-    fn age_a_week(&mut self, age: f32) {
+    fn age_a_week(&mut self, age: f32, date: NaiveDate) {
         let maturity_age = self.development.age(age);
         let keep = self.ageing_keep();
         let before = self.skills_to_array();
@@ -96,16 +92,21 @@ impl Player {
                 continue;
             }
             let rate = 1.0 - next / now;
+            if (SK_ACCELERATION..SK_MATCH_READINESS).contains(&i) {
+                let peak = &mut self.development.allocation.as_mut().unwrap().recovery
+                    [i - SK_ACCELERATION];
+                *peak -= (*peak - SkillBlueprint::ZERO).max(0.) * rate * keep;
+            }
             after[i] =
                 SkillBlueprint::ZERO + (before[i] - SkillBlueprint::ZERO) * (1.0 - rate * keep);
         }
-        self.settle(before, after, GrowthSource::Ageing);
+        self.settle(before, after, GrowthSource::Ageing, date);
     }
 
     /// A body without work gives back a little of its physical and explosive
     /// height each week once laid off; a week of work repays what was given
     /// back first, at several times the rate it was built.
-    fn idle_or_repay(&mut self, worked: bool) {
+    fn idle_or_repay(&mut self, worked: bool, date: NaiveDate) {
         let before = self.skills_to_array();
         let mut after = before;
         for family in [MaturationGroup::Physical, MaturationGroup::Explosive] {
@@ -121,7 +122,8 @@ impl Player {
                 continue;
             }
             let scale = (1.0 - given - change) / (1.0 - given);
-            for i in 0..SKILL_COUNT {
+            let recovery = &mut self.development.allocation.as_mut().unwrap().recovery;
+            for i in SK_ACCELERATION..SK_MATCH_READINESS {
                 if before[i] > SkillBlueprint::ZERO
                     && !PositionalSkillCeilings::is_condition(i)
                     && PositionalSkillCeilings::maturation_group(i) == family
@@ -129,12 +131,16 @@ impl Player {
                     // A drill can restore part of the loss before the weekly repayment.
                     let restored =
                         SkillBlueprint::ZERO + (before[i] - SkillBlueprint::ZERO) * scale;
-                    after[i] = restored.min(20.0);
+                    let limit = &mut recovery[i - SK_ACCELERATION];
+                    if given == 0. {
+                        *limit = before[i];
+                    }
+                    after[i] = restored.min(limit.max(before[i]));
                 }
             }
             self.development.layoff.record(family, change);
         }
-        self.settle(before, after, GrowthSource::Layoff);
+        self.settle(before, after, GrowthSource::Layoff, date);
     }
 
     /// How long a development mark stands before it is replaced.

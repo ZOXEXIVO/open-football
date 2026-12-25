@@ -41,28 +41,21 @@ use crate::club::board::ChairmanAmbition;
 use crate::transfers::market::region::ScoutingRegion;
 use crate::{Club, PersonAttributes, Staff, StaffLicenseType};
 
-/// Ids for staff minted after world generation.
-///
-/// The world generator has its own counter starting at 1; this one starts
-/// far above anything a generated world reaches (a full world carries tens
-/// of thousands of staff) and is additionally pushed past the real maximum
-/// at load by [`StaffIdSequence::seed`]. Same discipline as the player
-/// sequence: two counters handing out the same id is a bug that surfaces as
-/// one person being two people.
+/// Shared by opening vacancies, scout hires and emergency caretakers.
+/// The database reserves all recorded staff IDs before creating any club.
 static STAFF_ID_SEQUENCE: LazyLock<AtomicU32> = LazyLock::new(|| AtomicU32::new(500_000_000));
 
 /// The runtime staff-id counter.
 pub struct StaffIdSequence;
 
 impl StaffIdSequence {
-    /// Next id for a staff member minted at runtime.
+    /// Next ID for a generated staff member.
     pub fn next() -> u32 {
         PersonIdOrder::before_allocation();
         STAFF_ID_SEQUENCE.fetch_add(1, Ordering::SeqCst)
     }
 
-    /// Push the counter past every id the loaded world uses. Called once
-    /// after world generation, exactly like the player sequence.
+    /// Reserve imported IDs before generation, or IDs already in a loaded world.
     pub fn seed(min_exclusive: u32) {
         let target = min_exclusive.saturating_add(1);
         let mut current = STAFF_ID_SEQUENCE.load(Ordering::SeqCst);

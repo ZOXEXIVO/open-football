@@ -78,30 +78,41 @@ impl WorldPoolIndex {
     pub(crate) fn with_market(mut self, data: &SimulatorData) -> Self {
         // Offers live in the buyer's market. Owners need the same registration
         // check at their release review, whether the buyer is local or abroad.
-        for country in data.continents.iter().flat_map(|c| &c.countries) {
-            for n in country.transfer_market.negotiations.values() {
-                if n.is_loan
-                    && (n.status.is_active() && data.date.date() < n.expiry_date
-                        || n.delivery_pending())
-                    && let Some(candidate) = n
-                        .current_offer
-                        .personal_terms
-                        .as_ref()
-                        .and_then(|terms| terms.arrival_assessment)
-                    && candidate.id == n.player_id
-                {
-                    self.pending_loans.push((
-                        n.selling_club_id,
-                        n.player_id,
-                        candidate.registration,
-                    ));
-                }
-            }
-        }
-        self.pending_loans.sort_unstable();
-        self.pending_loans.dedup();
-        self.development = Some(Arc::new(DevelopmentMarket::world(data)));
+        let (loans, market) = rayon::join(
+            || Self::pending_loans(data),
+            || DevelopmentMarket::world(data),
+        );
+        self.pending_loans = loans;
+        self.development = Some(Arc::new(market));
         self
+    }
+
+    fn pending_loans(data: &SimulatorData) -> Vec<(u32, u32, u32)> {
+        let day = data.date.date();
+        let mut loans: Vec<_> = data
+            .continents
+            .par_iter()
+            .flat_map(|area| area.countries.par_iter())
+            .flat_map_iter(|country| country.transfer_market.negotiations.values())
+            .filter(|n| {
+                n.is_loan && (n.status.is_active() && day < n.expiry_date || n.delivery_pending())
+            })
+            .filter_map(|n| {
+                let player = n
+                    .current_offer
+                    .personal_terms
+                    .as_ref()?
+                    .arrival_assessment?;
+                (player.id == n.player_id).then_some((
+                    n.selling_club_id,
+                    n.player_id,
+                    player.registration,
+                ))
+            })
+            .collect();
+        loans.par_sort_unstable();
+        loans.dedup();
+        loans
     }
 
     pub fn build(summaries: &[PlayerSummary]) -> Self {
@@ -212,6 +223,10 @@ impl<'a> ForeignPool<'a> {
         self.before.iter().chain(self.after)
     }
 
+    pub(crate) fn par_iter(&self) -> impl IndexedParallelIterator<Item = &'a PlayerSummary> + 'a {
+        self.before.par_iter().chain(self.after.par_iter())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()
     }
@@ -221,6 +236,24 @@ impl<'a> ForeignPool<'a> {
 mod tests {
     use super::*;
     use crate::transfers::tests::kit::TestSummary;
+
+    #[test]
+    fn parallel_foreign_scan_keeps_the_order_on_both_sides_of_the_home_country() {
+        let summaries = [
+            TestSummary::new(30).country(1, "en").build(),
+            TestSummary::new(10).country(2, "es").build(),
+            TestSummary::new(11).country(2, "es").build(),
+            TestSummary::new(20).country(3, "it").build(),
+        ];
+        let index = WorldPoolIndex::build(&summaries);
+        let world = WorldPool::new(&summaries, &index);
+        for home in 1..=4 {
+            let pool = world.foreign(home);
+            let parallel: Vec<_> = pool.par_iter().map(|s| s.player_id).collect();
+            let serial: Vec<_> = pool.iter().map(|s| s.player_id).collect();
+            assert_eq!(parallel, serial);
+        }
+    }
 
     #[test]
     fn a_player_abroad_resolves_by_id_and_a_stranger_to_nothing() {

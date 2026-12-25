@@ -1,5 +1,8 @@
 //! Freeze the profile, then run the ordinary calendar. Unlike prescribed
 //! repetitions this includes what the squad actually gives each player.
+mod keepers;
+
+use super::milestones::Judgement;
 use super::*;
 use crate::club::player::development::{SessionWork, SkillCategory};
 use rayon::prelude::*;
@@ -26,6 +29,36 @@ struct Profile {
     score: u8,
     stored: u8,
     potential: u8,
+}
+
+#[test]
+fn the_revised_winger_reserves_his_own_unfocused_profile_once() {
+    let input: Profile = from_str(include_str!("raipan.json")).unwrap();
+    let mut p = input.build();
+    let start = p.skills_to_array();
+    assert_eq!((input.score, input.potential), (90, 123));
+    for (key, value) in [
+        (SkillKey::OffTheBall, 6.572),
+        (SkillKey::Decisions, 8.033),
+        (SkillKey::Dribbling, 9.860),
+    ] {
+        assert!((start[key.idx()] - value).abs() < 0.001);
+    }
+    p.player_attributes.current_ability = 1;
+    p.draw_blueprint(input.start);
+    let initial = p.development.remaining().unwrap();
+    for (amount, expected) in initial
+        .into_iter()
+        .zip([18.229, 0., 6.584, 3.726, 2.292, 2.307])
+    {
+        assert!((amount - expected).abs() < 0.001, "{initial:?}");
+    }
+    assert_eq!(p.skills_to_array(), start);
+    assert_eq!(p.player_attributes.current_ability, 1);
+    let mut stale = input.build();
+    stale.player_attributes.current_ability = 200;
+    stale.draw_blueprint(input.start);
+    assert_eq!(stale.development.remaining(), Some(initial));
 }
 
 impl Profile {
@@ -68,13 +101,13 @@ impl Profile {
         p
     }
 
-    fn careers(&self) -> Vec<Reading> {
+    fn careers(&self, frozen: Option<&Judgement>) -> Vec<Reading> {
         let p = self.build();
         let readings: Vec<_> = [Role::Starter, Role::Substitute, Role::Unused]
             .into_iter()
             .flat_map(|role| {
                 RandomEngine::with_country_stream(u64::from(self.id), || {
-                    Reading::follow(p.clone(), role, self.start)
+                    Reading::follow(p.clone(), role, self.start, frozen)
                 })
             })
             .collect();
@@ -97,10 +130,12 @@ struct Reading {
     start: Values,
     end: Values,
     work: Values,
+    narrow: usize,
+    mean: Option<f32>,
 }
 
 impl Reading {
-    fn follow(p: Player, role: Role, start: NaiveDate) -> Vec<Self> {
+    fn follow(p: Player, role: Role, start: NaiveDate, frozen: Option<&Judgement>) -> Vec<Self> {
         let pos = p.position();
         let initial = p.skills_to_array();
         let pa = p.player_attributes.potential_ability;
@@ -108,6 +143,12 @@ impl Reading {
         let age = DateUtils::age(p.birth_date, start);
         let mut c = Career::new(p, Club::AVERAGE, role, start);
         c.milestones = Milestones::observe(&c.player, start);
+        if let Some(sample) = frozen {
+            c.milestones
+                .as_mut()
+                .expect("SKILL_JUDGEMENT requires SKILL_MILESTONES")
+                .judgement = sample.clone();
+        }
         assert_eq!(c.player.skills_to_array(), initial);
         c.fitting_opposition = true;
         c.rating = 7.;
@@ -132,6 +173,11 @@ impl Reading {
                 start: initial,
                 end,
                 work: c.repetitions,
+                narrow: c.milestones.as_ref().map_or(0, |m| m.judgement.0.len()),
+                mean: c
+                    .milestones
+                    .as_ref()
+                    .and_then(|m| m.judgement.mean(&initial, &end)),
             });
         }
         if let Some(milestones) = &c.milestones {
@@ -205,6 +251,13 @@ impl Pair {
         (self.weak > 0 && self.strong > 0).then_some(self.low - self.high)
     }
 }
+#[derive(Deserialize)]
+struct Reference {
+    id: u32,
+    role: String,
+    judgement: Judgement,
+}
+
 struct Panel;
 impl Panel {
     fn check(id: u32, readings: &[Reading]) {
@@ -222,6 +275,12 @@ impl Panel {
         }
     }
 
+    fn median(mut values: Vec<f32>) -> Option<f32> {
+        values.sort_by(f32::total_cmp);
+        let n = values.len();
+        (n > 0).then(|| (values[(n - 1) / 2] + values[n / 2]) * 0.5)
+    }
+
     fn print(readings: &[Reading], country: u32) {
         use SkillCategory::*;
         println!(
@@ -232,6 +291,12 @@ impl Panel {
         );
         for r in readings {
             let pos = r.pos;
+            if let Some(mean) = r.mean {
+                println!(
+                    "judgement {country} {} {pos:?} {:?} {} {} {mean}",
+                    r.id, r.role, r.year, r.narrow
+                );
+            }
             for g in r.groups() {
                 let p = r.compare(g);
                 let delta = p
@@ -277,20 +342,27 @@ impl Panel {
         }
         for y in [1, 4] {
             for role in [Role::Starter, Role::Substitute, Role::Unused] {
+                for keeper in [false, true] {
+                    let sample = readings.iter().filter(|r| {
+                        r.year == y && r.role == role && r.pos.is_goalkeeper() == keeper
+                    });
+                    let n: usize = sample.clone().map(|r| r.narrow).sum();
+                    let values: Vec<_> = sample.filter_map(|r| r.mean).collect();
+                    println!(
+                        "narrow {country} {role:?} {y} keeper={keeper} players={} skills={n} median={:?}",
+                        values.len(),
+                        Self::median(values)
+                    );
+                }
                 for g in [Technical, Mental, Physical, Goalkeeping] {
-                    let mut delta: Vec<_> = readings
+                    let delta: Vec<_> = readings
                         .iter()
                         .filter(|r| r.year == y && r.role == role && r.groups().contains(&g))
                         .filter_map(|r| r.compare(g).difference())
                         .collect();
-                    delta.sort_by(f32::total_cmp);
                     let n = delta.len();
-                    let median = if n == 0 {
-                        None
-                    } else {
-                        Some((delta[(n - 1) / 2] + delta[n / 2]) * 0.5)
-                    };
                     let ahead = delta.iter().filter(|d| **d > 0.).count();
+                    let median = Self::median(delta);
                     println!("summary {country} {role:?} {y} {g:?} {n} {ahead} {median:?}");
                 }
             }
@@ -298,46 +370,68 @@ impl Panel {
     }
 
     fn measured(players: &[Profile]) -> Vec<Reading> {
-        players.par_iter().flat_map_iter(Profile::careers).collect()
+        let frozen = var_os("SKILL_JUDGEMENT").map(|path| {
+            let mut reference = BTreeMap::new();
+            for line in BufReader::new(File::open(path).unwrap()).lines() {
+                let r: Reference = from_str(&line.unwrap()).unwrap();
+                if r.role == "Starter" {
+                    assert!(reference.insert(r.id, r.judgement).is_none());
+                }
+            }
+            assert_eq!(reference.len(), players.len(), "reference panel size");
+            reference
+        });
+        players
+            .par_iter()
+            .flat_map_iter(|p| p.careers(frozen.as_ref().map(|m| &m[&p.id])))
+            .collect()
     }
 }
 
 #[test]
 #[ignore = "four years of scheduled work on each frozen country panel"]
 fn ordinary_balance_table() {
-    let path = var_os("SKILL_OPENINGS").expect("path to openings.jsonl");
-    let profiles: Vec<Profile> = BufReader::new(File::open(path).unwrap())
-        .lines()
-        .map(|s| from_str(&s.unwrap()).unwrap())
-        .collect();
-    let first = profiles.first().unwrap();
-    let mut ids = HashSet::new();
-    for p in &profiles {
-        assert_eq!(
-            (p.country, p.seed, p.start),
-            (first.country, first.seed, first.start)
-        );
-        assert!(ids.insert(p.id));
-    }
-    let mut bytes = Vec::new();
-    File::open(current_exe().unwrap())
-        .unwrap()
-        .read_to_end(&mut bytes)
-        .unwrap();
-    let mut h = DefaultHasher::new();
-    bytes.hash(&mut h);
-    println!(
-        "build={:016x} country={} seed={} profiles={} start={}",
-        h.finish(),
-        first.country,
-        first.seed,
-        profiles.len(),
-        first.start
-    );
+    let profiles = Panel::openings();
+    let first = &profiles[0];
     let _seed = RandomEngine::hold_seed_for_test(first.seed);
     let readings = Panel::measured(&profiles);
     assert_eq!(readings.len(), profiles.len() * 6);
     Panel::print(&readings, first.country);
+}
+
+impl Panel {
+    fn openings() -> Vec<Profile> {
+        let path = var_os("SKILL_OPENINGS").expect("path to openings.jsonl");
+        let profiles: Vec<Profile> = BufReader::new(File::open(path).unwrap())
+            .lines()
+            .map(|s| from_str(&s.unwrap()).unwrap())
+            .collect();
+        let first = profiles.first().unwrap();
+        let mut ids = HashSet::new();
+        for p in &profiles {
+            assert_eq!(
+                (p.country, p.seed, p.start),
+                (first.country, first.seed, first.start)
+            );
+            assert!(ids.insert(p.id));
+        }
+        let mut bytes = Vec::new();
+        File::open(current_exe().unwrap())
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+        let mut h = DefaultHasher::new();
+        bytes.hash(&mut h);
+        println!(
+            "build={:016x} country={} seed={} profiles={} start={}",
+            h.finish(),
+            first.country,
+            first.seed,
+            profiles.len(),
+            first.start
+        );
+        profiles
+    }
 }
 
 struct Fixtures;
@@ -563,7 +657,7 @@ fn a_zero_weight_skill_needs_both_practice_and_spare_potential() {
 }
 
 #[test]
-fn mixed_work_shares_one_pace_limit_and_reconciles_every_family() {
+fn mixed_work_respects_each_pace_limit_and_reconciles_every_family() {
     let mut p = Fixtures::winger(14.);
     let date = Fixtures::start();
     let before = p.skills_to_array();
@@ -572,6 +666,8 @@ fn mixed_work_shares_one_pace_limit_and_reconciles_every_family() {
         work.practise(key, 1.);
     }
     work.distribute(&p, None);
+    p.draw_blueprint(date);
+    let balances = p.development.remaining().unwrap();
     for _ in 0..6 {
         p.on_training_session(&work, date);
     }
@@ -587,6 +683,10 @@ fn mixed_work_shares_one_pace_limit_and_reconciles_every_family() {
     assert_eq!(ledger.minutes(), 90.);
     let after = p.skills_to_array();
     let ability = SkillBlueprint::score(p.position(), &after);
+    for (opening, remaining) in balances.into_iter().zip(p.development.remaining().unwrap()) {
+        let share = opening / balances.iter().sum::<f64>();
+        assert!(opening - remaining <= 42. * 30. * share / 365.25 + 0.0001);
+    }
     assert!(ability < SkillBlueprint::score(p.position(), &before) + 4.);
     for family in MaturationGroup::ALL {
         let change = (0..SKILL_COUNT)
@@ -612,7 +712,7 @@ fn balance_fixtures() {
     ] {
         let run = || {
             RandomEngine::with_country_stream(u64::from(p.id), || {
-                Reading::follow(p.clone(), Role::Starter, Fixtures::start())
+                Reading::follow(p.clone(), Role::Starter, Fixtures::start(), None)
             })
         };
         let rows = run();
@@ -673,6 +773,22 @@ fn balance_fixtures() {
 }
 
 #[test]
+fn narrow_sample_keeps_stalls_and_counts_each_player_once() {
+    let a = SkillKey::Decisions.idx();
+    let b = SkillKey::Vision.idx();
+    let initial = [6.; SKILL_COUNT];
+    let mut end = initial;
+    end[a] += 0.1;
+    end[b] += 0.5;
+    let first = Judgement(vec![(a, 7.), (b, 7.)])
+        .mean(&initial, &end)
+        .unwrap();
+    let second = Judgement(vec![(a, 7.)]).mean(&initial, &initial).unwrap();
+    assert!((Panel::median(vec![first, second]).unwrap() - 0.15).abs() < 1e-6);
+    assert_eq!(Panel::median(vec![]), None);
+}
+
+#[test]
 #[should_panic(expected = "missing or duplicate reading 42 Starter year 1")]
 fn missing_anniversary_is_not_a_zero_gain() {
     Panel::check(42, &[]);
@@ -682,7 +798,7 @@ fn missing_anniversary_is_not_a_zero_gain() {
 fn comparisons_keep_the_opening_set() {
     use SkillKey::*;
     let p = Fixtures::typical(PlayerPositionType::DefenderLeft);
-    let mut r = Reading::follow(p, Role::Unused, Fixtures::start()).remove(0);
+    let mut r = Reading::follow(p, Role::Unused, Fixtures::start(), None).remove(0);
     r.start[Marking.idx()] = 5.;
     r.start[Heading.idx()] = 3.;
     r.end = r.start;
@@ -770,7 +886,7 @@ fn reported_starters_earn_their_improvements() {
     let _seed = RandomEngine::hold_seed_for_test(17);
     for line in include_str!("reported.jsonl").lines() {
         let input: Profile = from_str(line).unwrap();
-        let careers = input.careers();
+        let careers = input.careers(None);
         let row = careers
             .iter()
             .find(|r| r.role == Role::Starter && r.year == 4)
@@ -789,4 +905,31 @@ fn reported_starters_earn_their_improvements() {
             }
         }
     }
+}
+
+#[test]
+fn the_revised_winger_learns_movement_without_losing_his_speciality() {
+    use SkillKey::*;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let input: Profile = from_str(include_str!("raipan.json")).unwrap();
+    let rows = input.careers(None);
+    let at_four = |role| rows.iter().find(|r| r.year == 4 && r.role == role).unwrap();
+    let starter = at_four(Role::Starter);
+    let sub = at_four(Role::Substitute);
+    let unused = at_four(Role::Unused);
+    assert_eq!(
+        (starter.official, sub.official, unused.official),
+        (14490, 4025, 0)
+    );
+    assert!(
+        starter.gain(OffTheBall) >= 0.45
+            && starter.gain(Decisions) >= 0.8
+            && starter.gain(Dribbling) >= 1.5
+    );
+    assert!(starter.end[Crossing.idx()] > starter.end[Dribbling.idx()]);
+    assert!(
+        starter.gain(OffTheBall) > sub.gain(OffTheBall)
+            && sub.gain(OffTheBall) > unused.gain(OffTheBall)
+    );
+    assert_eq!(starter.end[OffTheBall.idx()].floor(), 7.);
 }

@@ -639,10 +639,9 @@ impl DomesticApproachPass {
             let (p_age, p_ambition) =
                 PlayerView::get_player_negotiation_data(country, action.player_id, date);
 
-            let has_listing = country.transfer_market.listings.iter().any(|l| {
+            let has_listing = country.transfer_market.listings.open().any(|l| {
                 l.player_id == action.player_id
                     && l.club_id == action.selling_club_id
-                    && l.status.is_open()
                     && (l.listing_type == TransferListingType::Loan) == action.is_loan
             });
             if !has_listing {

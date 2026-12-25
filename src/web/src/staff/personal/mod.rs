@@ -3,7 +3,8 @@ use std::f32::consts::PI;
 pub mod routes;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
-use crate::staff::get::{StaffMenus, StaffRole};
+use crate::staff::StaffIdentity;
+use crate::staff::get::StaffMenus;
 use crate::views::{self, MenuSection, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
@@ -157,17 +158,8 @@ impl<'a> StaffPersonalPage<'a> {
         let (neighbor_teams, country_leagues) =
             StaffMenus::of(self.team.club_id, self.data, &self.i18n)?;
 
-        let title = format!(
-            "{} {}",
-            self.staff.full_name.first_name, self.staff.full_name.last_name
-        );
-
-        let role_key = self
-            .staff
-            .contract
-            .as_ref()
-            .map(|c| StaffRole::as_i18n_key(&c.position).to_string())
-            .unwrap_or_else(|| "staff_free".to_string());
+        let title = StaffIdentity::name(self.staff);
+        let staff_info = StaffInfoDto::of(self.staff, &self.i18n);
 
         Ok(StaffPersonalTemplate {
             css_version: CSS_VERSION,
@@ -175,7 +167,7 @@ impl<'a> StaffPersonalPage<'a> {
             cpu_brand: &CPU_BRAND,
             cores_count: *CPU_CORES,
             title,
-            sub_title_prefix: self.i18n.t(&role_key).to_string(),
+            sub_title_prefix: staff_info.role.clone(),
             sub_title_suffix: if self.team.team_type == core::TeamType::Main {
                 String::new()
             } else {
@@ -197,7 +189,7 @@ impl<'a> StaffPersonalPage<'a> {
             menu_sections: self.menu_sections(&neighbor_teams, &country_leagues),
             staff_id: self.staff.id,
             personality: PersonalityDto::of(self.staff),
-            staff_info: StaffInfoDto::of(self.staff, &self.i18n),
+            staff_info,
             performance: PerformanceDto::of(self.staff),
             recent_events: StaffRecentEventDto::rows(self.staff, &self.i18n),
             monitoring: StaffMonitoringDto::rows(self.staff, self.data),
@@ -400,19 +392,16 @@ impl StaffInfoDto {
         let motivating = mental.motivating;
         let discipline = mental.discipline;
 
-        let (salary, contract_expiry, role) = if let Some(contract) = &staff.contract {
+        let (salary, contract_expiry) = if let Some(contract) = &staff.contract {
             let wage = format!(
                 "{} {}",
                 FormattingUtils::format_money(contract.salary as f64),
-                i18n.t("per_week")
+                i18n.t("per_year")
             );
             let expiry = contract.expired.format("%d.%m.%Y").to_string();
-            let role = i18n
-                .t(StaffRole::as_i18n_key(&contract.position))
-                .to_string();
-            (wage, expiry, role)
+            (wage, expiry)
         } else {
-            (String::new(), String::new(), String::new())
+            (String::new(), String::new())
         };
 
         StaffInfoDto {
@@ -427,7 +416,7 @@ impl StaffInfoDto {
             discipline,
             salary,
             contract_expiry,
-            role,
+            role: StaffIdentity::role(staff, i18n),
         }
     }
 }

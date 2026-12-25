@@ -49,6 +49,7 @@ use crate::{
     Club, Country, PathwayStage, Person, Player, PlayerFieldPositionGroup, PlayerSquadStatus,
     ReputationLevel, Team, TeamType,
 };
+use rayon::join;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -166,9 +167,13 @@ impl LoanListing {
 
 impl LoanBoard {
     fn read(country: &Country, date: NaiveDate) -> Self {
-        LoanBoard {
-            listed: Self::listed(country, date),
-            unsolicited: Self::unsolicited(country, date),
+        let (listed, unsolicited) = join(
+            || Self::listed(country, date),
+            || Self::unsolicited(country, date),
+        );
+        Self {
+            listed,
+            unsolicited,
         }
     }
 
@@ -176,103 +181,92 @@ impl LoanBoard {
         self.listed.is_empty() && self.unsolicited.is_empty()
     }
 
-    /// Players their own club put on the market with the `Loa` badge.
     fn listed(country: &Country, date: NaiveDate) -> Vec<LoanListing> {
-        let mut loan_listings: Vec<LoanListing> = Vec::new();
+        // Keep listing order for the weighted draw. A synthetic listing
+        // backing an unsolicited bid is never a seller advertisement.
+        country
+            .transfer_market
+            .listings
+            .par_current()
+            .with_min_len(8)
+            .filter(|listing| {
+                listing.listing_type == TransferListingType::Loan
+                    && listing.status.is_open()
+                    && listing.is_seller_advertised()
+            })
+            .filter_map(|listing| Self::read_listing(country, listing, date))
+            .collect()
+    }
 
-        for listing in &country.transfer_market.listings {
-            if listing.listing_type != TransferListingType::Loan {
-                continue;
-            }
-            if !listing.status.is_open() {
-                continue;
-            }
-            // Synthetic rows fabricated to back a cold approach are NOT
-            // seller loan availability. A failed unsolicited negotiation
-            // reopened its synthetic listing, and this scan then treated
-            // an unlisted prospect as permanently loan-listed at asking 0
-            // — every club in the country could "sign" him off a listing
-            // his parent never made.
-            if !listing.is_seller_advertised() {
-                continue;
-            }
-            let Some(parent_club) = country.club(listing.club_id) else {
-                continue;
-            };
-            if let Some(player) = PlayerView::find_player_in_club(parent_club, listing.player_id) {
-                // Skip players already on loan — can't re-loan
-                if player.is_on_loan() {
-                    continue;
-                }
-                let group = player.position().position_group();
-                let parent_team = parent_club.first_team();
-                let parent_rep = parent_team.map(|t| t.reputation.world).unwrap_or(0);
-                let guard = LoanPipeline::loan_guard_for(country, parent_club, player, date);
-                let parent_best_in_group = guard.as_ref().map_or(0, |g| g.parent_standard());
-                // Treat as a "development" move (stricter minutes gate so he
-                // actually plays, relaxed reputation/level floors so he can
-                // drop a level or two to do so) either when the loan is
-                // game-time-driven (development pathway, blocked prospect,
-                // needs-minutes) or when the player is genuinely below his
-                // own club's level — never on a birth year alone, which
-                // hands the whole allowance to a teenager who is already
-                // his club's first choice. Pure older-surplus /
-                // financial loans keep the looser cover bar.
-                let is_development =
-                    LoanPipeline::is_development_loan(guard.as_ref(), player.age(date))
-                        || parent_club
-                            .transfer_plan
-                            .loan_out_candidates
-                            .iter()
-                            .any(|cand| {
-                                cand.player_id == listing.player_id
-                                    && cand.reason.expects_guaranteed_minutes()
-                            });
-                loan_listings.push(LoanListing {
-                    direct: false,
-                    recognition: RecruitmentExperience::read(player, date).recognition(),
-                    ceiling: PotentialEstimator::observable_ceiling(player, date),
-                    growth: PotentialEstimator::recent_growth(player, date),
-                    candidate: ArrivalCandidate::observed(player, date),
-                    roles: AbilityEstimator::roles(player, date),
-                    placement: PlacementRequest::of(parent_club, player.id),
-                    home_share: LoanFootballBoard::home(parent_team, player),
-                    player_id: listing.player_id,
-                    club_id: listing.club_id,
-                    nationality_country_id: player.country_id,
-                    asking_price: listing.asking_price.amount,
-                    ability: AbilityEstimator::level_on(player, date),
-                    age: player.age(date),
-                    position_group: group,
-                    parent_rep,
-                    parent_best_in_group,
-                    is_development,
-                    parent_league_rep: LoanPipeline::club_league_reputation(country, parent_club),
-                    guard,
-                    willingness: LoanAssetGuard::for_approach(
-                        parent_club,
-                        player,
-                        date,
-                        &country.code,
-                    ),
-                    plan: player.mind.career.plan_view(MindClock::day(date)),
-                    parent_subsidy: player.loan_subsidy(),
-                    support: player.loan_support(date),
-                    salary: player
-                        .contract
-                        .as_ref()
-                        .map_or(0, |contract| contract.salary),
-                    stage: player.pathway_stage(),
-                    club_band_target: parent_club
-                        .transfer_plan
-                        .loan_out_candidates
-                        .iter()
-                        .find(|cand| cand.player_id == player.id)
-                        .and_then(|cand| cand.band_target),
-                });
-            }
+    fn read_listing(
+        country: &Country,
+        listing: &TransferListing,
+        date: NaiveDate,
+    ) -> Option<LoanListing> {
+        let parent_club = country.club(listing.club_id)?;
+        let player = PlayerView::find_player_in_club(parent_club, listing.player_id)?;
+        if player.is_on_loan() {
+            return None;
         }
-        loan_listings
+        let group = player.position().position_group();
+        let parent_team = parent_club.first_team();
+        let parent_rep = parent_team.map(|t| t.reputation.world).unwrap_or(0);
+        let guard = LoanPipeline::loan_guard_for(country, parent_club, player, date);
+        let parent_best_in_group = guard.as_ref().map_or(0, |g| g.parent_standard());
+        // Treat as a "development" move (stricter minutes gate so he
+        // actually plays, relaxed reputation/level floors so he can
+        // drop a level or two to do so) either when the loan is
+        // game-time-driven (development pathway, blocked prospect,
+        // needs-minutes) or when the player is genuinely below his
+        // own club's level — never on a birth year alone, which
+        // hands the whole allowance to a teenager who is already
+        // his club's first choice. Pure older-surplus /
+        // financial loans keep the looser cover bar.
+        let is_development = LoanPipeline::is_development_loan(guard.as_ref(), player.age(date))
+            || parent_club
+                .transfer_plan
+                .loan_out_candidates
+                .iter()
+                .any(|cand| {
+                    cand.player_id == listing.player_id && cand.reason.expects_guaranteed_minutes()
+                });
+        Some(LoanListing {
+            direct: false,
+            recognition: RecruitmentExperience::read(player, date).recognition(),
+            ceiling: PotentialEstimator::observable_ceiling(player, date),
+            growth: PotentialEstimator::recent_growth(player, date),
+            candidate: ArrivalCandidate::observed(player, date),
+            roles: AbilityEstimator::roles(player, date),
+            placement: PlacementRequest::of(parent_club, player.id),
+            home_share: LoanFootballBoard::home(parent_team, player),
+            player_id: listing.player_id,
+            club_id: listing.club_id,
+            nationality_country_id: player.country_id,
+            asking_price: listing.asking_price.amount,
+            ability: AbilityEstimator::level_on(player, date),
+            age: player.age(date),
+            position_group: group,
+            parent_rep,
+            parent_best_in_group,
+            is_development,
+            parent_league_rep: LoanPipeline::club_league_reputation(country, parent_club),
+            guard,
+            willingness: LoanAssetGuard::for_approach(parent_club, player, date, &country.code),
+            plan: player.mind.career.plan_view(MindClock::day(date)),
+            parent_subsidy: player.loan_subsidy(),
+            support: player.loan_support(date),
+            salary: player
+                .contract
+                .as_ref()
+                .map_or(0, |contract| contract.salary),
+            stage: player.pathway_stage(),
+            club_band_target: parent_club
+                .transfer_plan
+                .loan_out_candidates
+                .iter()
+                .find(|cand| cand.player_id == player.id)
+                .and_then(|cand| cand.band_target),
+        })
     }
 
     /// Players nobody listed. A lower- or other-league club can approach a
@@ -901,33 +895,27 @@ impl<'a> BorrowerScan<'a> {
     /// claims, so clubs are scored in parallel; [`BorrowerTurn::claim`] runs
     /// the sweeps against the claims afterwards.
     fn score<'b>(&self, board: &'b LoanBoard) -> BorrowerTurn<'b> {
-        // The unbriefed sweeps share a price. Each written brief has its own purpose.
-        let mut listed_memo: Vec<Option<Option<f32>>> = vec![None; board.listed.len()];
-        let mut unbriefed =
-            |i: usize, l: &LoanListing| *listed_memo[i].get_or_insert_with(|| self.scored(l, None));
         let requests = self.request_slates(board);
-        let avg_ability = self.avg_ability;
-        // Every club reads the loan market. How many looks it spends is
-        // the scan budget — a bigger club simply has fewer, because
-        // fewer of the names on it are for it. Reserving the whole
-        // opportunistic sweep for small clubs and emergencies was a
-        // category gate in front of an appetite term that already prices
-        // the same fact.
-        let opportunistic = self.slate(&board.listed, &mut unbriefed, |l| {
+        // The mid-season search is a superset of the ordinary one. Score
+        // each listing once and preserve pool order for both draws.
+        let eligible = |l: &LoanListing, gap| {
             l.is_development
-                || l.ability >= avg_ability.saturating_sub(5)
+                || l.ability >= self.avg_ability.saturating_sub(gap)
                 || self.football.funded(l.support, l.asking_price)
-        });
-        // The mid-season window is a second look for everybody: the
-        // shape of a season is known by then and a hole is a hole.
-        let january = if self.mid_season_window {
-            self.slate(&board.listed, &mut unbriefed, |l| {
-                l.is_development
-                    || l.ability >= avg_ability.saturating_sub(8)
-                    || self.football.funded(l.support, l.asking_price)
-            })
+        };
+        let (opportunistic, january) = if self.mid_season_window {
+            let wider = self.slate(&board.listed, None, |l| eligible(l, 8));
+            let ordinary = wider
+                .iter()
+                .copied()
+                .filter(|(l, _)| eligible(l, 5))
+                .collect();
+            (ordinary, wider)
         } else {
-            Vec::new()
+            (
+                self.slate(&board.listed, None, |l| eligible(l, 5)),
+                Vec::new(),
+            )
         };
         // ── Unsolicited loan approach (no `Loa` required) ─────────
         //
@@ -935,11 +923,9 @@ impl<'a> BorrowerScan<'a> {
         // still allow a peer's blocked player when we are thin in his role.
         let cold = if self.scan_unsolicited {
             let borrower_world_rep = self.borrower_world_rep;
-            self.slate(
-                &board.unsolicited,
-                |_, l| self.scored(l, None),
-                |l| l.parent_rep > borrower_world_rep || self.thinness_of(l.position_group) > 0.5,
-            )
+            self.slate(&board.unsolicited, None, |l| {
+                l.parent_rep > borrower_world_rep || self.thinness_of(l.position_group) > 0.5
+            })
         } else {
             Vec::new()
         };
@@ -973,11 +959,9 @@ impl<'a> BorrowerScan<'a> {
             .map(|request| {
                 let pos_group = request.position.position_group();
                 let score = |listings: &'b [LoanListing]| {
-                    self.slate(
-                        listings,
-                        |_, l| self.scored(l, Some(request)),
-                        |l| l.candidate.roles.can_play(request.position),
-                    )
+                    self.slate(listings, Some(request), |l| {
+                        l.candidate.roles.can_play(request.position)
+                    })
                 };
                 let mut candidates = score(&board.listed);
                 if self.scan_unsolicited {
@@ -1001,22 +985,37 @@ impl<'a> BorrowerScan<'a> {
     fn slate<'b>(
         &self,
         listings: &'b [LoanListing],
-        mut score: impl FnMut(usize, &LoanListing) -> Option<f32>,
-        sweep: impl Fn(&LoanListing) -> bool,
+        request: Option<&TransferRequest>,
+        sweep: impl Fn(&LoanListing) -> bool + Sync,
     ) -> ScoredSlate<'b> {
         let club = self.club;
-        listings
-            .iter()
-            .enumerate()
-            .filter(|(_, l)| {
-                l.club_id != club.id
-                && !club.is_rival(l.club_id) // no loans from rivals
-                && self.football.quote(l.support,l.asking_price) * 0.8 <= self.max_loan_fee
+        let score = |l: &'b LoanListing| {
+            let eligible = l.club_id != club.id
                 && sweep(l)
-                && !LoanRefusal::stands(club,l.player_id,l.club_id,self.date,Some(self.country))
-                && !self.active_pairs.contains(&(l.player_id, club.id))
-            })
-            .filter_map(|(i, l)| score(i, l).map(|s| (l, s)))
+                && !club.is_rival(l.club_id)
+                && self.football.quote(l.support, l.asking_price) * 0.8 <= self.max_loan_fee
+                && !LoanRefusal::stands(
+                    club,
+                    l.player_id,
+                    l.club_id,
+                    self.date,
+                    Some(self.country),
+                )
+                && !self.active_pairs.contains(&(l.player_id, club.id));
+            if !eligible {
+                return None;
+            }
+            Some((l, self.scored(l, request)?))
+        };
+        // Clubs run in parallel already. Share large domestic pools across
+        // workers when a single club has much more scouting left than others.
+        if listings.len() < 512 {
+            return listings.iter().filter_map(score).collect();
+        }
+        listings
+            .par_iter()
+            .with_min_len(256)
+            .filter_map(score)
             .collect()
     }
 
@@ -1431,9 +1430,10 @@ impl LoanMarketScan {
         // before anything reads them. `prune_rejected` had no caller at all, so
         // the scouting reject list it also trims grew for the life of the world
         // — the entries expired logically but never left the vector.
-        for club in &mut country.clubs {
-            club.transfer_plan.prune_rejected(date);
-        }
+        country
+            .clubs
+            .par_iter_mut()
+            .for_each(|club| club.transfer_plan.prune_rejected(date));
 
         let board = LoanBoard::read(country, date);
         if board.is_empty() {

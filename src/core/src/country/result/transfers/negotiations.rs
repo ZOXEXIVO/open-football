@@ -1954,13 +1954,12 @@ impl NegotiationPass {
         country
             .transfer_market
             .listings
-            .iter()
+            .open()
             .filter(|l| {
                 l.player_id == neg_data.player_id
                     && l.club_id == neg_data.selling_club_id
                     && l.listing_type == TransferListingType::Transfer
                     && l.origin.is_genuine_sale()
-                    && l.status.is_open()
             })
             .map(|l| (date - l.listed_date).num_days().max(0))
             .max()

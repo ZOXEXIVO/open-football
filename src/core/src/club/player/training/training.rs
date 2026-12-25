@@ -1934,6 +1934,66 @@ mod training_load_tests {
     }
 
     #[test]
+    fn mental_focus_and_pressing_reach_distinct_mental_skills() {
+        use crate::club::player::development::{DevelopmentGroup, SessionWork};
+        use crate::{IndividualTrainingPlan, TrainingFocus};
+        let date = d(2026, 8, 12);
+        let mut p = build_player_with_birth(
+            PlayerPositionType::MidfielderCenter,
+            d(2007, 3, 1).date(),
+            180,
+        );
+        p.skills = PlayerSkills::flat_for_ability(80);
+        p.draw_blueprint(date.date());
+        let coach = StaffStub::build();
+        let drill = session(TrainingType::Passing, TrainingIntensity::Moderate);
+        let normal = PlayerTraining::train(&p, &coach, &drill, date, 0.6);
+        p.individual_training = Some(IndividualTrainingPlan {
+            player_id: p.id,
+            focus_areas: vec![TrainingFocus::MentalDevelopment],
+            intensity_modifier: 1.,
+            special_instructions: vec![],
+            started: Some(date.date()),
+        });
+        let focused = PlayerTraining::train(&p, &coach, &drill, date, 0.6);
+        let mut extra = SessionWork::default();
+        for k in SkillKey::ALL {
+            let diff = focused.effects.work.reps(k) - normal.effects.work.reps(k);
+            assert_eq!(
+                diff > 0.,
+                matches!(k, SkillKey::Decisions | SkillKey::Composure),
+                "{k:?}"
+            );
+            extra.practise(k, diff.max(0.));
+        }
+        let before = p.skills;
+        let balances = p.development.remaining().unwrap();
+        p.on_training_session(&extra, date.date());
+        for (k, (_, old)) in SkillKey::ALL.into_iter().zip(before.iter_all()) {
+            assert_eq!(
+                p.skill_level(k) > old,
+                matches!(k, SkillKey::Decisions | SkillKey::Composure),
+                "{k:?}"
+            );
+        }
+        let after = p.development.remaining().unwrap();
+        let other = DevelopmentGroup::OtherMental as usize;
+        assert!(
+            after[DevelopmentGroup::Judgement as usize]
+                < balances[DevelopmentGroup::Judgement as usize]
+        );
+        assert_eq!(after[other], balances[other]);
+        p.individual_training = None;
+        let pressing = session(TrainingType::PressingDrills, TrainingIntensity::Moderate);
+        let team = PlayerTraining::train(&p, &coach, &pressing, date, 0.6);
+        assert!(team.effects.work.reps(SkillKey::WorkRate) > 0.);
+        p.on_training_session(&team.effects.work, date.date());
+        assert!(p.skills.mental.work_rate > before.mental.work_rate);
+        assert!(p.development.remaining().unwrap()[other] < after[other]);
+        assert_eq!(p.development.ledger.this_season().minutes(), 0.);
+    }
+
+    #[test]
     fn individual_plan_focus_skill_receives_extra_reps() {
         let mut player = build_player(PlayerPositionType::MidfielderCenter);
         let coach = StaffStub::build();

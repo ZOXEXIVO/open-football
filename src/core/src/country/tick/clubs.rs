@@ -12,7 +12,7 @@ use crate::transfers::pipeline::approach::ApproachPass;
 use crate::utils::PerformanceProfiler;
 use crate::{Club, ClubResult, PlayerResult, SimulationResult};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
-use rayon::prelude::IntoParallelRefMutIterator;
+use rayon::prelude::{IntoParallelRefIterator, IntoParallelRefMutIterator};
 use std::mem::take;
 
 /// The per-club result fan-out: reconcile the lookup once, run every club
@@ -41,12 +41,16 @@ impl CountryClubFanout {
         let mut academy_transfers = Vec::new();
         Self::collect_academy_transfers(&clubs_results, &mut academy_transfers);
         Self::release_academy_players(&mut clubs_results, deferred);
-        for (club, result) in country.clubs.iter().zip(&mut clubs_results) {
-            for team in &mut result.teams {
-                team.behaviour
-                    .project_coaching(country, club, world.date.date());
-            }
-        }
+        country
+            .clubs
+            .par_iter()
+            .zip(clubs_results.par_iter_mut())
+            .for_each(|(club, result)| {
+                for team in &mut result.teams {
+                    team.behaviour
+                        .project_coaching(country, club, world.date.date());
+                }
+            });
         let club_results_after = Self::placeholders(&clubs_results);
 
         let staged_parts = Self::process_parallel(country, world, clubs_results, lookup);

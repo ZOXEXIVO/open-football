@@ -6,6 +6,7 @@
 
 pub mod affinity;
 pub mod knowledge;
+mod listings;
 pub mod map;
 pub mod region;
 pub mod route;
@@ -18,6 +19,7 @@ use crate::transfers::view::club::LoanRegistration;
 use crate::transfers::view::player::LoanMarket;
 pub use affinity::*;
 pub use knowledge::*;
+pub use listings::TransferListings;
 pub use map::*;
 pub use region::*;
 pub use route::*;
@@ -82,7 +84,7 @@ pub struct TransferMarket {
     pub(crate) pool_arrivals: FxHashMap<(u32, u32), PoolArrival>,
     pub(crate) pre_contract_sources: OnceLock<PreContractSources>,
     pub pre_contract_contacts: Vec<PreContractContact>,
-    pub listings: Vec<TransferListing>,
+    pub listings: TransferListings,
     pub negotiations: FxHashMap<u32, TransferNegotiation>,
     pub transfer_window_open: bool,
     pub transfer_history: Vec<CompletedTransfer>,
@@ -502,7 +504,7 @@ impl TransferMarket {
             pool_arrivals: FxHashMap::default(),
             pre_contract_sources: OnceLock::new(),
             pre_contract_contacts: Vec::new(),
-            listings: Vec::new(),
+            listings: TransferListings::default(),
             negotiations: FxHashMap::default(),
             transfer_window_open: false,
             transfer_history: Vec::new(),
@@ -701,12 +703,11 @@ impl TransferMarket {
             return;
         }
         // Check for duplicates
-        if !self.listings.iter().any(|l| {
+        if !self.listings.open().any(|l| {
             l.player_id == listing.player_id
                 && l.club_id == listing.club_id
                 && l.listing_type == listing.listing_type
                 && l.is_seller_advertised() == listing.is_seller_advertised()
-                && l.status.is_open()
         }) {
             if listing.listing_type == TransferListingType::Loan {
                 LoanLook::new(
@@ -728,7 +729,7 @@ impl TransferMarket {
 
     pub fn get_available_listings(&self) -> Vec<&TransferListing> {
         self.listings
-            .iter()
+            .open()
             .filter(|l| l.status == TransferListingStatus::Available && l.is_seller_advertised())
             .collect()
     }
@@ -738,7 +739,7 @@ impl TransferMarket {
     /// it for price.
     pub fn board_floor_for(&self, player_id: u32, club_id: u32) -> Option<f64> {
         self.listings
-            .iter()
+            .open()
             .filter(|l| l.is_live_sale() && l.player_id == player_id && l.club_id == club_id)
             .find_map(|l| l.board_floor)
     }
@@ -749,26 +750,25 @@ impl TransferMarket {
         player: u32,
         kind: TransferListingType,
     ) -> Option<&TransferListing> {
-        self.listings.iter().find(|row| {
+        self.listings.open().find(|row| {
             row.club_id == owner
                 && row.player_id == player
                 && row.listing_type == kind
-                && row.status.is_open()
                 && row.is_seller_advertised()
         })
     }
 
     pub fn get_listing_by_player(&self, player_id: u32) -> Option<&TransferListing> {
         self.listings
-            .iter()
-            .filter(|l| l.player_id == player_id && l.status.is_open() && l.is_seller_advertised())
+            .open()
+            .filter(|l| l.player_id == player_id && l.is_seller_advertised())
             .min_by_key(|l| !l.is_live_sale())
     }
 
     /// Close the player's live listings when he registers.
     pub fn complete_listings_for_player(&mut self, player_id: u32) {
-        for listing in &mut self.listings {
-            if listing.player_id == player_id && listing.status.is_open() {
+        for listing in self.listings.open_mut() {
+            if listing.player_id == player_id {
                 listing.status = TransferListingStatus::Completed;
             }
         }
@@ -834,11 +834,9 @@ impl TransferMarket {
         let loan = target.map_or(offer.loan_duration_months.is_some(), |(_, loan)| loan);
         let selected = self
             .listings
-            .iter()
-            .enumerate()
+            .open_with_ids()
             .filter(|(_, row)| {
                 row.player_id == player_id
-                    && row.status.is_open()
                     && !row.withdrawn
                     && target.is_none_or(|(owner, _)| row.club_id == owner)
                     && (row.listing_type == TransferListingType::Loan) == loan
@@ -896,8 +894,9 @@ impl TransferMarket {
         if !n.is_loan {
             return None;
         }
-        self.listings.iter().position(|row| {
-            matches(row) && row.listing_type == TransferListingType::Loan && !row.withdrawn
+        self.listings.open_with_ids().find_map(|(id, row)| {
+            (matches(row) && row.listing_type == TransferListingType::Loan && !row.withdrawn)
+                .then_some(id)
         })
     }
 
@@ -965,10 +964,8 @@ impl TransferMarket {
             self.cancel_negotiations_for_player(player_id, negotiation_id);
 
             // Cancel all other listings for this player
-            for listing in &mut self.listings {
-                if listing.player_id == player_id
-                    && listing.status != TransferListingStatus::Completed
-                {
+            for listing in self.listings.open_mut() {
+                if listing.player_id == player_id {
                     listing.status = TransferListingStatus::Cancelled;
                 }
             }
@@ -1001,7 +998,7 @@ impl TransferMarket {
         // the listing price, or whatever the seller's board last re-set it
         // to. Gives sellers a natural market-clearing signal and keeps
         // listings from sitting forever at an unrealistic price.
-        for listing in self.listings.iter_mut() {
+        for listing in self.listings.open_mut() {
             if listing.status != TransferListingStatus::Available || !listing.is_live_sale() {
                 continue;
             }
@@ -1052,6 +1049,7 @@ impl TransferMarket {
         }
 
         self.prune_resolved_negotiations(current_date);
+        self.listings.compact();
 
         expired_info
     }
@@ -1085,15 +1083,17 @@ impl TransferMarket {
             TransferListingType::Loan,
             TransferListingType::EndOfContract,
         ] {
-            if let Some(row) = self.listings.iter_mut().rev().find(|row| {
+            let latest = self.listings.iter().rposition(|row| {
                 row.player_id == player_id
                     && row.club_id == selling_club_id
                     && row.listing_type == kind
                     && row.is_seller_advertised()
-            }) && !row.withdrawn
-                && !row.status.is_open()
+            });
+            if let Some(id) = latest
+                && !self.listings[id].withdrawn
+                && !self.listings[id].status.is_open()
             {
-                row.status = TransferListingStatus::Available;
+                self.listings[id].status = TransferListingStatus::Available;
             }
         }
     }
@@ -1104,7 +1104,7 @@ impl TransferMarket {
         if !self.transfer_window_open {
             return;
         }
-        for listing in self.listings.iter_mut().filter(|l| l.is_live_sale()) {
+        for listing in self.listings.open_mut().filter(|l| l.is_live_sale()) {
             listing.exposure_days = listing.exposure_days.saturating_add(1);
         }
     }
@@ -1119,7 +1119,7 @@ impl TransferMarket {
                 && n.rejection_reason == Some(NegotiationRejectionReason::AskingPriceTooHigh)
         }) {
             let bid = negotiation.current_offer.base_fee.amount;
-            for listing in self.listings.iter_mut().filter(|l| {
+            for listing in self.listings.open_mut().filter(|l| {
                 l.is_live_sale()
                     && l.player_id == negotiation.player_id
                     && l.club_id == negotiation.selling_club_id
@@ -1132,7 +1132,7 @@ impl TransferMarket {
     }
 
     pub(crate) fn reopen_listing_if_no_active_bids(&mut self, player_id: u32) {
-        for (index, listing) in self.listings.iter_mut().enumerate() {
+        for (index, listing) in self.listings.open_with_ids_mut() {
             if listing.player_id != player_id
                 || listing.status != TransferListingStatus::InNegotiation
                 || self.negotiations.values().any(|n| {
@@ -1224,6 +1224,7 @@ mod tests {
     use crate::shared::{Currency, CurrencyValue};
     use crate::transfers::deal::offer::PersonalTermsOffer;
     use crate::transfers::loan::LoanTerm;
+    use rayon::iter::ParallelIterator;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
@@ -1238,6 +1239,58 @@ mod tests {
 
     fn offer(buyer_id: u32, amount: f64) -> TransferOffer {
         TransferOffer::new(money(amount), buyer_id, d(2026, 7, 1))
+    }
+
+    #[test]
+    fn archived_listings_keep_their_ids_through_bids_and_failed_registrations() {
+        let day = d(2026, 7, 1);
+        let mut market = TransferMarket::new();
+        let row =
+            |id| TransferListing::new(id, 1, 100, money(200.0), day, TransferListingType::Transfer);
+        market.listings.extend((1..=6).map(row));
+        market.complete_listings_for_player(1);
+        market.complete_listings_for_player(3);
+        market.listings[4].withdraw();
+        market.update(day);
+        let snapshot = market.clone();
+        assert_eq!(market.listings.par_current().count(), 3);
+        let sale = market
+            .start_negotiation(4, 2, offer(2, 200.), day, 0.5, 0.4, 24, 0.5)
+            .unwrap();
+        assert_eq!(market.negotiations[&sale].listing_id, 3);
+        market.complete_listings_for_player(2);
+        market.update(day);
+        market.reopen_after_failed_execution(1, 1);
+        market.reopen_after_failed_execution(5, 1);
+        assert_eq!(market.listings[0].status, TransferListingStatus::Available);
+        assert_eq!(market.listings[4].status, TransferListingStatus::Cancelled);
+        assert_eq!(
+            snapshot.listings[0].status,
+            TransferListingStatus::Completed
+        );
+        assert_eq!(
+            snapshot.listings[1].status,
+            TransferListingStatus::Available
+        );
+        assert_eq!(
+            market.registration_listing(&market.negotiations[&sale]),
+            Some(3)
+        );
+        market.listings.push(row(7));
+        let active = market
+            .listings
+            .open()
+            .map(|r| r.player_id)
+            .collect::<Vec<_>>();
+        assert_eq!(active, [1, 4, 6, 7]);
+        assert!(market.listings.iter().map(|r| r.player_id).eq(1..=7));
+        market.listings[2].status = TransferListingStatus::Available;
+        market.update(day);
+        assert_eq!(market.listings.par_current().count(), 5);
+        assert_eq!(market.listings.open().count(), 5);
+        assert!(market.listings.iter_mut().map(|r| r.player_id).eq(1..=7));
+        market.update(day);
+        assert_eq!(market.listings.par_current().count(), 5);
     }
 
     #[test]

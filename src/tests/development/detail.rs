@@ -4,7 +4,8 @@ use super::season::Season;
 use super::{NaiveDate, Player, Run, SimulatorData, SkillKey, Skills, Table};
 use simulator_core::PlayerPositionType;
 use simulator_core::club::player::development::{
-    GrowthLedger, GrowthSource, MatchFootball, PositionalSkillCeilings, SessionWork, SkillBlueprint,
+    DevelopmentGroup, GrowthLedger, GrowthSource, MatchFootball, PositionalSkillCeilings,
+    SessionWork,
 };
 use simulator_core::club::player::maturation::MaturationGroup;
 use simulator_core::club::player::training::observation::{
@@ -13,6 +14,7 @@ use simulator_core::club::player::training::observation::{
 };
 use simulator_core::utils::DateUtils;
 use std::collections::{HashMap, HashSet};
+use std::env::var;
 use std::io::Write;
 use std::mem::take;
 use std::sync::{Arc, Mutex};
@@ -134,15 +136,18 @@ impl Exposure {
         } else {
             &mut self.sessions
         };
-        if event.work[i] > 0. {
-            let limit = event.limits.get(key);
+        if event.work.is_some_and(|w| w[i] > 0.) {
+            let limit = event.limits.unwrap().get(key);
             let value = event.before[i];
             evidence.add(Evidence {
                 worked: 1,
                 blocked: u32::from(value >= limit),
                 at_target: u32::from(value >= event.targets[i]),
-                at_pa: u32::from(event.remaining == 0),
-                paced: u32::from(event.proposed[i] > value && event.pace_share < 1.),
+                at_pa: u32::from(event.over || event.clipped || event.excluded & (1 << i) != 0),
+                paced: u32::from(
+                    event.proposed[i] > event.prior_high[i]
+                        && event.groups[DevelopmentGroup::of(key).unwrap() as usize].paced(),
+                ),
                 proposed: event.proposed[i] - value,
                 gained: event.settled[i] - value,
                 low: limit,
@@ -184,12 +189,163 @@ impl Default for Delivery {
     }
 }
 
+/// Optional per-event trace. Keep the much larger per-skill data off
+/// the annual path, and never reconstruct events from interval totals.
+struct Trace {
+    ids: HashSet<u32>,
+    output: Mutex<Table>,
+}
+
+impl Trace {
+    fn new(run: &Run) -> Option<Self> {
+        let selection = var("SKILL_TRACE").ok()?;
+        let ids = selection
+            .split(',')
+            .map(|s| s.trim().parse().expect("SKILL_TRACE player IDs"))
+            .collect();
+        let output = Mutex::new(run.table("events.txt",
+            "date id source opening primary played fraction over clipped group initial before usable pace requested charged after [key,start,work,limit,target,proposal,end,raw,display,restored,new_high,cost,reasons]"));
+        Some(Self { ids, output })
+    }
+
+    fn observe(&self, p: &Player, event: &GrowthObservation<'_>) {
+        if !self.ids.contains(&p.id) {
+            return;
+        }
+        let mut out = self.output.lock().unwrap();
+        let played = event
+            .played
+            .map_or_else(|| "-".into(), |pos| format!("{pos:?}"));
+        for group in DevelopmentGroup::ALL {
+            let g = event.groups[group as usize];
+            let pace = g.pace.map_or_else(|| "?".into(), |v| v.to_string());
+            write!(
+                out,
+                "{} {} {:?} {:?} {:?} {played} {} {} {} {group:?} {} {} {} {pace} {} {} {}",
+                event.date,
+                p.id,
+                event.source,
+                event.opening_position,
+                p.position(),
+                event.position_fraction,
+                event.over,
+                event.clipped,
+                g.initial,
+                g.before,
+                g.usable,
+                g.requested,
+                g.charged,
+                g.after
+            )
+            .unwrap();
+            for key in SkillKey::ALL {
+                if DevelopmentGroup::of(key) == Some(group) {
+                    Self::skill(&mut out, event, key);
+                }
+            }
+            writeln!(out).unwrap();
+        }
+        // The global observer outlives the simulation.
+        out.flush().unwrap();
+    }
+
+    fn skill(out: &mut Table, e: &GrowthObservation<'_>, k: SkillKey) {
+        let i = k.idx();
+        let start = e.before[i];
+        let end = e.settled[i];
+        let earned = (end - e.prior_high[i]).max(0.);
+        let restored = (end.min(e.prior_high[i]) - start).max(0.);
+        let work = e.work.map_or_else(|| "?".into(), |w| w[i].to_string());
+        let limit = e
+            .limits
+            .filter(|_| e.work.is_some_and(|w| w[i] > 0.))
+            .map_or_else(|| "?".into(), |l| l.get(k).to_string());
+        let reasons = Self::reasons(e, k);
+        write!(
+            out,
+            " {k:?},{start},{work},{limit},{},{},{end},{},{},{restored},{earned},{},{reasons}",
+            e.targets[i],
+            e.proposed[i],
+            end - start,
+            end.floor() - start.floor(),
+            e.cost[i]
+        )
+        .unwrap();
+    }
+
+    fn reasons(e: &GrowthObservation<'_>, k: SkillKey) -> String {
+        let i = k.idx();
+        let start = e.before[i];
+        if start <= 0. {
+            return "absent".into();
+        }
+        if e.work.is_some_and(|w| w[i] <= 0.) {
+            return "no-work".into();
+        }
+        let end = e.settled[i];
+        let g = e.groups[DevelopmentGroup::of(k).unwrap() as usize];
+        let high = e.proposed[i] > e.prior_high[i];
+        let mut flags = Vec::new();
+        if e.limits.is_some_and(|l| start >= l.get(k)) {
+            flags.push("limit");
+        }
+        if start >= e.targets[i] && e.work.is_some() {
+            flags.push("target");
+        }
+        if high && g.paced() {
+            flags.push("pace");
+        }
+        if high && (g.requested > g.before || (g.initial > 0. && g.before == 0.)) {
+            flags.push("group");
+        }
+        if high && e.position_fraction < 1. {
+            flags.push("position");
+        }
+        if e.over || e.clipped || e.excluded & (1 << i) != 0 {
+            flags.push("pa");
+        }
+        if e.below_precision & (1 << i) != 0 {
+            flags.push("precision");
+        }
+        if end < start {
+            flags.push("loss");
+        }
+        if end > start && start < e.prior_high[i] {
+            flags.push("restored");
+        }
+        if end > e.prior_high[i] {
+            flags.push("new");
+        }
+        if end != start && end.floor() == start.floor() {
+            flags.push("sub-rating");
+        }
+        if flags.is_empty() {
+            "-".into()
+        } else {
+            flags.join("+")
+        }
+    }
+}
+
 #[derive(Default)]
-struct Practice(Mutex<HashMap<u32, Delivery>>);
+struct Practice {
+    rows: Mutex<HashMap<u32, Delivery>>,
+    trace: Option<Trace>,
+}
 
 impl TrainingObserver for Practice {
+    fn trace_changes(&self, id: u32) -> bool {
+        self.trace.as_ref().is_some_and(|t| t.ids.contains(&id))
+    }
+
     fn growth(&self, p: &Player, event: GrowthObservation<'_>) {
-        let mut rows = self.0.lock().unwrap();
+        if let Some(trace) = &self.trace {
+            trace.observe(p, &event);
+        }
+        if event.work.is_none() {
+            return;
+        }
+        let mut rows = self.rows.lock().unwrap();
         let d = rows.entry(p.id).or_default();
         for key in SkillKey::ALL {
             if key != SkillKey::MatchReadiness && event.before[key.idx()] > 0. {
@@ -199,7 +355,7 @@ impl TrainingObserver for Practice {
     }
 
     fn planned(&self, p: &Player, item: TrainingOpportunity<'_>) {
-        self.0
+        self.rows
             .lock()
             .unwrap()
             .entry(p.id)
@@ -207,7 +363,7 @@ impl TrainingObserver for Practice {
             .planned_match = Some(item.day.match_day);
     }
     fn academy_games(&self, p: &Player, _: TrainingPlace, game: &MatchFootball) {
-        self.0
+        self.rows
             .lock()
             .unwrap()
             .entry(p.id)
@@ -228,7 +384,7 @@ impl TrainingObserver for Practice {
                 specialist_delivered,
             } => (attribution.place, *specialist_delivered == Some(true)),
         };
-        let mut rows = self.0.lock().unwrap();
+        let mut rows = self.rows.lock().unwrap();
         let d = rows.entry(p.id).or_default();
         d.day = Some(date);
         d.team = place.team;
@@ -260,12 +416,6 @@ struct Reading {
 impl Reading {
     fn of(p: &Player, date: NaiveDate) -> Self {
         let age = DateUtils::age_in_years(p.birth_date, date);
-        let weights = p.development.weights(p);
-        let level = SkillBlueprint::level(
-            p.position(),
-            f32::from(p.player_attributes.potential_ability),
-            &weights,
-        );
         Self {
             age: DateUtils::age(p.birth_date, date),
             date,
@@ -274,7 +424,7 @@ impl Reading {
             ledger: p.development.ledger,
             training: PositionalSkillCeilings::for_training(p, age),
             limit: PositionalSkillCeilings::for_player(p, age),
-            target: weights.map(|w| (w * level).clamp(1., 20.)),
+            target: p.development.targets(p),
             reps: [0.; SkillKey::ALL.len()],
             observations: [Exposure::default(); SkillKey::ALL.len()],
         }
@@ -418,7 +568,10 @@ pub(super) struct Detail {
 
 impl Detail {
     pub fn new(run: &Run) -> Self {
-        let practice = Arc::new(Practice::default());
+        let practice = Arc::new(Practice {
+            trace: Trace::new(run),
+            ..Default::default()
+        });
         assert!(TrainingObservation::install(practice.clone()));
         Self {
             practice,
@@ -487,7 +640,7 @@ impl Detail {
 
     pub fn after(&mut self, world: &SimulatorData, date: NaiveDate) {
         let end = world.date.date();
-        let daily = take(&mut *self.practice.0.lock().unwrap());
+        let daily = take(&mut *self.practice.rows.lock().unwrap());
         for (id, d) in daily {
             for rows in [&mut self.annual, &mut self.previous, &mut self.before] {
                 if let Some(r) = rows.get_mut(&id) {
@@ -597,4 +750,66 @@ fn raw_changes_use_present_profile_skills() {
         assert_eq!(keys.contains(&SkillKey::Passing), !keeper);
         assert!(!keys.contains(&SkillKey::MatchReadiness));
     }
+}
+
+#[test]
+fn observed_limits_can_overlap_and_a_recovery_is_not_a_new_high() {
+    use simulator_core::club::player::development::GroupChange;
+    let key = SkillKey::Decisions;
+    let i = key.idx();
+    let before = [6.; SkillKey::ALL.len()];
+    let proposed = [6.2; SkillKey::ALL.len()];
+    let work = [0.1; SkillKey::ALL.len()];
+    let group = DevelopmentGroup::Judgement as usize;
+    let mut event = GrowthObservation {
+        prices: None,
+        source: GrowthSource::Sessions,
+        work: Some(&work),
+        limits: None,
+        targets: [8.; SkillKey::ALL.len()],
+        remaining: 5,
+        before: &before,
+        proposed: &proposed,
+        date: NaiveDate::from_ymd_opt(2026, 8, 1).unwrap(),
+        opening_position: PlayerPositionType::MidfielderCenter,
+        played: None,
+        groups: [GroupChange::default(); DevelopmentGroup::COUNT],
+        prior_high: before,
+        cost: [0.; SkillKey::ALL.len()],
+        position_fraction: 1.,
+        over: false,
+        clipped: false,
+        excluded: 0,
+        below_precision: 0,
+        settled: before,
+    };
+    event.groups[group] = GroupChange {
+        initial: 3.,
+        before: 0.1,
+        after: 0.05,
+        requested: 0.2,
+        pace: Some(0.05),
+        charged: 0.05,
+        usable: 0.1,
+    };
+    event.settled[i] = 6.05;
+    let reasons = Trace::reasons(&event, key);
+    assert_eq!(reasons, "pace+group+new+sub-rating");
+    event.position_fraction = 0.;
+    event.over = true;
+    event.settled[i] = 6.;
+    assert_eq!(Trace::reasons(&event, key), "pace+group+position+pa");
+    event.over = false;
+    event.position_fraction = 1.;
+    event.prior_high[i] = 6.2;
+    event.settled[i] = 6.2;
+    event.groups[group].charged = 0.;
+    assert_eq!(Trace::reasons(&event, key), "restored+sub-rating");
+    assert_eq!(event.cost[i], 0.);
+    event.settled[i] = 5.9;
+    event.work = None;
+    assert_eq!(Trace::reasons(&event, key), "loss");
+    event.settled[i] = 6.;
+    event.below_precision = 1 << i;
+    assert_eq!(Trace::reasons(&event, key), "precision");
 }

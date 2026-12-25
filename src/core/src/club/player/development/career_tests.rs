@@ -12,6 +12,7 @@ mod balance;
 mod milestones;
 use milestones::Milestones;
 
+use super::allocation::Amounts;
 use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
 use super::football::{FootballFit, MatchFootball, SquadRole};
@@ -964,6 +965,7 @@ const FAMILIES: [&str; MaturationGroup::COUNT] = ["tec", "men", "phy", "exp", "g
 /// that ended built it.
 #[derive(Clone, Copy, Debug)]
 struct SeasonMark {
+    remaining: Option<Amounts>,
     age: u8,
     ca: u8,
     skill_ca: u8,
@@ -1288,6 +1290,7 @@ impl Career {
         let weights = self.player.development.weights(&self.player);
         let ceilings = PositionalSkillCeilings::for_player(&self.player, age);
         let mut mark = SeasonMark {
+            remaining: self.player.development.remaining(),
             age: DateUtils::age(self.player.birth_date, self.date),
             ca: self.player.player_attributes.current_ability,
             skill_ca: self
@@ -2821,12 +2824,19 @@ impl Career {
         let p = &self.player;
         let pos = p.position().get_short_name();
         let pa = p.player_attributes.potential_ability;
-        let target = SkillBlueprint::targets(&p.development.weights(p), p.position(), pa);
+        let target = p.development.targets(p);
         let id = p.id;
         let values = target.map(|x| x.to_string()).join(" ");
         println!("ratings {id} {source} {pos} {pa} {path} target {values}");
         for mark in &self.marks {
             assert!(mark.highest <= 20.);
+            if let Some(remaining) = mark.remaining {
+                let amounts = remaining.map(|x| x.to_string()).join(" ");
+                println!(
+                    "reserves {id} {source} {pos} {pa} {path} {} {amounts}",
+                    mark.age
+                );
+            }
             let values = mark.skills.map(|x| x.to_string()).join(" ");
             println!(
                 "ratings {id} {source} {pos} {pa} {path} {} {values}",
@@ -2964,8 +2974,7 @@ impl LowStart {
                 started: Some(start),
             });
         }
-        let targets =
-            SkillBlueprint::targets(&player.development.weights(&player), player.position(), 200);
+        let targets = player.development.targets(&player);
         let mut trial = Career::new(player, Club::IDEAL, Role::Starter, start);
         trial.fitting_opposition = true;
         trial.rating = 8.;

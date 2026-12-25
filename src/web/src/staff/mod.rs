@@ -1,5 +1,8 @@
 pub mod get;
+mod identity;
 pub mod personal;
+
+pub(crate) use identity::StaffIdentity;
 
 use crate::GameAppData;
 use axum::Router;

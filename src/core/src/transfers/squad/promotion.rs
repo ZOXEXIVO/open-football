@@ -178,7 +178,7 @@ impl ShirtQuote {
             .teams
             .main()
             .map_or(0.0, |team| team.reputation.overall_score());
-        !country.transfer_market.listings.iter().any(|listing| {
+        !country.transfer_market.listings.open().any(|listing| {
             if listing.status != TransferListingStatus::Available
                 || listing.club_id == buyer.id
                 || listing.asking_price.amount > fee_room

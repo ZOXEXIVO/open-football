@@ -250,7 +250,7 @@ impl ProfileFixture {
         data
     }
 
-    fn state(data: SimulatorData) -> GameAppData {
+    pub(crate) fn state(data: SimulatorData) -> GameAppData {
         static DATABASE: OnceLock<Arc<DatabaseEntity>> = OnceLock::new();
         let i18n = Arc::new(I18nManager::new());
         GameAppData {

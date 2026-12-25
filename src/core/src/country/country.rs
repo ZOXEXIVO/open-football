@@ -31,7 +31,8 @@ use crate::{Club, ClubResult, Player};
 use chrono::{Datelike, NaiveDate};
 use log::debug;
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
-use rayon::prelude::IntoParallelRefMutIterator;
+use rayon::join;
+use rayon::prelude::{IntoParallelRefIterator, IntoParallelRefMutIterator};
 
 use crate::Team;
 use crate::country::{
@@ -67,7 +68,6 @@ pub struct CountryPendingState {
     pub immediate_results: Vec<LeagueResult>,
 }
 
-#[derive(Clone)]
 pub struct Country {
     pub id: u32,
     pub code: String,
@@ -152,6 +152,48 @@ pub struct Country {
     /// to?" is a question about a passport that no single country can
     /// answer. See [`crate::context::HomeLeagueTable`].
     pub home_leagues: HomeLeagueTable,
+}
+
+/// A large association can still be copying squads and transfer history
+/// after the other countries have finished. Split both during publication.
+impl Clone for Country {
+    fn clone(&self) -> Self {
+        let (clubs, transfer_market) = join(
+            || self.clubs.par_iter().cloned().collect(),
+            || self.transfer_market.clone(),
+        );
+        Self {
+            id: self.id,
+            code: self.code.clone(),
+            slug: self.slug.clone(),
+            name: self.name.clone(),
+            background_color: self.background_color.clone(),
+            foreground_color: self.foreground_color.clone(),
+            continent_id: self.continent_id,
+            leagues: self.leagues.clone(),
+            domestic_cup: self.domestic_cup.clone(),
+            playoffs: self.playoffs.clone(),
+            clubs,
+            reputation: self.reputation,
+            settings: self.settings.clone(),
+            generator_data: self.generator_data.clone(),
+            national_team: self.national_team.clone(),
+            u21_national_team: self.u21_national_team.clone(),
+            transfer_market,
+            economic_factors: self.economic_factors.clone(),
+            international_competitions: self.international_competitions.clone(),
+            media_coverage: self.media_coverage.clone(),
+            scout_visits: self.scout_visits.clone(),
+            regulations: self.regulations.clone(),
+            transfer_profile: self.transfer_profile.clone(),
+            retired_players: self.retired_players.clone(),
+            lookup: self.lookup.clone(),
+            last_snapshotted_season_year: self.last_snapshotted_season_year,
+            months_to_tournament: self.months_to_tournament,
+            tournament_clocks: self.tournament_clocks.clone(),
+            home_leagues: self.home_leagues.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]

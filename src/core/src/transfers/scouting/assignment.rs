@@ -19,6 +19,7 @@ use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::scouting::brief::{FollowUp, ScoutingJob};
 use crate::transfers::scouting::judgement::ScoutJudgement;
 use crate::transfers::view::club::ClubView;
+use rayon::join;
 
 /// Indexed once per country scan. A scout can revisit a named player even
 /// when today's search for new names has moved on to another part of the market.
@@ -30,17 +31,22 @@ pub(super) struct CandidatePool<'p> {
 
 impl<'p> CandidatePool<'p> {
     pub(super) fn new(
-        domestic: impl Iterator<Item = &'p PlayerSummary> + Clone,
-        foreign: impl Iterator<Item = &'p PlayerSummary> + Clone,
+        domestic: impl Iterator<Item = &'p PlayerSummary> + Clone + Send,
+        foreign: impl Iterator<Item = &'p PlayerSummary> + Clone + Send,
     ) -> Self {
-        let known = foreign
-            .clone()
-            .chain(domestic.clone())
-            .map(|p| (p.player_id, p))
-            .collect();
+        let all = foreign.clone().chain(domestic.clone());
+        let (known, (domestic, foreign)) = join(
+            || all.map(|p| (p.player_id, p)).collect(),
+            || {
+                join(
+                    || ScoutingPass::by_group(domestic),
+                    || ScoutingPass::by_group(foreign),
+                )
+            },
+        );
         Self {
-            domestic: ScoutingPass::by_group(domestic),
-            foreign: ScoutingPass::by_group(foreign),
+            domestic,
+            foreign,
             known,
         }
     }

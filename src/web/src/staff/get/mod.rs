@@ -3,6 +3,7 @@ pub mod routes;
 mod tests;
 
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
+use crate::staff::StaffIdentity;
 use crate::views::{self, ContractTeam, MenuSection, NeighborMenus, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
@@ -10,8 +11,8 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use chrono::NaiveDate;
 use core::club::mind::organs::memory::MindClock;
-use core::utils::{DateUtils, FormattingUtils};
-use core::{SimulatorData, Staff, StaffPosition};
+use core::utils::FormattingUtils;
+use core::{SimulatorData, Staff};
 use serde::Deserialize;
 use std::cmp::Ordering;
 
@@ -44,8 +45,9 @@ pub struct StaffGetTemplate {
 
 pub struct StaffViewModel {
     pub id: u32,
-    pub role_key: String,
-    pub age: u8,
+    pub role: String,
+    pub imported: bool,
+    pub age: String,
     pub birth_date: String,
     pub country_slug: String,
     pub country_code: String,
@@ -122,40 +124,6 @@ pub struct StaffMedicalDto {
     pub sports_science: u8,
 }
 
-/// What a member of staff is called on his own page.
-pub(crate) struct StaffRole;
-
-impl StaffRole {
-    pub(crate) fn as_i18n_key(position: &StaffPosition) -> &'static str {
-        match position {
-            StaffPosition::Manager => "staff_manager",
-            StaffPosition::AssistantManager => "staff_assistant_manager",
-            StaffPosition::CaretakerManager => "staff_caretaker_manager",
-            StaffPosition::Coach => "staff_coach",
-            StaffPosition::FirstTeamCoach => "staff_first_team_coach",
-            StaffPosition::FitnessCoach => "staff_fitness_coach",
-            StaffPosition::GoalkeeperCoach => "staff_goalkeeper_coach",
-            StaffPosition::YouthCoach => "staff_youth_coach",
-            StaffPosition::U21Manager => "staff_u21_manager",
-            StaffPosition::U19Manager => "staff_u19_manager",
-            StaffPosition::Scout => "staff_scout",
-            StaffPosition::ChiefScout => "staff_chief_scout",
-            StaffPosition::Physio => "staff_physio",
-            StaffPosition::HeadOfPhysio => "staff_head_of_physio",
-            StaffPosition::Chairman => "staff_chairman",
-            StaffPosition::Director => "staff_director",
-            StaffPosition::ManagingDirector => "staff_managing_director",
-            StaffPosition::DirectorOfFootball => "staff_director_of_football",
-            StaffPosition::GeneralManager => "staff_general_manager",
-            StaffPosition::HeadOfYouthDevelopment => "staff_head_of_youth_dev",
-            StaffPosition::MediaPundit => "staff_media_pundit",
-            StaffPosition::DataAnalyst => "staff_data_analyst",
-            StaffPosition::HeadOfRecruitment => "staff_head_of_recruitment",
-            StaffPosition::Free => "staff_free",
-        }
-    }
-}
-
 pub struct StaffGetPage<'a> {
     data: &'a SimulatorData,
     i18n: I18n,
@@ -195,23 +163,14 @@ impl<'a> StaffGetPage<'a> {
     fn render(self) -> ApiResult<StaffGetTemplate> {
         let now = self.data.date.date();
 
-        let role_key = self
-            .staff
-            .contract
-            .as_ref()
-            .map(|c| StaffRole::as_i18n_key(&c.position).to_string())
-            .unwrap_or_else(|| "staff_free".to_string());
-
         let (neighbor_teams, country_leagues) =
             StaffMenus::of(self.team.club_id, self.data, &self.i18n)?;
 
-        let title = format!(
-            "{} {}",
-            self.staff.full_name.first_name, self.staff.full_name.last_name
-        );
+        let title = StaffIdentity::name(self.staff);
 
         let known_players = KnownPlayers::of(self.staff, self.data, now);
-        let staff_vm = StaffViewModel::of(self.staff, self.team, self.data, now, known_players);
+        let staff_vm =
+            StaffViewModel::of(self.staff, self.team, self.data, &self.i18n, known_players);
 
         Ok(StaffGetTemplate {
             css_version: CSS_VERSION,
@@ -219,7 +178,7 @@ impl<'a> StaffGetPage<'a> {
             cpu_brand: &CPU_BRAND,
             cores_count: *CPU_CORES,
             title,
-            sub_title_prefix: self.i18n.t(&role_key).to_string(),
+            sub_title_prefix: staff_vm.role.clone(),
             sub_title_suffix: if self.team.team_type == core::TeamType::Main {
                 String::new()
             } else {
@@ -304,25 +263,26 @@ impl StaffViewModel {
         staff: &Staff,
         team: &core::Team,
         data: &SimulatorData,
-        now: NaiveDate,
+        i18n: &I18n,
         known_players: Vec<KnownPlayerDto>,
     ) -> StaffViewModel {
-        let country = data.country(staff.country_id);
-        let role_key = staff
-            .contract
-            .as_ref()
-            .map(|c| StaffRole::as_i18n_key(&c.position).to_string())
-            .unwrap_or_else(|| "staff_free".to_string());
+        let (country_slug, country_code, country_name) =
+            StaffIdentity::country(data, staff.country_id);
         let contract = staff.contract.as_ref().map(StaffContractDto::from_contract);
 
         StaffViewModel {
             id: staff.id,
-            role_key,
-            age: DateUtils::age(staff.birth_date, now),
-            birth_date: staff.birth_date.format("%d.%m.%Y").to_string(),
-            country_slug: country.map(|c| c.slug.clone()).unwrap_or_default(),
-            country_code: country.map(|c| c.code.clone()).unwrap_or_default(),
-            country_name: country.map(|c| c.name.clone()).unwrap_or_default(),
+            role: StaffIdentity::role(staff, i18n),
+            imported: staff.origin.is_imported(),
+            age: StaffIdentity::age(data, staff, i18n),
+            birth_date: if staff.origin.birthday_known() {
+                staff.birth_date.format("%d.%m.%Y").to_string()
+            } else {
+                i18n.t("unknown").to_string()
+            },
+            country_slug,
+            country_code,
+            country_name,
             contract_team: ContractTeam::for_club(data, team.club_id),
             team_name: team.name.clone(),
             contract,

@@ -29,7 +29,7 @@ use crate::transfers::view::player::PlayerView;
 use chrono::NaiveDate;
 use log::debug;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cell::OnceCell;
+use std::sync::OnceLock;
 
 use crate::SimulatorData;
 use crate::shared::CurrencyValue;
@@ -159,19 +159,23 @@ impl ForeignApproachPass {
 
     /// Pass 1 — read: every shortlist candidate this country does not hold.
     fn candidates(data: &SimulatorData, country_id: u32) -> Vec<ForeignCandidate> {
-        let mut candidates: Vec<ForeignCandidate> = Vec::new();
-
-        if let Some(country) = data.country(country_id) {
-            // The country's own players, gathered the first time a
-            // shortlist entry the index cannot place asks whether he is
-            // local. Nothing below writes, so the market is read once.
-            let own_players: OnceCell<FxHashSet<u32>> = OnceCell::new();
-            let active_counts: OnceCell<FxHashMap<u32, u32>> = OnceCell::new();
-            let active_pairs: OnceCell<FxHashSet<(u32, u32)>> = OnceCell::new();
-            for club in &country.clubs {
+        let Some(country) = data.country(country_id) else {
+            return Vec::new();
+        };
+        // Most shortlist entries resolve via the world index. Only build
+        // fallback membership and market indexes when a club asks for them.
+        let own_players: OnceLock<FxHashSet<u32>> = OnceLock::new();
+        let active_counts: OnceLock<FxHashMap<u32, u32>> = OnceLock::new();
+        let active_pairs: OnceLock<FxHashSet<(u32, u32)>> = OnceLock::new();
+        country
+            .clubs
+            .par_iter()
+            .with_min_len(8)
+            .flat_map_iter(|club| {
+                let mut candidates = Vec::new();
                 let plan = &club.transfer_plan;
                 if !plan.initialized || !plan.can_start_negotiation() {
-                    continue;
+                    return candidates;
                 }
 
                 let actual_active = active_counts
@@ -180,7 +184,7 @@ impl ForeignApproachPass {
                     .copied()
                     .unwrap_or(0);
                 if actual_active >= plan.max_concurrent_negotiations {
-                    continue;
+                    return candidates;
                 }
 
                 // Per-tick slot budget, mirroring the domestic pass — the
@@ -190,10 +194,9 @@ impl ForeignApproachPass {
                 let slots_available = plan
                     .max_concurrent_negotiations
                     .saturating_sub(actual_active) as usize;
-                let mut negotiations_this_club = 0usize;
 
                 for shortlist in &plan.shortlists {
-                    if negotiations_this_club >= slots_available {
+                    if candidates.len() >= slots_available {
                         break;
                     }
                     if shortlist.has_pursuing_candidate() || shortlist.all_exhausted() {
@@ -252,12 +255,11 @@ impl ForeignApproachPass {
                         player_id: candidate.player_id,
                         shortlist_request_id: shortlist.transfer_request_id,
                     });
-                    negotiations_this_club += 1;
                 }
-            }
-        }
 
-        candidates
+                candidates
+            })
+            .collect()
     }
 
     /// Pass 2 — resolve one candidate: read both sides, gate the move, and

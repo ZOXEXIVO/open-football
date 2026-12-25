@@ -1,0 +1,28 @@
+{% import "staff/portrait.html" as portrait %}
+{% import "teams/portrait_caption.html" as caption %}
+<ul class="staff-row">
+    {% for member in group.members %}
+    <li class="staff-node">
+        <div class="staff-card">
+            <div class="staff-portrait">
+                {% call portrait::render(member, "") %}{% endcall %}
+                {% call caption::render(member.role, member.age, i18n) %}{% endcall %}
+            </div>
+            <div class="staff-caption">
+                <a class="staff-name stretched-link" target="_new" rel="noopener"
+                   href="/{{ lang }}/staff/{{ member.id }}">{% if !member.first_name.is_empty() %}{{ member.first_name }} {% endif %}{{ member.last_name }}</a>
+                {% if !member.country_slug.is_empty() %}
+                <a class="staff-country" href="/{{ lang }}/countries/{{ member.country_slug }}" aria-label="{{ member.country_name }}">
+                    <span class="flag flag-{{ member.country_code }}" title="{{ member.country_name }}"></span>
+                    <span class="staff-country-name">{{ member.country_name }}</span>
+                </a>
+                {% endif %}
+                <div class="staff-terms">
+                    <span class="staff-expiry"><i class="fa fa-calendar" aria-hidden="true"></i> <span class="visually-hidden">{{ i18n.t("contract") }}</span> {{ member.contract_end.format("%d.%m.%Y") }}</span>
+                    <span class="staff-pay">{{ member.wage }} {{ i18n.t("per_year") }}</span>
+                </div>
+            </div>
+        </div>
+    </li>
+    {% endfor %}
+</ul>

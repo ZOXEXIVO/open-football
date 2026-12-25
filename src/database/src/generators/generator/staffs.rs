@@ -1,4 +1,5 @@
 use crate::generators::StaffGenerator;
+use core::club::staff::StaffTitle;
 use core::transfers::ScoutingRegion;
 use core::utils::IntegerUtils;
 use core::{RegionFamiliarity, Staff, StaffKnowledge, StaffPosition, TeamType};
@@ -11,158 +12,97 @@ impl DatabaseGenerator {
         seed: &ScoutMarketSeed<'_>,
         team_reputation: u16,
         team_type: &TeamType,
+        mut staffs: Vec<Staff>,
     ) -> Vec<Staff> {
-        let country_id = seed.country_id;
-        let mut staffs = Vec::with_capacity(30);
+        // Keep every real appointment, even above the normal headcount.
+        // Each position is requested once, so only its vacancies are minted.
+        let mut fill = |position: StaffPosition, target: usize| {
+            let present = staffs
+                .iter()
+                .filter(|s| s.contract.as_ref().is_some_and(|c| c.position == position))
+                .count();
+            for _ in present..target {
+                staffs.push(staff_generator.generate(
+                    seed.country_id,
+                    position.clone(),
+                    team_reputation,
+                ));
+            }
+        };
 
         if *team_type == TeamType::Main {
-            // A main team is ALWAYS born with exactly one permanent manager.
-            // From here the board / manager-market lifecycle owns the seat
-            // (renewals, sackings, caretakers, appointments), but it must
-            // START filled — otherwise a club can spend its whole existence
-            // invisible to the manager market with nobody in the dugout.
-            staffs.push(staff_generator.generate(
-                country_id,
-                StaffPosition::Manager,
-                team_reputation,
-            ));
-
-            // Only main team gets directors and scouts
-            staffs.push(staff_generator.generate(
-                country_id,
-                StaffPosition::DirectorOfFootball,
-                team_reputation,
-            ));
-            staffs.push(staff_generator.generate(
-                country_id,
-                StaffPosition::Director,
-                team_reputation,
-            ));
-
-            // Scouts get the MARKETS their club's country actually shops in
-            // (see `assign_scout_markets`); the wider the club, the more of
-            // them, and the better the odds of a hired specialist.
-            let mut chief_scout =
-                staff_generator.generate(country_id, StaffPosition::ChiefScout, team_reputation);
-            Self::assign_scout_markets(&mut chief_scout, seed, team_reputation);
-            staffs.push(chief_scout);
-
-            // Scale scout count by reputation — real elite clubs run 8+ scouts,
-            // League-level clubs 2-4, amateurs 1-2.
-            let scout_count = if team_reputation >= 7000 {
-                IntegerUtils::random(6, 8) as usize
-            } else if team_reputation >= 5000 {
-                IntegerUtils::random(4, 6) as usize
-            } else if team_reputation >= 3000 {
-                IntegerUtils::random(2, 4) as usize
-            } else {
-                IntegerUtils::random(1, 2) as usize
+            fill(StaffPosition::Manager, 1);
+            fill(StaffPosition::DirectorOfFootball, 1);
+            fill(StaffPosition::Director, 1);
+            fill(StaffPosition::ChiefScout, 1);
+            let (low, high, coaches, physios) = match team_reputation {
+                7000.. => (6, 8, 3, 3),
+                5000.. => (4, 6, 3, 2),
+                3000.. => (2, 4, 2, 2),
+                _ => (1, 2, 1, 1),
             };
-
-            for _ in 0..scout_count {
-                let mut scout =
-                    staff_generator.generate(country_id, StaffPosition::Scout, team_reputation);
-                Self::assign_scout_markets(&mut scout, seed, team_reputation);
-                staffs.push(scout);
+            fill(
+                StaffPosition::Scout,
+                IntegerUtils::random(low, high) as usize,
+            );
+            fill(StaffPosition::AssistantManager, 1);
+            fill(StaffPosition::Coach, coaches);
+            fill(StaffPosition::GoalkeeperCoach, 1);
+            if team_reputation >= 5000 {
+                fill(StaffPosition::FitnessCoach, 1);
+                fill(StaffPosition::HeadOfPhysio, 1);
             }
-
-            // Reputation-scaled coaching / medical / analytics backroom.
-            Self::push_main_backroom(staff_generator, country_id, team_reputation, &mut staffs);
+            fill(StaffPosition::Physio, physios);
+            if team_reputation >= 7000 {
+                fill(StaffPosition::DataAnalyst, 1);
+                fill(StaffPosition::HeadOfRecruitment, 1);
+            }
         } else {
-            // Reserve / youth teams keep a lean support backroom and never
-            // their own manager seat — the club's head coach runs the
-            // football side across the whole club.
-            Self::push_support_backroom(staff_generator, country_id, team_reputation, &mut staffs);
+            fill(StaffPosition::AssistantManager, 1);
+            fill(StaffPosition::Coach, 3);
+            fill(StaffPosition::Physio, 3);
+            if team_reputation >= 2500 {
+                fill(StaffPosition::GoalkeeperCoach, 1);
+            }
         }
-
+        for member in &mut staffs {
+            if member.contract.as_ref().is_some_and(|c| {
+                matches!(c.position, StaffPosition::ChiefScout | StaffPosition::Scout)
+            }) {
+                Self::assign_scout_markets(member, seed, team_reputation);
+            }
+        }
+        // Some callers take the first matching role. Put the head coach
+        // first and exact holders ahead of related specialists.
+        staffs.sort_by_key(Self::appointment_order);
         staffs
     }
 
-    /// Coaching, medical and analytics depth for a main team, scaled by
-    /// reputation. Elite clubs field a full modern backroom (assistant,
-    /// generalist coaches, GK + fitness specialists, a head physio leading
-    /// the medical room, a data analyst and head of recruitment); smaller
-    /// clubs get a credible-but-thin core — an assistant, a coach and a
-    /// physio — but never zero operational staff.
-    fn push_main_backroom(
-        staff_generator: &StaffGenerator,
-        country_id: u32,
-        team_reputation: u16,
-        staffs: &mut Vec<Staff>,
-    ) {
-        let hire = |position| staff_generator.generate(country_id, position, team_reputation);
-
-        // Every main team has an assistant manager.
-        staffs.push(hire(StaffPosition::AssistantManager));
-
-        let (coaches, physios) = if team_reputation >= 7000 {
-            (3, 3)
-        } else if team_reputation >= 5000 {
-            (3, 2)
-        } else if team_reputation >= 3000 {
-            (2, 2)
-        } else {
-            (1, 1)
+    fn appointment_order(member: &Staff) -> u8 {
+        let Some(job) = &member.contract else {
+            return 4;
         };
-
-        for _ in 0..coaches {
-            staffs.push(hire(StaffPosition::Coach));
-        }
-
-        // The goalkeeping coach is not a luxury. Every professional club
-        // employs one, down to part-time sides, because keepers cannot be
-        // coached inside an outfield session — and because somebody has to
-        // run the one position the whole club shares a single shirt at.
-        // He owns the keeper room across every squad: see
-        // `core::club::staff::goalkeeping`.
-        staffs.push(hire(StaffPosition::GoalkeeperCoach));
-
-        // Specialist coaches appear as the club can afford them.
-        if team_reputation >= 5000 {
-            staffs.push(hire(StaffPosition::FitnessCoach));
-        }
-
-        // A head physio leads the medical room at well-funded clubs.
-        if team_reputation >= 5000 {
-            staffs.push(hire(StaffPosition::HeadOfPhysio));
-        }
-        for _ in 0..physios {
-            staffs.push(hire(StaffPosition::Physio));
-        }
-
-        // Modern analytics / recruitment leadership at the very top end.
-        if team_reputation >= 7000 {
-            staffs.push(hire(StaffPosition::DataAnalyst));
-            staffs.push(hire(StaffPosition::HeadOfRecruitment));
-        }
-    }
-
-    /// Lean support backroom for reserve / youth teams: an assistant, a few
-    /// coaches and physios. Mirrors the historical flat allocation so youth
-    /// development and medical cover are unchanged, but without minting a
-    /// second manager seat inside the club.
-    fn push_support_backroom(
-        staff_generator: &StaffGenerator,
-        country_id: u32,
-        team_reputation: u16,
-        staffs: &mut Vec<Staff>,
-    ) {
-        let hire = |position| staff_generator.generate(country_id, position, team_reputation);
-        staffs.push(hire(StaffPosition::AssistantManager));
-        staffs.push(hire(StaffPosition::Coach));
-        staffs.push(hire(StaffPosition::Coach));
-        staffs.push(hire(StaffPosition::Coach));
-        staffs.push(hire(StaffPosition::Physio));
-        staffs.push(hire(StaffPosition::Physio));
-        staffs.push(hire(StaffPosition::Physio));
-
-        // A well-funded club runs a goalkeeping coach inside the academy
-        // too. It is the difference between a young keeper being trained
-        // and a young keeper being supervised — the specialist takes the
-        // goalkeeping sessions for this squad rather than the generalist
-        // who is running the outfield group at the same time.
-        if team_reputation >= 2500 {
-            staffs.push(hire(StaffPosition::GoalkeeperCoach));
+        match job.position {
+            StaffPosition::Manager => 0,
+            StaffPosition::AssistantManager => 1,
+            _ if job.appointment.is_some_and(|a| {
+                matches!(
+                    a.title,
+                    StaffTitle::SetPieceCoach
+                        | StaffTitle::Owner
+                        | StaffTitle::LoanManager
+                        | StaffTitle::TechnicalDirector
+                        | StaffTitle::HeadDoctor
+                        | StaffTitle::Doctor
+                        | StaffTitle::HeadOfSportsScience
+                        | StaffTitle::SportsScientist
+                        | StaffTitle::Manager
+                )
+            }) =>
+            {
+                3
+            }
+            _ => 2,
         }
     }
 
@@ -385,7 +325,13 @@ impl ScoutMarketSeed<'_> {
 mod tests {
     use super::*;
     use crate::generators::StaffGenerator;
+    use crate::generators::generator::appointments::Appointments;
+    use crate::loaders::CompiledDatabase;
+    use crate::{OdbStaff, StaffOdb, WorldStart};
     use core::PeopleNameGeneratorData;
+    use core::StaffCollection;
+    use core::transfers::scouting::desk::StaffIdSequence;
+    use serde_json::{from_value, json};
 
     fn make_generator() -> StaffGenerator {
         StaffGenerator::with_people_names(&PeopleNameGeneratorData {
@@ -420,11 +366,116 @@ mod tests {
     }
 
     #[test]
+    fn filling_gaps_preserves_imported_specialists_and_reserves_all_ids() {
+        let rows = [
+            (19, 1, "Manager"),
+            (20, 1, "Coach"),
+            (21, 1, "Scout"),
+            (22, 1, "Doctor"),
+            (23, 1, "Physio"),
+            (2_000_594_431, 99, "Coach"),
+        ]
+        .map(|(id, club_id, position)| {
+            from_value::<OdbStaff>(json!({
+                "id": id, "club_id": club_id, "position": position,
+                "first_name": "Chris", "last_name": "", "country_id": 2
+            }))
+            .unwrap()
+        });
+        let index = StaffOdb::new(&rows);
+        let max = index.max_staff_id().unwrap();
+        StaffIdSequence::seed(max);
+        let posts = index
+            .for_club(1)
+            .iter()
+            .map(|r| r.hire(WorldStart::date(), 3500, true))
+            .collect();
+        let staff = DatabaseGenerator::generate_staffs(
+            &make_generator(),
+            &seed(),
+            3500,
+            &TeamType::Main,
+            posts,
+        );
+        assert_eq!(count_position(&staff, StaffPosition::Manager), 1);
+        assert_eq!(count_position(&staff, StaffPosition::Coach), 2);
+        assert_eq!(count_position(&staff, StaffPosition::Physio), 2);
+        let next = StaffIdSequence::next();
+        assert!(
+            staff
+                .iter()
+                .filter(|s| !s.origin.is_imported())
+                .all(|s| s.id > max && s.id < next)
+        );
+        let collection = StaffCollection::new(staff);
+        assert_eq!(collection.manager().unwrap().id, 19);
+        assert_eq!(
+            collection
+                .find_by_position(StaffPosition::Physio)
+                .unwrap()
+                .id,
+            23
+        );
+        assert_eq!(
+            collection
+                .find(21)
+                .unwrap()
+                .staff_attributes
+                .knowledge
+                .country_level(1),
+            100
+        );
+    }
+
+    #[test]
+    fn arsenal_keeps_both_keeper_coaches_and_three_distinct_manager_posts() {
+        let source = CompiledDatabase::get();
+        let club = source.clubs.iter().find(|c| c.id == 602).unwrap();
+        let index = StaffOdb::new(&source.staff);
+        let mut posts =
+            Appointments::for_club(&club.teams, index.for_club(602), WorldStart::date());
+        for team in &club.teams {
+            let side = team.team_type.parse().unwrap();
+            let staff = DatabaseGenerator::generate_staffs(
+                &make_generator(),
+                &seed(),
+                team.reputation.world,
+                &side,
+                posts.remove(&team.id).unwrap(),
+            );
+            if side == TeamType::Main {
+                assert_eq!(count_position(&staff, StaffPosition::GoalkeeperCoach), 2);
+                assert_eq!(
+                    staff
+                        .iter()
+                        .filter(|s| matches!(s.id, 29086267 | 4210309))
+                        .count(),
+                    2
+                );
+                assert_eq!(staff[0].id, 6701089);
+            } else {
+                assert_eq!(count_position(&staff, StaffPosition::Manager), 0);
+                let expected = if side == TeamType::U20 {
+                    28049365
+                } else {
+                    141936
+                };
+                assert!(staff.iter().any(|s| s.id == expected));
+            }
+        }
+    }
+
+    #[test]
     fn main_team_has_exactly_one_manager_across_reputations() {
         let generator = make_generator();
         for rep in [800u16, 3500, 6000, 8000] {
-            let staffs =
-                DatabaseGenerator::generate_staffs(&generator, &seed(), rep, &TeamType::Main);
+            let staffs = DatabaseGenerator::generate_staffs(
+                &generator,
+                &seed(),
+                rep,
+                &TeamType::Main,
+                vec![],
+            );
             assert_eq!(
                 count_position(&staffs, StaffPosition::Manager),
                 1,
@@ -443,8 +494,13 @@ mod tests {
     fn every_main_team_employs_a_goalkeeping_coach() {
         let generator = make_generator();
         for rep in [400u16, 800, 2900, 3500, 6000, 8000] {
-            let staffs =
-                DatabaseGenerator::generate_staffs(&generator, &seed(), rep, &TeamType::Main);
+            let staffs = DatabaseGenerator::generate_staffs(
+                &generator,
+                &seed(),
+                rep,
+                &TeamType::Main,
+                vec![],
+            );
             assert_eq!(
                 count_position(&staffs, StaffPosition::GoalkeeperCoach),
                 1,
@@ -472,8 +528,10 @@ mod tests {
     #[test]
     fn a_well_funded_academy_gets_its_own_goalkeeping_coach() {
         let generator = make_generator();
-        let big = DatabaseGenerator::generate_staffs(&generator, &seed(), 6000, &TeamType::U18);
-        let small = DatabaseGenerator::generate_staffs(&generator, &seed(), 900, &TeamType::U18);
+        let big =
+            DatabaseGenerator::generate_staffs(&generator, &seed(), 6000, &TeamType::U18, vec![]);
+        let small =
+            DatabaseGenerator::generate_staffs(&generator, &seed(), 900, &TeamType::U18, vec![]);
         assert_eq!(count_position(&big, StaffPosition::GoalkeeperCoach), 1);
         assert_eq!(count_position(&small, StaffPosition::GoalkeeperCoach), 0);
     }
@@ -481,7 +539,8 @@ mod tests {
     #[test]
     fn youth_team_gets_no_manager_seat() {
         let generator = make_generator();
-        let staffs = DatabaseGenerator::generate_staffs(&generator, &seed(), 5000, &TeamType::U18);
+        let staffs =
+            DatabaseGenerator::generate_staffs(&generator, &seed(), 5000, &TeamType::U18, vec![]);
         assert_eq!(count_position(&staffs, StaffPosition::Manager), 0);
         assert_eq!(count_position(&staffs, StaffPosition::CaretakerManager), 0);
         assert!(!staffs.is_empty(), "youth team still has support staff");
@@ -490,8 +549,10 @@ mod tests {
     #[test]
     fn elite_main_team_has_richer_backroom_than_small_club() {
         let generator = make_generator();
-        let elite = DatabaseGenerator::generate_staffs(&generator, &seed(), 8000, &TeamType::Main);
-        let small = DatabaseGenerator::generate_staffs(&generator, &seed(), 800, &TeamType::Main);
+        let elite =
+            DatabaseGenerator::generate_staffs(&generator, &seed(), 8000, &TeamType::Main, vec![]);
+        let small =
+            DatabaseGenerator::generate_staffs(&generator, &seed(), 800, &TeamType::Main, vec![]);
         assert!(
             elite.len() > small.len(),
             "elite backroom ({}) should exceed small club ({})",

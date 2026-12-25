@@ -8,6 +8,7 @@ mod league;
 mod names;
 pub mod national;
 pub mod players;
+pub mod staff;
 
 pub use club::*;
 pub(crate) use compiled::CompiledDatabase;

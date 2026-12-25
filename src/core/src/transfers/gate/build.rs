@@ -24,7 +24,7 @@ use super::observation::Decision;
 use crate::club::mind::organs::memory::{ActorRef, FactClaim};
 use crate::club::player::transfer::LevelFloor;
 use crate::club::staff::DossierTuning;
-use crate::club::staff::coach::projection::BorrowerShirts;
+use crate::club::staff::coach::projection::ProjectionSquad;
 use crate::transfers::loan::{LoanPipeline, LoanTerm};
 use crate::transfers::scouting::tournament::TournamentCoverage;
 use chrono::NaiveDate;
@@ -80,7 +80,8 @@ pub(crate) struct Suitor<'a> {
     reach: RefCell<FxHashMap<(u32, u32), f32>>,
     /// Valid only for this immutable club and date. Reservations and the
     /// candidate's own role are still evaluated on every enquiry.
-    incumbents: OnceCell<Box<BorrowerShirts>>,
+    incumbents: ProjectionSquad,
+    loan_end: OnceCell<NaiveDate>,
 }
 
 impl<'a> Suitor<'a> {
@@ -145,8 +146,15 @@ impl<'a> Suitor<'a> {
             owner_envelope: unnamed.owner_subsidy,
             scout_coverage,
             reach: RefCell::new(FxHashMap::default()),
-            incumbents: OnceCell::new(),
+            incumbents: ProjectionSquad::default(),
+            loan_end: OnceCell::new(),
         }
+    }
+
+    fn loan_end(&self) -> NaiveDate {
+        *self
+            .loan_end
+            .get_or_init(|| LoanPipeline::season_end(self.country, self.club.id, self.date))
     }
 
     /// What the club may put toward a fee this window — its budget, halved
@@ -175,12 +183,11 @@ impl<'a> Suitor<'a> {
     /// The most the club could hold for his shirt — [`WagePower`] at the
     /// level wage its standing implies for him.
     pub(crate) fn wage_ceiling_for(&self, target: &PlayerSummary) -> f64 {
-        WagePower::of_parts(
-            self.level_wage_for(target) as f64,
-            self.shirt_room,
-            self.owner_envelope,
-        )
-        .ceiling
+        self.wage_ceiling(self.level_wage_for(target))
+    }
+
+    fn wage_ceiling(&self, level_wage: u32) -> f64 {
+        WagePower::of_parts(f64::from(level_wage), self.shirt_room, self.owner_envelope).ceiling
     }
 
     /// Whether the club could hold `wage` for his shirt. The room and the
@@ -329,7 +336,7 @@ impl MoveInputs {
         );
         let mut parent_may_pay = false;
         if terms.is_loan {
-            let end = LoanPipeline::season_end(suitor.country, suitor.club.id, suitor.date);
+            let end = suitor.loan_end();
             let term = LoanTerm {
                 start: suitor.date,
                 end,
@@ -360,6 +367,7 @@ impl MoveInputs {
         let authority = target.authority();
         let options = target.options;
         let (floor, parent_may_pay) = Self::conditions(suitor, target, terms);
+        let expected_annual_wage = suitor.level_wage_for(target);
         let same_country = authority.map_or(target.country_id, |a| a.country) == suitor.country_id;
         let same_league_or_division = same_country
             && match (suitor.league_id, seller.league_id) {
@@ -422,7 +430,7 @@ impl MoveInputs {
             buyer_total_wages: suitor
                 .total_wages
                 .saturating_sub(terms.replaced_wage(suitor, target)),
-            expected_annual_wage: suitor.level_wage_for(target),
+            expected_annual_wage,
             player_stage_inclination: seller.big_stage_inclination,
             // The reach is already the product of the corridor and what the
             // club knows of it, so it rides the affinity term whole.
@@ -436,7 +444,7 @@ impl MoveInputs {
             level_floor: floor,
             asking_wage: target.asking_wage,
             refusal_price: target.refusal_price,
-            wage_ceiling: suitor.wage_ceiling_for(target),
+            wage_ceiling: suitor.wage_ceiling(expected_annual_wage),
         }
     }
 }

@@ -1,0 +1,8 @@
+<div class="fm-staff-roster">
+    {% for group in staff_groups %}
+    <section class="staff-department{% if group.is_management() %} staff-leaders{% endif %}" aria-labelledby="{{ group.key() }}">
+        <h2 id="{{ group.key() }}">{{ i18n.t(group.key()) }} <small>{{ group.members.len() }}</small></h2>
+        {% include "teams/staff/members.html" %}
+    </section>
+    {% endfor %}
+</div>

@@ -57,7 +57,10 @@ impl Clone for Continent {
 impl Continent {
     /// Drop the countries across the pool, the counterpart of the copy.
     pub(crate) fn release(self) {
-        self.countries.into_par_iter().for_each(drop);
+        self.countries
+            .into_par_iter()
+            .flat_map(|country| country.clubs)
+            .for_each(drop);
     }
 }
 

@@ -5,6 +5,29 @@ use chrono::Duration;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+#[test]
+fn chart_shirts_include_grades_from_overlapping_slices_and_exclude_future_games() {
+    use PlayerPositionType::{DefenderCenter, DefenderLeft, DefenderRight, Striker};
+    let day = Fixtures::at(20);
+    let mut player = Fixtures::player();
+    let mut row = Fixtures::game(DefenderCenter, day, 7.1, 6000);
+    player.statistics.add_appearance_evidence(row.clone());
+    row.position = Some(DefenderRight);
+    player.friendly_statistics.add_appearance_evidence(row);
+    let mut ungraded = Fixtures::game(Striker, Fixtures::at(19), 6.9, 6000);
+    ungraded.performance = None;
+    player.statistics.add_appearance_evidence(ungraded);
+    let next = Fixtures::at(21);
+    player
+        .statistics
+        .add_appearance_evidence(Fixtures::game(DefenderLeft, next, 7.0, 6000));
+    let shirts = |date| RoleAssessment::for_chart(&player, FootballObserver::Public, date).1;
+    let expected = 1 << DefenderRight as u32 | 1 << DefenderCenter as u32;
+    assert_eq!(shirts(day), expected);
+    assert_eq!(shirts(next), expected | 1 << DefenderLeft as u32);
+    assert_eq!(shirts(day), expected);
+}
+
 impl Fixtures {
     pub(super) fn game(
         position: PlayerPositionType,
@@ -79,6 +102,172 @@ impl Fixtures {
         c.league_reputation = Some(750);
         c.opponent_reputation = Some(700);
     }
+}
+
+#[test]
+fn shared_match_readings_follow_dates_corrections_and_each_coachs_own_sessions() {
+    let day = Fixtures::at(28);
+    let slot = PlayerPositionType::DefenderLeft;
+    let mut player = TestPlayer::new(401).position(slot).on(day).build();
+    for week in 0..190 {
+        let date = day - Duration::weeks(week);
+        Fixtures::add(&mut player, date, 6.1 + (week % 7) as f32 * 0.3, 2);
+    }
+    let profile = CoachProfile::neutral();
+    let public = FootballObserver::Public;
+    let coach = FootballObserver::Staff {
+        profile: &profile,
+        club: Some(12),
+        team: Some(21),
+    };
+    let compare = |p: &Player, date, observer| {
+        let groups = RoleAssessment::for_squad(p, observer, date);
+        let duties = groups[slot.position_group().index()];
+        for duty in MatchSamples::DUTIES {
+            let individual = RoleAssessment::assess_duty(p, slot, duty, observer, date, None);
+            assert_eq!(duties[duty.index()], individual);
+            assert_eq!(
+                RoleAssessment::read(p, slot, duty, observer, date),
+                individual
+            );
+        }
+        duties
+    };
+    let first = compare(&player, day, public);
+    let before_training = compare(&player, day, coach);
+    player
+        .training_history
+        .record_session(&Fixtures::session(slot, day, 19.0));
+    assert_ne!(before_training, compare(&player, day, coach));
+    assert_eq!(first, compare(&player, day, public));
+    assert_ne!(first, compare(&player, day - Duration::weeks(1), public));
+    assert_eq!(first, compare(&player, day, public));
+    Fixtures::add(&mut player, day, 9.5, 6);
+    assert_eq!(player.public_appearances(day).count(), 190);
+    assert_ne!(first, compare(&player, day, public));
+}
+
+#[test]
+fn long_careers_age_from_the_same_evidence_across_days_and_new_year() {
+    let day = Fixtures::at(28);
+    let slot = PlayerPositionType::DefenderLeft;
+    let mut player = TestPlayer::new(401).position(slot).on(day).build();
+    for week in (0..760).rev() {
+        Fixtures::add(
+            &mut player,
+            day - Duration::weeks(week),
+            6.1 + (week % 7) as f32 * 0.3,
+            2,
+        );
+    }
+    let profile = CoachProfile::neutral();
+    let coach = FootballObserver::Staff {
+        profile: &profile,
+        club: Some(12),
+        team: Some(21),
+    };
+    player
+        .training_history
+        .record_session(&Fixtures::session(slot, day + Duration::days(8), 18.0));
+    for delta in [1, 8, 41, 42, 43, 180, 246, 248, 340, 800, -7, 45, 1] {
+        let date = day + Duration::days(delta);
+        for observer in [FootballObserver::Public, coach] {
+            let grid = RoleAssessment::for_squad(&player, observer, date);
+            for duty in MatchSamples::DUTIES {
+                let expected =
+                    RoleAssessment::assess_duty(&player, slot, duty, observer, date, None);
+                let actual = RoleAssessment::read(&player, slot, duty, observer, date);
+                assert_eq!(actual, grid[slot.position_group().index()][duty.index()]);
+                assert_eq!(actual.latest_match, expected.latest_match);
+                assert_eq!(actual.elite, expected.elite);
+                for (a, b) in [
+                    (actual.established, expected.established),
+                    (actual.form, expected.form),
+                    (actual.duty, expected.duty),
+                    (actual.trend, expected.trend),
+                    (actual.for_shirt(), expected.for_shirt()),
+                ] {
+                    assert_eq!(a.is_some(), b.is_some());
+                    if let (Some(a), Some(b)) = (a, b) {
+                        assert!((a.level - b.level).abs() < 0.001, "{delta}: {a:?} {b:?}");
+                        assert!((a.confidence - b.confidence).abs() < 0.00001);
+                    }
+                }
+            }
+        }
+    }
+    assert_eq!(player.public_appearances(day).count(), 760);
+    for days in [1831, 4000, 9000, 26998, 27000, 27001, 50000] {
+        assert_eq!(
+            RoleSamples::decay(days as f32),
+            RoleSamples::factors(days as f32)
+        );
+    }
+}
+
+#[test]
+fn a_long_placement_combines_the_clubs_own_practice_before_public_games() {
+    let day = Fixtures::at(28);
+    let date = day + Duration::days(5);
+    let slot = PlayerPositionType::DefenderLeft;
+    let duty = TacticalDuty::Defend;
+    let mut player = TestPlayer::new(401).position(slot).on(day).build();
+    for week in 0..120 {
+        Fixtures::add(&mut player, day - Duration::weeks(week + 25), 6.7, 2);
+    }
+    let profile = CoachProfile::neutral();
+    let coach = FootballObserver::Staff {
+        profile: &profile,
+        club: Some(12),
+        team: Some(21),
+    };
+    for n in 0..16 {
+        player.training_history.record_session(&Fixtures::session(
+            slot,
+            date - Duration::days(n),
+            17.0,
+        ));
+    }
+    let mut direct = RoleSamples::default();
+    direct.practice(&player, slot, duty, coach, date);
+    for row in RoleAssessment::distinct(player.public_appearances(date)) {
+        direct.played(row, slot, duty, date);
+    }
+    let expected =
+        RoleAssessment::interpret(direct, coach, player.id, Some(player.birth_date), date);
+    let result = RoleAssessment::placement(&player, slot, duty, coach, date);
+    let a = expected.for_shirt().unwrap();
+    let b = result.for_shirt().unwrap();
+    assert!((a.level - b.level).abs() < 0.001);
+    assert!((a.confidence - b.confidence).abs() < 0.00001);
+    assert_ne!(
+        result,
+        RoleAssessment::read(&player, slot, duty, coach, date)
+    );
+}
+
+#[test]
+fn a_cached_debut_uses_the_actual_review_date_for_the_practice_limit() {
+    let day = Fixtures::at(28);
+    let slot = PlayerPositionType::DefenderLeft;
+    let mut debut = Fixtures::game(slot, day, 6.7, 6200);
+    debut.starts = Some(0);
+    debut.minutes = Some(15);
+    let c = Arc::make_mut(&mut debut.context);
+    c.team_type = Some(TeamType::Main);
+    c.club_id = Some(12);
+    c.competition = Some(AppearanceCompetition::League);
+    let mut player = TestPlayer::new(401).position(slot).on(day).build();
+    for week in 0..70 {
+        Fixtures::add(&mut player, day - Duration::weeks(800 + week), 6.7, 2);
+    }
+    player.statistics.add_appearance_evidence(debut);
+    let first = player
+        .public_assessment
+        .duty(&player, slot, TacticalDuty::Defend, day)
+        .unwrap();
+    assert_eq!(first.introduction_at(day + Duration::days(42)), Some(12));
+    assert_eq!(first.introduction_at(day + Duration::days(43)), None);
 }
 
 #[test]

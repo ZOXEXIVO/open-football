@@ -701,6 +701,7 @@ fn a_completed_assessment_releases_capacity_but_keeps_its_original_answer() {
     }
     // An assessment awaiting a decision still has a claim on the scout.
     next.invited = week;
+    assert!(!LoanVisit::can_book(&buyer, week));
     assert!(
         !next
             .clone()
@@ -709,6 +710,7 @@ fn a_completed_assessment_releases_capacity_but_keeps_its_original_answer() {
     );
     buyer.transfer_plan.loan_visits[0].answered = true;
     next.invited = week - Duration::days(1);
+    assert!(!LoanVisit::can_book(&buyer, next.invited));
     assert!(
         !next
             .clone()
@@ -716,12 +718,15 @@ fn a_completed_assessment_releases_capacity_but_keeps_its_original_answer() {
             .accepted()
     );
     next.invited = week;
+    assert!(LoanVisit::can_book(&buyer, week));
     assert!(
         next.clone()
             .book(&ScoutFixtures::default(), &mut buyer, 70)
             .accepted()
     );
     let file = &buyer.transfer_plan.loan_visits[0];
+    // The full diary still admits a challenge to today's new booking.
+    assert!(LoanVisit::can_book(&buyer, week));
     assert!(file.answered && file.live(week));
     assert!(
         file.reading(

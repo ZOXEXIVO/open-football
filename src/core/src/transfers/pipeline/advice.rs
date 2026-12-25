@@ -157,7 +157,7 @@ pub(crate) struct BuyerContext {
     pub form_discovery_mode: bool,
     /// Projection of the buyer's own surplus rules at the target's
     /// position group — rejects candidates who would classify as surplus
-    /// the day they arrive. [`SquadFitSnapshot::disabled`] opts out.
+    /// the day they arrive.
     pub fit: SquadFitSnapshot,
 }
 

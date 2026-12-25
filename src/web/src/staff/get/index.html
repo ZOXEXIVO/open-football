@@ -1,5 +1,6 @@
 {% extends "layout.html" %}
 {% import "shared/contract_team.html" as contract_team %}
+{% import "staff/portrait.html" as portrait %}
 
 {% block html_title %}{{ title }} - {{ staff.team_name }} | {{ i18n.t("site_name") }}{% endblock %}
 
@@ -18,7 +19,9 @@
         </div>
         <div class="fm-staff-profile">
             <div class="fm-sp-header">
+                {% call portrait::render(staff, title) %}{% endcall %}
                 <div class="fm-sp-identity">
+                    <strong class="fm-sp-detail d-lg-none">{{ title }}</strong>
                     <div class="fm-sp-info-row">
                         <a href="/{{ lang }}/countries/{{ staff.country_slug }}" class="fm-ph-flag">
                             <span class="flag flag-{{ staff.country_code }}" title="{{ staff.country_name }}"></span>
@@ -28,14 +31,14 @@
                         <span class="fm-sp-detail">{{ staff.birth_date }}</span>
                     </div>
                     <div class="fm-sp-info-row">
-                        <span class="fm-sp-detail">{{ i18n.t("staff_role") }}: {{ i18n.t(&staff.role_key) }}</span>
+                        <span class="fm-sp-detail">{{ i18n.t("staff_role") }}: {{ staff.role }}</span>
                     </div>
                     <div class="fm-sp-info-row">
                         <span class="fm-sp-detail">{% call contract_team::render(staff.contract_team, lang, i18n) %}{% endcall %}</span>
                     </div>
                     {% if let Some(contract) = staff.contract %}
                     <div class="fm-sp-info-row">
-                        <span class="fm-sp-detail">{{ contract.salary }} {{ i18n.t("per_week") }}</span>
+                        <span class="fm-sp-detail">{{ contract.salary }} {{ i18n.t("per_year") }}</span>
                         <span class="fm-ph-sep"></span>
                         <span class="fm-sp-detail">{{ i18n.t("salary_until") }} {{ contract.expiration }}</span>
                     </div>
@@ -99,38 +102,51 @@
     </section>
 
     {% if !staff.known_players.is_empty() %}
-    <section class="fm-section">
-        <h3>{{ i18n.t("staff_players_he_knows") }}</h3>
-        <p class="fm-section-note">{{ i18n.t("staff_players_he_knows_note") }}</p>
-        <table class="fm-skills fm-known-players">
-            <tr>
-                <th>{{ i18n.t("staff_known_player") }}</th>
-                <th>{{ i18n.t("staff_known_spells") }}</th>
-                <th>{{ i18n.t("staff_known_matches") }}</th>
-                <th>{{ i18n.t("staff_known_regard") }}</th>
-                <th>{{ i18n.t("staff_known_standing") }}</th>
-            </tr>
-            {% for known in staff.known_players %}
-            <tr>
-                <td><a href="/{{ lang }}/players/{{ known.id }}">{{ known.name }}</a></td>
-                <td>{{ known.spells }}</td>
-                <td>{{ known.matches }}</td>
-                <td>{{ i18n.t(known.regard_key) }}</td>
-                <td>
-                    {% if known.working_together %}
-                        {{ i18n.t("staff_known_working_together") }}
-                    {% else %}
-                        {% match known.parted_key %}
-                            {% when Some with (key) %}{{ i18n.t(key) }}
-                            {% when None %}&mdash;
-                        {% endmatch %}
-                    {% endif %}
-                    {% for medal in known.medals %}<span class="fm-known-medal">{{ i18n.t(medal) }}</span>{% endfor %}
-                    {% for scar in known.scars %}<span class="fm-known-scar">{{ i18n.t(scar) }}</span>{% endfor %}
-                </td>
-            </tr>
-            {% endfor %}
-        </table>
+    <section class="fm-panel fm-staff-group fm-known-panel">
+        <div class="fm-panel-head">
+            <h3 id="known-players-title">{{ i18n.t("staff_players_he_knows") }}</h3>
+            <span class="fm-panel-count">{{ staff.known_players.len() }}</span>
+        </div>
+        <p id="known-players-note">{{ i18n.t("staff_players_he_knows_note") }}</p>
+        <div class="fm-known-scroll" role="region" aria-labelledby="known-players-title" tabindex="0">
+            <table class="fm-known-players" aria-labelledby="known-players-title" aria-describedby="known-players-note">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ i18n.t("staff_known_player") }}</th>
+                        <th scope="col" class="fm-known-count">{{ i18n.t("staff_known_spells") }}</th>
+                        <th scope="col" class="fm-known-count">{{ i18n.t("staff_known_matches") }}</th>
+                        <th scope="col">{{ i18n.t("staff_known_regard") }}</th>
+                        <th scope="col">{{ i18n.t("staff_known_standing") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    {% for known in staff.known_players %}
+                    <tr>
+                        <th scope="row"><a href="/{{ lang }}/players/{{ known.id }}">{{ known.name }}</a></th>
+                        <td class="fm-known-count">{{ known.spells }}</td>
+                        <td class="fm-known-count">{{ known.matches }}</td>
+                        <td>{{ i18n.t(known.regard_key) }}</td>
+                        <td>
+                            <div class="fm-known-standing">
+                                <span>
+                                    {% if known.working_together %}
+                                        {{ i18n.t("staff_known_working_together") }}
+                                    {% else %}
+                                        {% match known.parted_key %}
+                                            {% when Some with (key) %}{{ i18n.t(key) }}
+                                            {% when None %}&mdash;
+                                        {% endmatch %}
+                                    {% endif %}
+                                </span>
+                                {% for medal in known.medals %}<span class="fm-known-medal">{{ i18n.t(medal) }}</span>{% endfor %}
+                                {% for scar in known.scars %}<span class="fm-known-scar">{{ i18n.t(scar) }}</span>{% endfor %}
+                            </div>
+                        </td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
     </section>
     {% endif %}
 </div>

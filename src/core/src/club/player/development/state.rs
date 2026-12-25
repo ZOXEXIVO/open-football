@@ -1,5 +1,6 @@
 //! What a player carries for his own development.
 
+use super::allocation::{Allocation, Amounts, Ratings};
 use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
 use super::football::BankedFootball;
@@ -10,10 +11,12 @@ use super::physical::PhysicalPotential;
 use super::skills_array::SKILL_COUNT;
 use super::timing::MaturationTiming;
 use super::work::{DevelopmentPace, MatchPreparation};
+use crate::PlayerPositionType;
 use crate::club::player::maturation::{MaturationGroup, SkillMaturation};
 use crate::club::player::player::Player;
 use crate::utils::DateUtils;
 use chrono::NaiveDate;
+use std::mem;
 
 /// Independent of the career opening, which must survive July and moves.
 #[derive(Debug, Clone)]
@@ -33,7 +36,9 @@ pub struct PlayerDevelopment {
     pub(super) opening: Opening,
     pub(super) physical: PhysicalPotential,
     pub(super) preparation: MatchPreparation,
+    /// Unpartitioned credit is consumed once when loading an existing profile.
     pub(super) pace: DevelopmentPace,
+    pub(super) allocation: Option<Box<Allocation>>,
 }
 
 impl PlayerDevelopment {
@@ -48,16 +53,59 @@ impl PlayerDevelopment {
         SkillMaturation::plasticity(self.age(age), group)
     }
 
-    /// The shape he is growing into, tilted toward what his individual plan
-    /// works on. A player whose blueprint was never drawn (one built outside
-    /// a world or a generator) has the shape of his profile as it stands.
-    pub fn weights(&self, player: &Player) -> [f32; SKILL_COUNT] {
-        let weights = if self.blueprint.is_drawn() {
+    /// Frozen allocation and valuation position for diagnostic snapshots.
+    pub fn opening_shares(&self) -> Option<(PlayerPositionType, Amounts)> {
+        self.allocation.as_ref().map(|a| (a.position, a.initial))
+    }
+
+    /// Remaining CA by spending group, for the development census.
+    pub fn remaining(&self) -> Option<Amounts> {
+        self.allocation.as_ref().map(|a| a.remaining)
+    }
+
+    pub(super) fn base(&self, player: &Player) -> Ratings {
+        if self.blueprint.is_drawn() {
             self.blueprint.weights()
         } else {
             SkillBlueprint::project(&player.skills_to_array(), &[1.0; MaturationGroup::COUNT])
                 .weights()
+        }
+    }
+
+    pub(super) fn profile(&self, player: &Player) -> (Ratings, f32) {
+        let base = self.base(player);
+        let level = SkillBlueprint::level(
+            player.position(),
+            f32::from(player.player_attributes.potential_ability),
+            &base,
+        );
+        let Some(plan) = &player.individual_training else {
+            return (base, level);
         };
+        let Some(allocation) = &self.allocation else {
+            return (base, level);
+        };
+        let mut weights = SkillBlueprint::tilted(base, &plan.focus_areas);
+        allocation.focus(player, &base, &mut weights, level);
+        (weights, level)
+    }
+
+    pub fn targets(&self, player: &Player) -> Ratings {
+        let (weights, level) = self.profile(player);
+        weights.map(|w| {
+            if w > 0. {
+                (level * w).clamp(1., 20.)
+            } else {
+                0.
+            }
+        })
+    }
+
+    /// The shape he is growing into, tilted toward what his individual plan
+    /// works on. A player whose blueprint was never drawn (one built outside
+    /// a world or a generator) has the shape of his profile as it stands.
+    pub fn weights(&self, player: &Player) -> [f32; SKILL_COUNT] {
+        let weights = self.base(player);
         match &player.individual_training {
             Some(plan) => SkillBlueprint::tilted(weights, &plan.focus_areas),
             None => weights,
@@ -119,9 +167,16 @@ impl Player {
                 skills: self.skills_to_array(),
             }));
         }
-        if !matches!(self.development.opening, Opening::Pending) {
-            return;
+        if matches!(self.development.opening, Opening::Pending) {
+            self.record_opening(today);
         }
+        if self.development.allocation.is_none() {
+            let previous = mem::take(&mut self.development.pace);
+            self.development.allocation = Some(Box::new(Allocation::new(self, previous)));
+        }
+    }
+
+    fn record_opening(&mut self, today: NaiveDate) {
         let age = DateUtils::age_in_years(self.birth_date, today);
         let projected = (!self.development.blueprint.is_drawn()).then(|| {
             let skills = self.skills_to_array();

@@ -1,0 +1,40 @@
+{% import "teams/portrait_caption.html" as caption %}
+{% if groups.is_empty() %}
+<div class="fm-empty">{{ i18n.t("squad_empty") }}</div>
+{% else %}
+<div class="sq-cards">
+    {% for group in groups %}
+    <section class="sq-group" aria-labelledby="{{ group.heading }}">
+        <h4 id="{{ group.heading }}">{{ i18n.t(group.heading) }} <small>{{ group.players.len() }}</small></h4>
+        <ul class="sq-grid">
+            {% for player in group.players %}
+            <li class="sq-card" data-player-id="{{ player.id }}">
+                <div class="fm-ph-photo-frame">
+                    <div class="fm-ph-photo-img">
+                        {% if player.generated %}
+                        <img src="/api/players/{{ player.id }}/face.svg?v={{ face::FACE_VERSION }}" alt="" loading="lazy">
+                        {% else %}
+                        <img src="{{ face::PHOTO_LIBRARY }}/{{ player.id }}.png" alt="" loading="lazy"
+                             onload="this.closest('.fm-ph-photo-frame').classList.add('has-photo')"
+                             onerror="this.onerror=null;this.onload=null;this.src='/api/players/{{ player.id }}/face.svg?v={{ face::FACE_VERSION }}'">
+                        {% endif %}
+                    </div>
+                    {% if !player.generated %}
+                    <a class="fm-ph-watermark" href="https://www.df11faces.com/" target="_blank" rel="nofollow noopener noreferrer">DF11 Faces</a>
+                    {% endif %}
+                    {% if !player.country_slug.is_empty() && !player.country_code.is_empty() %}
+                    {% let country = i18n.country_name(&player.country_code).unwrap_or(&player.country_name) %}
+                    <a class="sq-card-country" href="/{{ lang }}/countries/{{ player.country_slug }}" aria-label="{{ country }}" title="{{ country }}">
+                        <span class="flag flag-{{ player.country_code }}"></span>
+                    </a>
+                    {% endif %}
+                </div>
+                {% call caption::render(player.position, Some(player.age), i18n) %}{% endcall %}
+                <a class="sq-card-name stretched-link" href="/{{ lang }}/players/{{ player.slug }}">{% if !player.first_name.is_empty() %}{{ player.first_name }} {% endif %}{{ player.last_name }}</a>
+            </li>
+            {% endfor %}
+        </ul>
+    </section>
+    {% endfor %}
+</div>
+{% endif %}

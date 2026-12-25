@@ -129,10 +129,17 @@ fn prepared_and_direct_secondary_roles_share_the_same_live_fixture() {
     let duty = TacticalDuty::Defend;
     let read = RoleAssessment::read(&p, DefenderLeft, duty, FootballObserver::Public, day);
     assert_eq!(Fixtures::single(&r), read);
-    assert_eq!(
-        RoleAssessment::campaign(&p, &[&r, &r, &future], DefenderLeft, duty, day),
-        read
-    );
+    let campaign = RoleAssessment::campaign(&p, &[&r, &r, &future], DefenderLeft, day);
+    for role in [
+        TacticalDuty::Defend,
+        TacticalDuty::Support,
+        TacticalDuty::Attack,
+    ] {
+        assert_eq!(
+            campaign[role.index()],
+            RoleAssessment::read(&p, DefenderLeft, role, FootballObserver::Public, day)
+        );
+    }
     let group = DefenderLeft.position_group();
     assert_eq!(
         RoleAssessment::for_squad(&p, FootballObserver::Public, day)[group.index()][duty.index()],

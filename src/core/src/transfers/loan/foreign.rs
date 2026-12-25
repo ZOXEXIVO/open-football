@@ -58,6 +58,7 @@ use crate::utils::FormattingUtils;
 use crate::{Club, Country, Language, PlayerFieldPositionGroup, ReputationLevel, Team};
 
 use rayon::prelude::*;
+use rayon::{current_num_threads, join_context};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::transfers::pipeline::ClubTransferPlan;
@@ -71,7 +72,6 @@ struct ForeignLoanBoard<'a> {
     loans: Vec<&'a PlayerSummary>,
     funded: Vec<&'a PlayerSummary>,
     has_compatriots: bool,
-    by_group: [Vec<&'a PlayerSummary>; PlayerFieldPositionGroup::COUNT],
     mid_season_window: bool,
     /// Loan corridor per `(passport, league he plays in)`, memoised while the
     /// board was filtered. The same number gates and weights: a route this
@@ -232,6 +232,7 @@ impl<'a> ForeignBorrower<'a> {
         &self,
         summary: &PlayerSummary,
         quoted_fee: Option<u32>,
+        report: Option<&LoanVisit>,
     ) -> Result<(f64, PlacementMinutes), Reply> {
         let ordinary_fee = self.quoted(summary) * LoanMoney::OFFER_SHARE;
         let fee = quoted_fee.map_or(ordinary_fee, |quoted| ordinary_fee.min(f64::from(quoted)));
@@ -256,7 +257,7 @@ impl<'a> ForeignBorrower<'a> {
         } else {
             Invitation::brief(self.club, summary)
         };
-        let (minutes, _, _) = self.minutes(summary, brief)?;
+        let (minutes, _, _) = self.minutes(summary, brief, report)?;
         if minutes.away < minimum && summary.placement.is_none_or(|r| r.preference.is_none())
             || minutes.away <= home_share
         {
@@ -272,11 +273,15 @@ impl<'a> ForeignBorrower<'a> {
         summary: &PlayerSummary,
         quoted_fee: Option<u32>,
         funds: u32,
+        projected: Option<(f64, PlacementMinutes)>,
     ) -> Result<(f64, Option<StartBonus>), Reply> {
         let day = self.date;
         let borrower = self.club.id;
         let timing = PerformanceProfiler::stage_scope("placement_role", 4);
-        let (fee, minutes) = self.project(summary, quoted_fee)?;
+        let (fee, minutes) = match projected {
+            Some(terms) => terms,
+            None => self.project(summary, quoted_fee, None)?,
+        };
         drop(timing);
         let end = LoanPipeline::season_end(country, borrower, day);
         let terms = if country.id == summary.country_id {
@@ -306,7 +311,7 @@ impl<'a> ForeignBorrower<'a> {
                 as u8,
             end: terms.loan_end.unwrap_or(end),
         });
-        let Some((_, level, _)) = self.agreement_for(board, summary, None, &mut None) else {
+        let Some((_, level, _)) = self.agreement_for(board, summary, None, &mut None, true) else {
             return Err(Reply::Declined);
         };
         self.look(summary, None).outreach(Outreach::Quote {
@@ -334,6 +339,22 @@ impl<'a> ForeignBorrower<'a> {
             && self.football.funded(p.loan_support, Self::asking(p))
     }
 
+    /// Without a specific request, only look for depth in markets the
+    /// club actively scans or from which it received an advertisement.
+    fn sees_prospect(&self, p: &PlayerSummary) -> bool {
+        (self.ordinary_foreign_scan
+            || (self.compatriot_sweep
+                && p.home_return_wanted
+                && p.nationality_country_id == self.country_id)
+            || self.advertised_here(p))
+            && LoanPipeline::advertised_to(
+                p.is_loan_listed,
+                p.home_return_wanted,
+                p.nationality_country_id,
+                self.country_id,
+            )
+    }
+
     fn advertised_here(&self, p: &PlayerSummary) -> bool {
         ForeignLoanScan::regional_offer(self.country, p)
             && p.seller_ctx.club_reputation_score > self.team.reputation.overall_score()
@@ -344,7 +365,13 @@ impl<'a> ForeignBorrower<'a> {
         self.football.quote(p.loan_support, Self::asking(p))
     }
 
-    fn investigate(&self, p: &PlayerSummary, pay: Contribution, look: LoanLook) -> Reply {
+    fn investigate(
+        &self,
+        p: &PlayerSummary,
+        pay: Contribution,
+        look: LoanLook,
+        report: Option<&LoanVisit>,
+    ) -> Reply {
         let Some(mut job) = p.placement else {
             return Reply::Deferred;
         };
@@ -376,6 +403,7 @@ impl<'a> ForeignBorrower<'a> {
             .transfer_plan
             .loan_visits
             .iter()
+            .chain(report)
             .any(|v| v.player == p.player_id && v.live(self.date))
         {
             return Reply::Skipped("existing_lead");
@@ -504,6 +532,7 @@ impl<'a> ForeignBorrower<'a> {
         p: &PlayerSummary,
         request: Option<&TransferRequest>,
         enquiry: &mut Option<LoanEnquiry>,
+        can_bid: bool,
     ) -> Option<(f32, u8, f64)> {
         let look = self.look(p, request);
         look.record(LoanCheck::Evaluated);
@@ -512,7 +541,7 @@ impl<'a> ForeignBorrower<'a> {
         }) {
             return None;
         }
-        let (minutes, level, pay) = match self.minutes(p, request) {
+        let (minutes, level, pay) = match self.minutes(p, request, None) {
             Ok(terms) => terms,
             Err(Reply::Question(priority, wage)) if !self.invited => {
                 let placement = p.placement?;
@@ -536,11 +565,8 @@ impl<'a> ForeignBorrower<'a> {
             }
             Err(_) => return None,
         };
-        if !self.invited
-            && p.is_loan_listed
-            && p.placement.is_some()
-            && !ForeignLoanScan::move_is_credible(self, board, p, PursuitAction::FillNow)
-        {
+        // A scout can still ask a question above, even if a bid is premature.
+        if !can_bid {
             return None;
         }
         let fee = self.quoted(p) * LoanMoney::OFFER_SHARE;
@@ -601,6 +627,7 @@ impl<'a> ForeignBorrower<'a> {
         &self,
         p: &PlayerSummary,
         request: Option<&TransferRequest>,
+        report: Option<&LoanVisit>,
     ) -> Result<(PlacementMinutes, u8, Contribution), Reply> {
         let look = self.look(p, request);
         let pay = self
@@ -620,13 +647,14 @@ impl<'a> ForeignBorrower<'a> {
                 ArrivalCandidate::from_market(p),
                 request,
                 p.public_roles.as_ref(),
+                report,
             )
             .map_err(|why| {
                 if matches!(why, LoanCheck::Unassessed)
                     && (look.route == LoanRoute::Invitation
                         || (p.is_loan_listed && p.placement.is_some()))
                 {
-                    self.investigate(p, pay, look)
+                    self.investigate(p, pay, look, report)
                 } else {
                     look.record(why);
                     Reply::Skipped("role")
@@ -665,7 +693,7 @@ impl<'a> ForeignBorrower<'a> {
         let (inputs, verdict) = self.priced(
             p,
             board.mid_season_window,
-            self.minutes(p, request).ok()?,
+            self.minutes(p, request, None).ok()?,
             request,
         )?;
         let (parent, _, _, money) = LoanAgreement::terms(&inputs);
@@ -820,6 +848,7 @@ pub(super) struct MarketLoad {
     pending_loans: FxHashMap<u32, Vec<(PlayerFieldPositionGroup, u8)>>,
     active_counts: FxHashMap<u32, u32>,
     active_pairs: FxHashSet<(u32, u32)>,
+    reserved_pairs: FxHashSet<(u32, u32)>,
 }
 
 impl MarketLoad {
@@ -829,47 +858,179 @@ impl MarketLoad {
     }
 
     fn read(country: &Country, date: NaiveDate) -> Self {
+        let mut active_counts = FxHashMap::default();
+        let mut active_pairs = FxHashSet::default();
+        let mut reserved_pairs = FxHashSet::default();
+        for talk in country.transfer_market.negotiations.values() {
+            let pair = (talk.player_id, talk.buying_club_id);
+            if talk.status.is_active() {
+                *active_counts.entry(talk.buying_club_id).or_default() += 1;
+                active_pairs.insert(pair);
+            }
+            // An accepted transfer awaiting registration still blocks an
+            // invitation, even though it no longer counts as active talks.
+            if talk.reserves_arrival() {
+                reserved_pairs.insert(pair);
+            }
+        }
         Self {
             pending_loans: LoanPipeline::pending_incoming_loans_by_club(country, date),
-            active_counts: country.transfer_market.active_negotiation_counts(),
-            active_pairs: country.transfer_market.active_negotiation_pairs(),
+            active_counts,
+            active_pairs,
+            reserved_pairs,
         }
     }
 }
 
-/// One open request's slate: every foreign candidate for that shirt, scored.
-struct RequestSlate<'p> {
-    group: PlayerFieldPositionGroup,
-    id: u32,
-    reason: &'static str,
-    candidates: Vec<(&'p PlayerSummary, f32)>,
+/// One request's candidates in pool order, including the first equally
+/// ranked question when there is no immediate signing.
+#[derive(Default)]
+struct ForeignSlate<'p> {
+    scores: Vec<(&'p PlayerSummary, f32)>,
     enquiry: Option<LoanEnquiry>,
+}
+
+impl<'p> ForeignSlate<'p> {
+    fn consider(
+        &mut self,
+        borrower: &ForeignBorrower<'_>,
+        board: &ForeignLoanBoard<'p>,
+        player: &'p PlayerSummary,
+        request: Option<&TransferRequest>,
+        action: PursuitAction,
+    ) {
+        if let Some((agreed, level, cost)) = borrower.agreement_for(
+            board,
+            player,
+            request,
+            &mut self.enquiry,
+            action == PursuitAction::FillNow,
+        ) && let Some(score) =
+            ForeignLoanScan::foreign_interest(borrower, board, player, level, cost)
+        {
+            self.scores.push((player, score * agreed));
+        }
+    }
+
+    fn append(&mut self, mut later: Self) {
+        if let Some(q) = later.enquiry
+            && self.enquiry.is_none_or(|old| q.rank() < old.rank())
+        {
+            self.enquiry = Some(q);
+        }
+        self.scores.append(&mut later.scores);
+    }
 }
 
 /// One club's cross-border turn, scored before any club has claimed anybody.
 struct ForeignTurn<'c, 'p> {
     borrower: ForeignBorrower<'c>,
-    requests: Vec<RequestSlate<'p>>,
-    prospects: Vec<(&'p PlayerSummary, f32)>,
-    question: Option<LoanEnquiry>,
+    requests: Vec<(&'c TransferRequest, ForeignSlate<'p>)>,
+    prospects: ForeignSlate<'p>,
 }
 
 impl<'c, 'p> ForeignTurn<'c, 'p> {
-    fn score(
-        borrower: ForeignBorrower<'c>,
-        board: &ForeignLoanBoard<'p>,
-        date: NaiveDate,
-        active_pairs: &FxHashSet<(u32, u32)>,
-    ) -> Self {
-        let requests = ForeignLoanScan::request_slates(&borrower, board, date, active_pairs);
-        let mut question = None;
-        let prospects =
-            ForeignLoanScan::prospect_slate(&borrower, board, date, active_pairs, &mut question);
-        ForeignTurn {
+    fn new(borrower: ForeignBorrower<'c>) -> Self {
+        let mut requests = Vec::new();
+        if borrower.ordinary_foreign_scan {
+            for request in &borrower.plan.transfer_requests {
+                if !matches!(
+                    request.status,
+                    TransferRequestStatus::Fulfilled | TransferRequestStatus::Abandoned
+                ) && !request.is_emergency_free_agent_depth()
+                {
+                    requests.push((request, ForeignSlate::default()));
+                }
+            }
+        }
+        Self {
             borrower,
             requests,
-            prospects,
-            question,
+            prospects: ForeignSlate::default(),
+        }
+    }
+
+    fn score(
+        board: &ForeignLoanBoard<'p>,
+        read: impl Fn() -> Option<ForeignBorrower<'c>> + Sync,
+    ) -> Option<Self> {
+        let mut turn = Self::new(read()?);
+        let pool = if turn.borrower.ordinary_foreign_scan || turn.borrower.compatriot_sweep {
+            &board.loans
+        } else {
+            &board.funded
+        };
+        turn.scan(board, pool, &read);
+        Some(turn)
+    }
+
+    fn scan(
+        &mut self,
+        board: &ForeignLoanBoard<'p>,
+        players: &[&'p PlayerSummary],
+        read: &(impl Fn() -> Option<ForeignBorrower<'c>> + Sync),
+    ) {
+        // Most clubs already run in parallel. Split large pools for idle
+        // workers and build private club caches only on a stolen half.
+        const CHUNK: usize = 2048;
+        if players.len() < 2 * CHUNK || current_num_threads() == 1 {
+            self.score_slice(board, players);
+            return;
+        }
+        let (left, right) = players.split_at(players.len() / 2);
+        let (_, second) = join_context(
+            |_| self.scan(board, left, read),
+            |worker| {
+                worker.migrated().then(|| {
+                    let borrower = read().expect("borrower eligible on the same immutable board");
+                    let mut other = Self::new(borrower);
+                    other.scan(board, right, read);
+                    other
+                })
+            },
+        );
+        let Some(later) = second else {
+            self.scan(board, right, read);
+            return;
+        };
+        // Concatenation preserves request priority, question ties and draw
+        // weights regardless of the order the workers finish.
+        for ((_, slate), (_, other)) in self.requests.iter_mut().zip(later.requests) {
+            slate.append(other);
+        }
+        self.prospects.append(later.prospects);
+    }
+
+    fn score_slice(&mut self, board: &ForeignLoanBoard<'p>, players: &[&'p PlayerSummary]) {
+        let borrower = &self.borrower;
+        let club = borrower.club;
+        for &p in players {
+            let prospect = borrower.sees_prospect(p);
+            let fits = |r: &TransferRequest| {
+                p.position_group == r.position.position_group()
+                    && p.role_levels.can_play(r.position)
+            };
+            // Reach, fees and consent are common to every brief about this
+            // player. The job, minutes and the scout's question are not.
+            let eligible = (prospect || self.requests.iter().any(|(r, _)| fits(r)))
+                && !club.is_rival(p.club_id)
+                && !LoanRefusal::stands(club, p.player_id, p.club_id, borrower.date, None)
+                && borrower.quoted(p) * LoanMoney::OFFER_SHARE <= borrower.max_loan_fee
+                && !borrower.load.active_pairs.contains(&(p.player_id, club.id));
+            if !eligible {
+                continue;
+            }
+            let Some(action) = ForeignLoanScan::pursuit(borrower, board, p) else {
+                continue;
+            };
+            for (request, slate) in &mut self.requests {
+                if fits(request) {
+                    slate.consider(borrower, board, p, Some(request), action);
+                }
+            }
+            if prospect {
+                self.prospects.consider(borrower, board, p, None, action);
+            }
         }
     }
 
@@ -890,19 +1051,20 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
         // for GK).
         let mut scanned_position_groups: Vec<PlayerFieldPositionGroup> = Vec::new();
 
-        for request in &self.requests {
+        for (request, slate) in &self.requests {
             if scans >= borrower.facts().max_scans {
                 break;
             }
-            if scanned_position_groups.contains(&request.group) {
+            let group = request.position.position_group();
+            if scanned_position_groups.contains(&group) {
                 continue;
             }
-            if let Some(best) = Self::draw(request.candidates.iter(), claimed) {
+            if let Some(best) = Self::draw(slate.scores.iter(), claimed) {
                 actions.push(
                     borrower.approach(
                         board,
                         best,
-                        TransferReason::key(request.reason),
+                        TransferReason::key(request.reason.as_signing_reason_key()),
                         borrower
                             .facts()
                             .open_requests
@@ -912,13 +1074,13 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
                     ),
                 );
                 claimed.insert(best.player_id);
-                scanned_position_groups.push(request.group);
+                scanned_position_groups.push(group);
                 scans += 1;
-            } else if let Some(q) = request.enquiry
+            } else if let Some(q) = slate.enquiry
                 && !claimed.contains(&q.player)
             {
                 questions.push(q);
-                scanned_position_groups.push(request.group);
+                scanned_position_groups.push(group);
                 scans += 1;
             }
         }
@@ -929,6 +1091,7 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
             // another continent is reachable instead of unreachable.
             let open = self
                 .prospects
+                .scores
                 .iter()
                 .filter(|(p, _)| !scanned_position_groups.contains(&p.position_group));
             if let Some(best) = Self::draw(open, claimed) {
@@ -942,7 +1105,7 @@ impl<'c, 'p> ForeignTurn<'c, 'p> {
                         && best.nationality_country_id == borrower.country_id,
                 ));
                 claimed.insert(best.player_id);
-            } else if let Some(q) = self.question
+            } else if let Some(q) = self.prospects.enquiry
                 && !claimed.contains(&q.player)
                 && !scanned_position_groups.contains(&q.position.position_group())
             {
@@ -1013,15 +1176,37 @@ pub(super) struct InvitationRound {
 }
 
 impl InvitationRound {
+    pub(super) fn already_talking(&self, country: &Country, player: u32, borrower: u32) -> bool {
+        self.loads.get(&country.id).map_or_else(
+            || {
+                country
+                    .transfer_market
+                    .has_active_negotiation_for(player, borrower)
+            },
+            |load| load.reserved_pairs.contains(&(player, borrower)),
+        )
+    }
+
+    pub(super) fn has_room(&self, data: &SimulatorData, market: u32, borrower: u32) -> bool {
+        self.loads.get(&market).is_some_and(|load| {
+            data.country(market)
+                .and_then(|country| country.club(borrower))
+                .is_some_and(|club| load.has_room(club))
+        })
+    }
+
     /// Earlier invitations can fill the last slot after the morning market
     /// reading. Opening talks invalidates this same load in `Invitation::send`.
-    pub(super) fn has_room(
+    pub(super) fn still_has_room(
         &mut self,
         data: &SimulatorData,
         market: u32,
         borrower: u32,
         day: NaiveDate,
     ) -> bool {
+        if !self.changed_borrowers.contains(&borrower) {
+            return true;
+        }
         let Some(country) = data.country(market) else {
             return false;
         };
@@ -1058,8 +1243,8 @@ impl InvitationRound {
     }
 
     pub(super) fn prepare_contacts(&mut self, data: &SimulatorData, day: NaiveDate) {
-        // Visits may already have reserved places. The next set of
-        // projections starts with the market as it stands after those visits.
+        // A new group is projected on the current diaries and market.
+        self.new_arrivals.clear();
         self.changed_borrowers.clear();
         self.changed_visits.clear();
         let loads: Vec<_> = data
@@ -1083,14 +1268,18 @@ impl InvitationRound {
             .or_insert_with(|| ScoutFixtures::for_club(country, borrower, day))
     }
 
-    pub(super) fn outlook(&mut self, borrower: u32) -> &LoanOutlook {
-        self.outlooks.entry(borrower).or_default()
+    pub(super) fn outlook(&self, borrower: u32) -> Option<&LoanOutlook> {
+        self.outlooks.get(&borrower)
     }
 
     /// An owner may also be a borrower. An earlier successful invitation
     /// reserves playing time and invalidates that club's morning projection.
     pub(super) fn needs_refresh(&self, owner: u32) -> bool {
         self.new_arrivals.contains(&owner)
+    }
+
+    pub(super) fn arrivals(&self) -> impl Iterator<Item = u32> + '_ {
+        self.new_arrivals.iter().copied()
     }
 }
 
@@ -1101,28 +1290,45 @@ pub(super) struct Invitation {
     published: Option<f64>,
     reach: PlacementReachIndex,
     day: NaiveDate,
-    projections: Vec<(u32, u32, Reply)>,
+    projections: Vec<Screening>,
+}
+
+struct Screening {
+    borrower: u32,
+    fee: u32,
+    result: Projection,
+}
+
+enum Projection {
+    Skipped(&'static str),
+    Deferred,
+    Visit(u8, Box<LoanVisit>),
+    Ready(f64, PlacementMinutes),
 }
 
 impl Invitation {
-    /// Only unanswered visits with a report or a session already held
-    /// normally need an offer. The ordered review handles any other case
-    /// that becomes ready, e.g. after a first-team appearance.
-    pub(super) fn for_visits(
+    /// Price once per player. Each borrower sees the report about to go
+    /// back in its diary, with all earlier bids still subject to recheck.
+    pub(super) fn for_visits<'a>(
         data: &SimulatorData,
-        visits: &[(u32, LoanVisit)],
+        visits: impl Iterator<Item = (u32, &'a LoanVisit)>,
         day: NaiveDate,
+        round: &InvitationRound,
     ) -> FxHashMap<(u32, u32), Box<Self>> {
-        let players: FxHashSet<_> = visits
-            .iter()
-            .map(|(_, v)| v)
-            .filter(|v| !v.answered && v.live(day) && (v.assessed() || v.scheduled < day))
-            .map(|v| (v.owner, v.player))
-            .collect();
+        let mut players = FxHashMap::default();
+        for (market, visit) in visits {
+            players
+                .entry((visit.owner, visit.player))
+                .or_insert_with(Vec::new)
+                .push((market, visit));
+        }
         players
             .into_par_iter()
-            .filter_map(|(owner, player)| {
-                let offer = Self::new(data, owner, player, day)?;
+            .filter_map(|((owner, player), reports)| {
+                let mut offer = Self::new(data, owner, player, day)?;
+                for (market, visit) in reports {
+                    offer.project(data, round, market, visit.borrower, visit.fee, Some(visit));
+                }
                 Some(((owner, player), Box::new(offer)))
             })
             .collect()
@@ -1206,6 +1412,7 @@ impl Invitation {
         market: u32,
         borrower: u32,
         fee: u32,
+        report: Option<&LoanVisit>,
     ) {
         let (Some(country), Some(load), Some(outlook)) = (
             data.country(market),
@@ -1217,10 +1424,25 @@ impl Invitation {
         self.quote(Some(fee));
         let result = self
             .borrower(country, borrower, load, &data.market_map, outlook)
-            .and_then(|(_, suitor, _)| suitor.project(&self.summary, Some(fee)));
-        if let Err(reply @ (Reply::Skipped(_) | Reply::Deferred | Reply::Question(..))) = result {
-            self.projections.push((borrower, fee, reply));
-        }
+            .and_then(|(_, suitor, _)| suitor.project(&self.summary, Some(fee), report));
+        let result = match result {
+            Ok((fee, minutes)) => Projection::Ready(fee, minutes),
+            Err(Reply::Skipped(reason)) => Projection::Skipped(reason),
+            Err(Reply::Deferred) => Projection::Deferred,
+            Err(Reply::Question(priority, wage)) => country
+                .club(borrower)
+                .filter(|club| LoanVisit::can_book(club, self.day))
+                .and_then(|_| self.propose_visit(data, market, borrower, Some(fee), wage))
+                .map_or(Projection::Deferred, |v| {
+                    Projection::Visit(priority, Box::new(v))
+                }),
+            _ => return,
+        };
+        self.projections.push(Screening {
+            borrower,
+            fee,
+            result,
+        });
     }
 
     pub(super) fn send(
@@ -1233,49 +1455,62 @@ impl Invitation {
         round: &mut InvitationRound,
     ) -> Reply {
         let _stage = PerformanceProfiler::stage_scope("placement_screen", 3);
-        self.quote(quoted_fee);
         let day = self.day;
         let player = self.summary.player_id;
         let owner = self.summary.club_id;
-        let map = data.market_map.clone();
-        let Some(country) = data.country_mut(country_id) else {
-            return Reply::Skipped("market");
-        };
-        let look = LoanLook::new(day, LoanRoute::Invitation, player, owner, borrower);
-        look.screen(
-            self.summary
-                .placement
-                .map_or(self.summary.position, |r| r.position),
-            || {
-                country
-                    .club_league(borrower)
-                    .map_or((0, 0), |l| (l.id, l.settings.tier))
-            },
-        );
         let projected = self
             .projections
             .iter()
-            .find(|&&(id, fee, _)| id == borrower && Some(fee) == quoted_fee)
+            .position(|s| s.borrower == borrower && Some(s.fee) == quoted_fee)
             .filter(|_| {
                 !round.changed_borrowers.contains(&borrower)
                     && !round.changed_visits.contains(&(borrower, player))
             });
-        let reply = if let Some(&(_, _, reply)) = projected {
-            reply
-        } else {
-            let load = round
-                .loads
-                .entry(country_id)
-                .or_insert_with(|| MarketLoad::read(country, day));
-            let outlook = round.outlooks.entry(borrower).or_default();
-            self.answer(country, borrower, quoted_fee, funds, load, &map, outlook)
-        };
-        let reply = if let Reply::Question(priority, wage) = reply {
-            self.book(
-                data, country_id, borrower, priority, quoted_fee, wage, round,
-            )
-        } else {
-            reply
+        let look = LoanLook::new(day, LoanRoute::Invitation, player, owner, borrower);
+        let projection = projected.map(|index| self.projections.swap_remove(index).result);
+        // Projections are disabled when a census observes these calls.
+        let reply = match projection {
+            Some(Projection::Skipped(reason)) => return Reply::Skipped(reason),
+            Some(Projection::Deferred) => return Reply::Deferred,
+            Some(Projection::Visit(priority, visit)) => {
+                self.book(data, country_id, borrower, priority, *visit, round)
+            }
+            other => {
+                let terms = match other {
+                    Some(Projection::Ready(fee, minutes)) => Some((fee, minutes)),
+                    _ => None,
+                };
+                self.quote(quoted_fee);
+                let map = data.market_map.clone();
+                let Some(country) = data.country_mut(country_id) else {
+                    return Reply::Skipped("market");
+                };
+                look.screen(
+                    self.summary
+                        .placement
+                        .map_or(self.summary.position, |r| r.position),
+                    || {
+                        country
+                            .club_league(borrower)
+                            .map_or((0, 0), |l| (l.id, l.settings.tier))
+                    },
+                );
+                let load = round
+                    .loads
+                    .entry(country_id)
+                    .or_insert_with(|| MarketLoad::read(country, day));
+                let outlook = round.outlooks.entry(borrower).or_default();
+                match self.answer(
+                    country, borrower, quoted_fee, funds, load, &map, outlook, terms,
+                ) {
+                    Reply::Question(priority, wage) => self
+                        .propose_visit(data, country_id, borrower, quoted_fee, wage)
+                        .map_or(Reply::Deferred, |visit| {
+                            self.book(data, country_id, borrower, priority, visit, round)
+                        }),
+                    reply => reply,
+                }
+            }
         };
         // A scout's diary affects the evidence for the players moved.
         // A referral consumes an assignment and a bid reserves money and
@@ -1305,25 +1540,20 @@ impl Invitation {
         reply
     }
 
-    fn book(
+    /// The owner's programme and permission are fixed during the round.
+    /// The borrowing scout's diary is checked only when placing the call.
+    fn propose_visit(
         &self,
-        data: &mut SimulatorData,
+        data: &SimulatorData,
         market: u32,
         borrower: u32,
-        priority: u8,
         fee: Option<u32>,
         wage: u32,
-        round: &mut InvitationRound,
-    ) -> Reply {
+    ) -> Option<LoanVisit> {
         let summary = &self.summary;
-        let Some(job) = summary.placement else {
-            return Reply::Deferred;
-        };
-        let Some(country) = data.country(market) else {
-            return Reply::Deferred;
-        };
+        let job = summary.placement?;
+        let country = data.country(market)?;
         let close = LoanPipeline::season_end(country, borrower, self.day);
-        let fixtures = round.fixtures(country, borrower, self.day);
         let offer = fee
             .unwrap_or_else(|| (ForeignBorrower::asking(summary) * LoanMoney::OFFER_SHARE) as u32);
         let visit = data
@@ -1336,26 +1566,36 @@ impl Invitation {
                     .map_or(close, |d| close.min(d));
                 let until = job.preference.map_or(deadline, |v| v.expires.min(deadline));
                 LoanVisit::proposed(player, team, job, self.day, offer, wage)?.by(until)
-            });
+            })?;
         let top_flight = data
             .country(summary.country_id)
             .and_then(|c| c.club_league(summary.club_id))
             .is_some_and(|l| l.settings.tier == 1);
-        let Some(visit) = visit else {
-            return Reply::Deferred;
-        };
-        let Some(club) = data.club_mut(borrower) else {
-            return Reply::Deferred;
-        };
-        let Some(main) = club.teams.main() else {
-            return Reply::Deferred;
-        };
-        let visit = visit.with_parent_context(
+        let main = data.club(borrower)?.teams.main()?;
+        Some(visit.with_parent_context(
             top_flight,
             summary.tenure_days,
             summary.seller_ctx.club_reputation_score,
             main.reputation.overall_score(),
-        );
+        ))
+    }
+
+    fn book(
+        &self,
+        data: &mut SimulatorData,
+        market: u32,
+        borrower: u32,
+        priority: u8,
+        visit: LoanVisit,
+        round: &mut InvitationRound,
+    ) -> Reply {
+        let Some(country) = data.country(market) else {
+            return Reply::Deferred;
+        };
+        let fixtures = round.fixtures(country, borrower, self.day);
+        let Some(club) = data.club_mut(borrower) else {
+            return Reply::Deferred;
+        };
         match visit.book(fixtures, club, priority) {
             VisitBooking::Booked => Reply::Booked,
             VisitBooking::Deferred(visit) => {
@@ -1431,17 +1671,13 @@ impl Invitation {
         if LoanRefusal::stands(club, player, owner, day, Some(country)) {
             return Err(Reply::Skipped("refusal"));
         }
-        if country
-            .transfer_market
-            .has_active_negotiation_for(player, borrower)
-        {
+        if load.reserved_pairs.contains(&(player, borrower)) {
             return Err(Reply::Skipped("already_talking"));
         }
         let board = ForeignLoanBoard {
             loans: vec![summary],
             funded: Vec::new(),
             has_compatriots: false,
-            by_group: Default::default(),
             visibility: Default::default(),
             mid_season_window: MarketCadence::is_mid_season_window_for(&country.code, day),
         };
@@ -1463,6 +1699,7 @@ impl Invitation {
         load: &MarketLoad,
         map: &MarketMap,
         outlook: &LoanOutlook,
+        projected: Option<(f64, PlacementMinutes)>,
     ) -> Reply {
         let summary = &self.summary;
         let player = summary.player_id;
@@ -1474,18 +1711,19 @@ impl Invitation {
             Err(reply) => return reply,
         };
         drop(timing);
-        let (fee, bonus) = match suitor.answer(country, &board, summary, quoted_fee, funds) {
-            Ok(terms) => terms,
-            Err(Reply::Referred(lead)) => {
-                let leads = &mut country.clubs[idx].transfer_plan.loan_leads;
-                if leads.iter().any(|l| l.player == player) {
-                    return Reply::Skipped("existing_lead");
+        let (fee, bonus) =
+            match suitor.answer(country, &board, summary, quoted_fee, funds, projected) {
+                Ok(terms) => terms,
+                Err(Reply::Referred(lead)) => {
+                    let leads = &mut country.clubs[idx].transfer_plan.loan_leads;
+                    if leads.iter().any(|l| l.player == player) {
+                        return Reply::Skipped("existing_lead");
+                    }
+                    leads.push(lead);
+                    return Reply::Referred(lead);
                 }
-                leads.push(lead);
-                return Reply::Referred(lead);
-            }
-            Err(other) => return other,
-        };
+                Err(other) => return other,
+            };
         if country_id == summary.country_id {
             ListingBroadcast::open_invitation(country, day, borrower, summary, fee, bonus);
         } else {
@@ -1518,6 +1756,16 @@ impl Invitation {
         player: u32,
         day: NaiveDate,
     ) -> Option<Self> {
+        Self::refresh(data, owner, player, day, None)
+    }
+
+    pub(super) fn refresh(
+        data: &SimulatorData,
+        owner: u32,
+        player: u32,
+        day: NaiveDate,
+        request: Option<PlacementRequest>,
+    ) -> Option<Self> {
         let (ci, co, cl, _) = data.find_club_main_team(owner)?;
         let home = &data.continents[ci].countries[co];
         let parent = &home.clubs[cl];
@@ -1531,26 +1779,23 @@ impl Invitation {
             return None;
         }
         let share = ArrivalProjection::home_share(home, owner, man, day);
-        Some(Self::prepare(home, parent, team, man, day, share, None))
+        let context = SummaryClubContext::of(home, parent, day, true);
+        Some(Self::prepare(
+            home, parent, &context, team, man, day, share, request,
+        ))
     }
 
     pub(super) fn prepare(
         home: &Country,
         parent: &Club,
+        context: &SummaryClubContext,
         team: &Team,
         man: &Player,
         day: NaiveDate,
         home_share: f32,
         request: Option<PlacementRequest>,
     ) -> Self {
-        let mut summary = PlayerSummaryBuilder::build(
-            home,
-            parent,
-            &SummaryClubContext::of(home, parent, day, true),
-            team,
-            man,
-            day,
-        );
+        let mut summary = PlayerSummaryBuilder::build(home, parent, context, team, man, day);
         summary.planned_share = Some(home_share);
         summary.placement = request.or(summary.placement);
         Self {
@@ -1620,17 +1865,18 @@ impl ForeignLoanScan {
         let turns: Vec<Option<ForeignTurn<'_, '_>>> = (0..country_ref.clubs.len())
             .into_par_iter()
             .map(|club_idx| {
-                Self::borrower(
-                    country_ref,
-                    club_idx,
-                    &board,
-                    date,
-                    &load,
-                    market_map,
-                    placement_reach,
-                    false,
-                )
-                .map(|borrower| ForeignTurn::score(borrower, &board, date, &load.active_pairs))
+                ForeignTurn::score(&board, || {
+                    Self::borrower(
+                        country_ref,
+                        club_idx,
+                        &board,
+                        date,
+                        &load,
+                        market_map,
+                        placement_reach,
+                        false,
+                    )
+                })
             })
             .collect();
 
@@ -1675,141 +1921,98 @@ impl ForeignLoanScan {
         date: NaiveDate,
         market_map: &MarketMap,
     ) -> Option<ForeignLoanBoard<'a>> {
-        let mid_season_window = MarketCadence::is_mid_season_window_for(&country.code, date);
-
-        // The scanning country's own region, which blocks loans from
-        // clearly more prestigious ones (Paraguay can't loan from
-        // England).
-        let country_id = country.id;
-        let club_region = ScoutingRegion::from_country(country.continent_id, &country.code);
-        let club_region_prestige = club_region.league_prestige();
-
-        // How plausible each source market is for THIS country, memoised on
-        // the PAIR `(passport, league he plays in)`. The borrowing side of
-        // the market has the same geography as the buying side: a Turkish
-        // club takes loans from the leagues Turkish clubs deal with, not
-        // from wherever a loanable body happens to be listed.
-        //
-        // Keyed on the league alone (the first cut) a Brazilian at Porto and
-        // a Portuguese at Porto shared one entry, and the first of the two
-        // scored decided the geography for both.
-        let mut visibility_cache: FxHashMap<(u32, u32), f32> = FxHashMap::default();
-        let mut market_visibility = |p: &PlayerSummary| -> f32 {
-            let key = (p.nationality_country_id, p.country_id);
-            if let Some(cached) = visibility_cache.get(&key) {
-                return *cached;
-            }
-            let affinity = if market_map.is_silent() {
-                1.0
-            } else {
-                MarketAffinity::loan_affinity(
-                    market_map,
-                    MarketAffinityInputs {
-                        buyer_country_id: country_id,
-                        nationality_country_id: key.0,
-                        current_country_id: key.1,
-                        kind: MoveKind::Talent,
-                        // Scanned per country, one answer for the league.
-                        benefactor: 0.0,
-                    },
-                )
-            };
-            visibility_cache.insert(key, affinity);
-            affinity
-        };
-
-        // Collect loan-listed foreign players
-        // Only consider players from countries with equal or lower reputation,
-        // and whose home region isn't far above the scanning club's region.
-        let country_rep = country.reputation;
-        let foreign_loans: Vec<&PlayerSummary> = foreign_players
-            .iter()
-            .filter(|p| p.loan.is_none())
-            .filter(|p| {
-                // Either the parent advertised the loan, or the player is a
-                // credible cold target his club isn't building around — the
-                // `Loa` badge is not required for a loan approach. Importance
-                // is gated below by the staged (unsolicited) plausibility.
-                let approachable = p.is_loan_listed
-                    || p.home_return_wanted
-                    || ForeignUnsolicitedLoanTarget::looks_loanable(
-                        p.age,
-                        p.skill_ability,
-                        p.club_best_in_group,
-                    );
-                if !approachable {
-                    return false;
-                }
-                // A player is never a stranger in his own country. The
-                // level gates below read truth and stay exactly as they
-                // were — what changes is that his own federation is not
-                // "a smaller country" to him, and his own continent is a
-                // smaller step than a stranger's (L7.3).
-                let is_home_country =
-                    p.nationality_country_id != 0 && p.nationality_country_id == country_id;
-                let is_home_region = !is_home_country && p.nationality_region == Some(club_region);
-                if Self::regional_offer(country, p) {
-                    market_visibility(p);
-                    return true;
-                }
-                // Country-reputation step-down. A player from a more
-                // prestigious footballing nation isn't a realistic loan-in
-                // for a smaller country — EXCEPT development-profile
-                // youngsters, who routinely drop a national tier for
-                // guaranteed senior minutes (Russia → Belarus, an Argentine
-                // prospect → a smaller league). The region-prestige gate
-                // below and the club-rep reality band downstream still bound
-                // how far the move can fall.
-                if !HomeLoanGates::country_rep_ok(
-                    LoanPipeline::foreign_loan_country_rep_ok(
-                        p.country_reputation,
-                        country_rep,
-                        ForeignUnsolicitedLoanTarget::development_for(p),
-                    ),
-                    is_home_country,
-                ) {
-                    return false;
-                }
-                // Cross-region prestige step-down. A settled player won't loan
-                // down into a clearly smaller ecosystem for a bit-part role, but
-                // a development youngster drops abroad for guaranteed minutes
-                // (an Italian U18 → Romania). See `foreign_loan_region_ok`.
-                // `p.region` is precomputed at pool-build time.
-                if !HomeLoanGates::region_ok(
-                    LoanPipeline::foreign_loan_region_ok(
-                        p.region.league_prestige(),
-                        club_region_prestige,
-                        ForeignUnsolicitedLoanTarget::development_for(p),
-                    ),
-                    p.region.league_prestige(),
-                    club_region_prestige,
-                    is_home_country,
-                    is_home_region,
-                ) {
-                    return false;
-                }
-                // Corridor visibility, read as a LOAN — the route between the
-                // two clubs' leagues as well as the player's own corridor.
-                // A borrowing club looks in the markets its league works,
-                // the same as a buying one, but a loan is business between
-                // the two CLUBS and the passport alone cannot see that. Home
-                // is exempt by construction (affinity 1.0), which is what
-                // keeps the loan-home pathway untouched.
-                market_visibility(p) >= FOREIGN_LOAN_VISIBILITY_FLOOR
-                    || p.experience.tournament_where(|_, _| true).is_some()
-            })
+        let region = ScoutingRegion::from_country(country.continent_id, &country.code);
+        // Keep a cache per chunk. An open window in just one association
+        // can still share this world scan across workers. Joining chunks in
+        // pool order preserves the order of the later weighted draws.
+        let chunks: Vec<_> = foreign_players
+            .par_iter()
+            .with_min_len(4096)
+            .filter(|p| Self::eligible(country, region, p))
+            .fold(
+                || (Vec::new(), FxHashMap::default()),
+                |(mut players, mut visibility), p| {
+                    let key = (p.nationality_country_id, p.country_id);
+                    let affinity = *visibility.entry(key).or_insert_with(|| {
+                        if market_map.is_silent() {
+                            return 1.0;
+                        }
+                        MarketAffinity::loan_affinity(
+                            market_map,
+                            MarketAffinityInputs {
+                                buyer_country_id: country.id,
+                                nationality_country_id: key.0,
+                                current_country_id: key.1,
+                                kind: MoveKind::Talent,
+                                benefactor: 0.0,
+                            },
+                        )
+                    });
+                    if Self::regional_offer(country, p)
+                        || affinity >= FOREIGN_LOAN_VISIBILITY_FLOOR
+                        || p.experience.tournament_where(|_, _| true).is_some()
+                    {
+                        players.push(p);
+                    }
+                    (players, visibility)
+                },
+            )
             .collect();
-
-        if foreign_loans.is_empty() {
+        let mut loans = Vec::new();
+        let mut visibility = FxHashMap::default();
+        for (mut players, cache) in chunks {
+            loans.append(&mut players);
+            visibility.extend(cache);
+        }
+        if loans.is_empty() {
             return None;
         }
+        let mid_season = MarketCadence::is_mid_season_window_for(&country.code, date);
+        Some(Self::partition(country, loans, mid_season, visibility))
+    }
 
-        Some(Self::partition(
-            country,
-            foreign_loans,
-            mid_season_window,
-            visibility_cache,
-        ))
+    fn eligible(country: &Country, region: ScoutingRegion, p: &PlayerSummary) -> bool {
+        if p.loan.is_some() {
+            return false;
+        }
+        // A listing is sufficient but optional for an unsolicited approach.
+        if !p.is_loan_listed
+            && !p.home_return_wanted
+            && !ForeignUnsolicitedLoanTarget::looks_loanable(
+                p.age,
+                p.skill_ability,
+                p.club_best_in_group,
+            )
+        {
+            return false;
+        }
+        if Self::regional_offer(country, p) {
+            return true;
+        }
+
+        // A player returning home or moving abroad for development can
+        // take a larger step down in league or regional reputation.
+        let home = p.nationality_country_id != 0 && p.nationality_country_id == country.id;
+        let home_region = !home && p.nationality_region == Some(region);
+        let developing = ForeignUnsolicitedLoanTarget::development_for(p);
+        HomeLoanGates::country_rep_ok(
+            LoanPipeline::foreign_loan_country_rep_ok(
+                p.country_reputation,
+                country.reputation,
+                developing,
+            ),
+            home,
+        ) && HomeLoanGates::region_ok(
+            LoanPipeline::foreign_loan_region_ok(
+                p.region.league_prestige(),
+                region.league_prestige(),
+                developing,
+            ),
+            p.region.league_prestige(),
+            region.league_prestige(),
+            home,
+            home_region,
+        )
     }
 
     fn partition<'a>(
@@ -1823,20 +2026,6 @@ impl ForeignLoanScan {
             .iter()
             .any(|p| p.home_return_wanted && p.nationality_country_id == country_id);
 
-        // Position-group partition for the request loop below, so a
-        // request does not walk the whole filtered pool rejecting the
-        // other three groups candidate by candidate. The proactive
-        // development pickup after the request loop crosses groups and
-        // keeps using the flat `foreign_loans`. Selection is a weighted
-        // draw over the whole qualified slate either way, so the
-        // partition is a cost saving and nothing more — it preserves no
-        // ordering a tie-break could land on.
-        let mut foreign_loans_by_group: [Vec<&PlayerSummary>; PlayerFieldPositionGroup::COUNT] =
-            Default::default();
-        for p in &foreign_loans {
-            foreign_loans_by_group[p.position_group.index()].push(*p);
-        }
-
         ForeignLoanBoard {
             funded: foreign_loans
                 .iter()
@@ -1845,7 +2034,6 @@ impl ForeignLoanScan {
                 .collect(),
             loans: foreign_loans,
             has_compatriots,
-            by_group: foreign_loans_by_group,
             mid_season_window,
             visibility: visibility_cache,
         }
@@ -2135,128 +2323,14 @@ impl ForeignLoanScan {
             })
     }
 
-    /// The club's own open requests, answered from abroad: one scored slate
-    /// per request, in the order the club files them. Nobody has been
-    /// claimed yet — [`ForeignTurn::claim`] takes those out.
-    fn request_slates<'p>(
-        borrower: &ForeignBorrower<'_>,
-        board: &ForeignLoanBoard<'p>,
-        date: NaiveDate,
-        active_pairs: &FxHashSet<(u32, u32)>,
-    ) -> Vec<RequestSlate<'p>> {
-        if !borrower.ordinary_foreign_scan {
-            return Vec::new();
-        }
-        let club = borrower.club;
-        let plan = borrower.plan;
-        let max_loan_fee = borrower.max_loan_fee;
-
-        plan.transfer_requests
-            .iter()
-            .filter(|r| {
-                r.status != TransferRequestStatus::Fulfilled
-                    && r.status != TransferRequestStatus::Abandoned
-                    && !r.is_emergency_free_agent_depth()
-            })
-            .map(|request| {
-                let pos_group = request.position.position_group();
-
-                // Filter foreign loan players: must match position, ability,
-                // be in a scout's known region, and be a realistic move
-                // (players don't go from Serie A to the Nigerian league)
-                let mut enquiry = None;
-                let candidates = board.by_group[pos_group.index()]
-                    .iter()
-                    .copied()
-                    .filter(|p| {
-                        p.role_levels.can_play(request.position)
-                            && !club.is_rival(p.club_id)
-                            && !LoanRefusal::stands(club, p.player_id, p.club_id, date, None)
-                            && borrower.quoted(p) * LoanMoney::OFFER_SHARE <= max_loan_fee
-                            && !active_pairs.contains(&(p.player_id, club.id))
-                            && Self::move_is_credible(borrower, board, p, Self::threshold(p))
-                    })
-                    .filter_map(|p| Self::scored(borrower, board, p, Some(request), &mut enquiry))
-                    .collect();
-
-                RequestSlate {
-                    enquiry,
-                    group: pos_group,
-                    id: request.id,
-                    // Same shape as the domestic request scan — the
-                    // request's "why" goes on the loan's history row.
-                    reason: request.reason.as_signing_reason_key(),
-                    candidates,
-                }
-            })
-            .collect()
-    }
-
-    /// A club can look for useful depth even without a recruitment request.
-    /// The normal scan budget and the coach's playing-time projection still apply.
-    fn prospect_slate<'p>(
-        borrower: &ForeignBorrower<'_>,
-        board: &ForeignLoanBoard<'p>,
-        date: NaiveDate,
-        active_pairs: &FxHashSet<(u32, u32)>,
-        question: &mut Option<LoanEnquiry>,
-    ) -> Vec<(&'p PlayerSummary, f32)> {
-        let club = borrower.club;
-        let max_loan_fee = borrower.max_loan_fee;
-        let country_id = borrower.country_id;
-        let scan_pool = if borrower.ordinary_foreign_scan || borrower.compatriot_sweep {
-            &board.loans
-        } else {
-            &board.funded
-        };
-
-        scan_pool
-            .iter()
-            .copied()
-            .filter(|p| {
-                borrower.ordinary_foreign_scan
-                    || (borrower.compatriot_sweep
-                        && p.home_return_wanted
-                        && p.nationality_country_id == country_id)
-                    || borrower.advertised_here(p)
-            })
-            .filter(|p| {
-                LoanPipeline::advertised_to(
-                    p.is_loan_listed,
-                    p.home_return_wanted,
-                    p.nationality_country_id,
-                    country_id,
-                ) && !club.is_rival(p.club_id)
-                    && !LoanRefusal::stands(club, p.player_id, p.club_id, date, None)
-                    && borrower.quoted(p) * LoanMoney::OFFER_SHARE <= max_loan_fee
-                    && !active_pairs.contains(&(p.player_id, club.id))
-                    && Self::move_is_credible(borrower, board, p, Self::threshold(p))
-            })
-            .filter_map(|p| Self::scored(borrower, board, p, None, question))
-            .collect()
-    }
-
-    /// A named request and an independently forecast vacancy both need
-    /// permission to scout. An approach is checked again after assessment.
-    fn threshold(p: &PlayerSummary) -> PursuitAction {
-        if p.is_loan_listed && p.placement.is_some() {
-            PursuitAction::KeepFile
-        } else {
-            PursuitAction::FillNow
-        }
-    }
-
-    /// Whether a foreign target is both visible to the borrower's scouting
-    /// network and a credible move for a man of his standing. Shared by the
-    /// request-driven and the proactive development scans so the two can
-    /// never disagree about who is reachable.
-    fn move_is_credible(
+    /// One immutable assessment answers both the scouting and the bid
+    /// thresholds, even when several vacancies could suit the same player.
+    fn pursuit(
         borrower: &ForeignBorrower<'_>,
         board: &ForeignLoanBoard<'_>,
         p: &PlayerSummary,
-        action: PursuitAction,
-    ) -> bool {
-        HomeLoanGates::reach_ok(
+    ) -> Option<PursuitAction> {
+        if !HomeLoanGates::reach_ok(
             borrower.advertised_here(p)
                 || borrower.facts().scout_regions.contains(&p.region)
                 || borrower
@@ -2271,30 +2345,23 @@ impl ForeignLoanScan {
             borrower.club_region,
             p.home_return_wanted,
             ForeignUnsolicitedLoanTarget::development_for(p),
-        ) && TransferMovePlausibility::read_at(
+        ) {
+            return None;
+        }
+        let verdict = TransferMovePlausibility::read_at(
             &borrower.facts().buyer_ctx,
             p,
             MoveTerms::loan(true),
             borrower.market_reach(board, p),
-        )
-        .reaches(action.needs())
+        );
+        if verdict.reaches(PursuitAction::FillNow.needs()) {
+            return Some(PursuitAction::FillNow);
+        }
+        (p.is_loan_listed
+            && p.placement.is_some()
+            && verdict.reaches(PursuitAction::KeepFile.needs()))
+        .then_some(PursuitAction::KeepFile)
     }
-
-    /// What the three sides would agree on — the parent's willingness, the
-    /// borrower's appetite, his own consent and the money — times what this
-    /// club actually wants. `None` drops him from the slate.
-    fn scored<'p>(
-        borrower: &ForeignBorrower<'_>,
-        board: &ForeignLoanBoard<'_>,
-        p: &'p PlayerSummary,
-        request: Option<&TransferRequest>,
-        enquiry: &mut Option<LoanEnquiry>,
-    ) -> Option<(&'p PlayerSummary, f32)> {
-        let (agreed, level, cost) = borrower.agreement_for(board, p, request, enquiry)?;
-        Self::foreign_interest(borrower, board, p, level, cost).map(|score| (p, score * agreed))
-    }
-
-    /// The single writer: open a negotiation for every approach the clubs made.
     fn commit(country: &mut Country, date: NaiveDate, actions: Vec<ForeignLoanAction>) {
         if actions.is_empty() {
             return;

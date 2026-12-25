@@ -51,9 +51,11 @@ pub struct SquadDepthChart {
     places: FxHashMap<u32, ChartPlace>,
 }
 
+pub(super) type SquadReadings = FxHashMap<u32, ([[RoleAssessment; 3]; 4], u32)>;
+
 struct ChartEvidence<'a> {
     tactics: &'a Tactics,
-    roles: FxHashMap<u32, ([[RoleAssessment; 3]; 4], u32)>,
+    roles: &'a SquadReadings,
     memory: Option<&'a CoachMemoryStore>,
     development: f32,
 }
@@ -125,20 +127,28 @@ impl SquadDepthChart {
         today: NaiveDate,
         observer: FootballObserver<'_>,
     ) -> Self {
-        let roles = players
-            .iter()
-            .map(|p| {
-                let shirts = p
-                    .public_appearances(today)
-                    .filter(|r| r.performance.is_some())
-                    .filter_map(|r| r.position)
-                    .fold(0u32, |seen, slot| seen | (1 << slot as u32));
-                (
-                    p.id,
-                    (RoleAssessment::for_squad(p, observer, today), shirts),
-                )
-            })
-            .collect();
+        let roles = Self::observe(players.iter().copied(), today, observer);
+        Self::from_readings(players, tactics, keepers, memory, development, &roles)
+    }
+
+    pub(super) fn observe<'a>(
+        players: impl Iterator<Item = &'a Player>,
+        today: NaiveDate,
+        observer: FootballObserver<'_>,
+    ) -> SquadReadings {
+        players
+            .map(|p| (p.id, RoleAssessment::for_chart(p, observer, today)))
+            .collect()
+    }
+
+    pub(super) fn from_readings(
+        players: &[&Player],
+        tactics: &Tactics,
+        keepers: Option<&KeeperRoomPlan>,
+        memory: Option<&CoachMemoryStore>,
+        development: f32,
+        roles: &SquadReadings,
+    ) -> Self {
         let evidence = ChartEvidence {
             tactics,
             roles,

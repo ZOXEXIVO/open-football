@@ -2,6 +2,7 @@
 
 use crate::club::board::mandate::PlannedShirt;
 use std::array::from_fn;
+use std::cmp::Reverse;
 
 use super::vacancies::Vacancies;
 use super::youth::YouthRecruitment;
@@ -479,9 +480,115 @@ impl ProjectGroup {
     }
 }
 
+/// A club shopping an existing player for a loan only needs its contacts
+/// and the strongest remaining senior in his line. Its own acquisition
+/// budget, academy queue and pending signings cannot consume a place.
+pub(crate) struct PlacementNetwork {
+    owner: u32,
+    staff_places: f32,
+    countries: Vec<u32>,
+    seniors: [Vec<(u32, u8)>; Group::COUNT],
+}
+
+impl PlacementNetwork {
+    fn countries(club: &Club, home: u32, market: &DevelopmentMarket, date: NaiveDate) -> Vec<u32> {
+        let contacts: FxHashSet<u32> = club
+            .transfer_plan
+            .known_players
+            .iter()
+            .filter(|p| p.confidence >= 0.6 && (date - p.last_seen).num_days() <= 180)
+            .map(|p| p.last_known_country_id)
+            .collect();
+        market
+            .borrowers
+            .keys()
+            .copied()
+            .filter(|id| {
+                *id == home
+                    || contacts.contains(id)
+                    || club.loan_placements.knowledge(*id, date) > 0.0
+            })
+            .collect()
+    }
+
+    pub(crate) fn read(
+        club: &Club,
+        country: &Country,
+        market: &DevelopmentMarket,
+        date: NaiveDate,
+    ) -> Self {
+        let mut seniors: [Vec<_>; Group::COUNT] = Default::default();
+        let mut seen = FxHashSet::default();
+        for team in club.teams.iter() {
+            for p in team.players.iter() {
+                if seen.insert(p.id) && team.team_type == TeamType::Main {
+                    seniors[p.position().position_group().index()]
+                        .push((p.id, AbilityEstimator::observable_level(p)));
+                }
+            }
+        }
+        for group in &mut seniors {
+            group.sort_unstable_by_key(|a| Reverse(a.1));
+            group.truncate(2);
+        }
+        Self {
+            owner: club.id,
+            staff_places: DevelopmentCapacity::supervision_places(club),
+            countries: Self::countries(club, country.id, market, date),
+            seniors,
+        }
+    }
+
+    /// Discard unavailable borrowers before copying their formation and
+    /// reservations. Offers recheck live capacity when they open talks.
+    pub(crate) fn contactable<'a>(
+        &self,
+        country: &'a Country,
+        market: &DevelopmentMarket,
+        player: &Player,
+        date: NaiveDate,
+        familiar: [u32; 2],
+        new_only: Option<&FxHashSet<u32>>,
+    ) -> DevelopmentCapacity<'a> {
+        let extra = familiar.into_iter().enumerate().filter_map(|(i, id)| {
+            (id != 0 && !self.countries.contains(&id) && !familiar[..i].contains(&id)).then_some(id)
+        });
+        let borrowers = self
+            .countries
+            .iter()
+            .copied()
+            .chain(extra)
+            .filter_map(|id| market.borrowers.get(&id))
+            .flatten()
+            .filter(|b| {
+                b.id != self.owner
+                    && !market.unavailable.contains(&b.id)
+                    && new_only.is_none_or(|clubs| clubs.contains(&b.id))
+            })
+            .copied()
+            .collect();
+        let mut capacity = DevelopmentCapacity {
+            owner: self.owner,
+            country: Some(country),
+            borrowers,
+            staff_places: self.staff_places,
+            ..Default::default()
+        }
+        .for_placement(player, date);
+        let group = player.position().position_group().index();
+        capacity.groups[group].home_best = self.seniors[group]
+            .iter()
+            .find(|(id, _)| *id != player.id)
+            .map_or(0, |(_, level)| *level);
+        capacity.country = None;
+        capacity
+    }
+}
+
 /// One club's comparison of a prospective project with its own pipeline.
 /// A player may occur in several sources (academy, monitor, staged loan,
 /// accepted offer) but earns one staff workload and one claim on football.
+#[derive(Default)]
 pub(crate) struct DevelopmentCapacity<'a> {
     owner: u32,
     pub(crate) youth: YouthRecruitment,
@@ -534,23 +641,10 @@ impl<'a> DevelopmentCapacity<'a> {
             capacity.workload += 0.6;
             capacity.wage_room -= f64::from(loan.registration.retained_wage);
         }
-        let contacts: FxHashSet<u32> = club
-            .transfer_plan
-            .known_players
-            .iter()
-            .filter(|p| p.confidence >= 0.6 && (date - p.last_seen).num_days() <= 180)
-            .map(|p| p.last_known_country_id)
-            .collect();
-        for (country_id, borrowers) in &market.borrowers {
-            let known = *country_id == home
-                || contacts.contains(country_id)
-                || club.loan_placements.knowledge(*country_id, date) > 0.0;
-            if !known {
-                continue;
-            }
+        for id in PlacementNetwork::countries(club, home, market, date) {
             capacity
                 .borrowers
-                .extend(borrowers.iter().filter(|b| b.id != club.id));
+                .extend(market.borrowers[&id].iter().filter(|b| b.id != club.id));
         }
         if let Some(country) = country {
             capacity.pending(club, country, except.unwrap_or(0));
@@ -804,33 +898,18 @@ impl<'a> DevelopmentCapacity<'a> {
             .is_some()
     }
 
-    /// An existing player needs supervision at the destination. The parent's
-    /// queue of prospective signings cannot take his place on the list.
-    /// The batch is prepared from the current world snapshot. Every
-    /// invitation then checks live reservations again before opening talks.
-    pub(crate) fn contactable(
-        mut self,
-        market: &DevelopmentMarket,
-        familiar: [u32; 2],
-        new_only: Option<&FxHashSet<u32>>,
-    ) -> Self {
-        self.country = None;
-        // The club's own network already includes complete country lists.
-        // Add unfamiliar markets before filtering for capacity and openings.
-        for id in familiar {
-            if id != 0
-                && !self.borrowers.iter().any(|b| b.country_id == id)
-                && let Some(clubs) = market.borrowers.get(&id)
-            {
-                self.borrowers
-                    .extend(clubs.iter().filter(|b| b.id != self.owner));
-            }
-        }
-        self.borrowers.retain(|b| {
-            !market.unavailable.contains(&b.id)
-                && new_only.is_none_or(|clubs| clubs.contains(&b.id))
-        });
-        self
+    /// A placement uses the listing fee in its terms. A separate sale
+    /// valuation is only needed when pricing a prospective acquisition.
+    pub(crate) fn placement_destinations(
+        &self,
+        group: Group,
+        level: u8,
+        passport: u32,
+        salary: u32,
+        original: &[Option<ProspectDestination>],
+    ) -> Vec<ProspectDestination> {
+        debug_assert!(self.placement.is_some());
+        self.ranked_destinations(group, level, passport, salary, 0.0, original)
     }
 
     /// One foreign club may volunteer its brief even when the owner has
@@ -1145,6 +1224,67 @@ mod tests {
     use crate::transfers::deal::{TransferNegotiation, TransferOffer};
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
     use crate::{PlayerClubContract, PlayerPlan, PlayerPositionType};
+
+    #[test]
+    fn shared_placement_network_matches_a_full_review_excluding_each_player() {
+        use crate::club::player::statistics::TestDisplay;
+        let date = TestDate::on(2026, 8, 21);
+        let players = [140, 110, 75]
+            .into_iter()
+            .map(|level| {
+                let mut p = TestPlayer::new(level as u32)
+                    .position(PlayerPositionType::Goalkeeper)
+                    .build();
+                TestDisplay::at_level(&mut p, date, level);
+                p
+            })
+            .collect();
+        let owner = TestClub::new(1).players(players).build();
+        let home = TestCountry::new(1)
+            .code("es")
+            .clubs(vec![
+                owner,
+                TestClub::new(2).build(),
+                TestClub::new(3).build(),
+            ])
+            .build();
+        let away = TestCountry::new(4)
+            .code("no")
+            .clubs(vec![TestClub::new(5).build()])
+            .build();
+        let mut market = DevelopmentMarket::countries([&home, &away], date);
+        market.unavailable.insert(3);
+        let club = &home.clubs[0];
+        let network = PlacementNetwork::read(club, &home, &market, date);
+        let new = FxHashSet::from_iter([5]);
+        let group = Group::Goalkeeper;
+        for player in club.teams.main().unwrap().players.iter() {
+            for fresh in [None, Some(&new)] {
+                let mut full =
+                    DevelopmentCapacity::read(club, Some(&home), &market, Some(player.id), date)
+                        .for_placement(player, date);
+                full.country = None;
+                full.borrowers
+                    .extend(market.borrowers[&away.id].iter().copied());
+                full.borrowers.retain(|b| {
+                    !market.unavailable.contains(&b.id)
+                        && fresh.is_none_or(|ids| ids.contains(&b.id))
+                });
+                let shared = network.contactable(&home, &market, player, date, [away.id; 2], fresh);
+                let ids =
+                    |c: &DevelopmentCapacity| c.borrowers.iter().map(|b| b.id).collect::<Vec<_>>();
+                assert_eq!(ids(&shared), ids(&full));
+                assert_eq!(
+                    shared.groups[group.index()].home_best,
+                    full.groups[group.index()].home_best
+                );
+                assert_eq!(
+                    shared.placement_destinations(group, 100, home.id, 0, &[]),
+                    full.ranked_destinations(group, 100, home.id, 0, 500_000.0, &[])
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_midfield_shortage_cannot_consume_the_search_for_a_number_ten() {

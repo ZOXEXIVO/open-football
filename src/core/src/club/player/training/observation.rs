@@ -1,7 +1,8 @@
 use crate::club::player::development::{
-    MatchFootball, PositionalSkillCeilings, SessionWork, SkillKey,
+    DevelopmentGroup, GroupChange, GrowthSource, MatchFootball, PositionalSkillCeilings,
+    SessionWork, SkillKey,
 };
-use crate::{Player, TrainingType};
+use crate::{Player, PlayerPositionType, TrainingType};
 use chrono::NaiveDate;
 use std::sync::{Arc, OnceLock};
 
@@ -97,18 +98,32 @@ pub enum TrainingDelivery<'a> {
 /// slot. Only positive work has a calculated limit.
 pub struct GrowthObservation<'a> {
     pub prices: Option<&'a [f32; SkillKey::ALL.len()]>,
-    pub work: &'a [f32; SkillKey::ALL.len()],
-    pub limits: &'a PositionalSkillCeilings,
+    pub source: GrowthSource,
+    pub work: Option<&'a [f32; SkillKey::ALL.len()]>,
+    pub limits: Option<&'a PositionalSkillCeilings>,
     pub targets: [f32; SkillKey::ALL.len()],
     pub remaining: u8,
     pub before: &'a [f32; SkillKey::ALL.len()],
     pub proposed: &'a [f32; SkillKey::ALL.len()],
-    /// Share of the positive proposal allowed by the pace of development.
-    pub pace_share: f32,
+    pub date: NaiveDate,
+    pub opening_position: PlayerPositionType,
+    pub played: Option<PlayerPositionType>,
+    pub groups: [GroupChange; DevelopmentGroup::COUNT],
+    pub prior_high: [f32; SkillKey::ALL.len()],
+    pub cost: [f64; SkillKey::ALL.len()],
+    pub position_fraction: f64,
+    pub over: bool,
+    pub clipped: bool,
+    pub excluded: u64,
+    pub below_precision: u64,
     pub settled: [f32; SkillKey::ALL.len()],
 }
 
 pub trait TrainingObserver: Send + Sync {
+    /// Detailed event tracing for sources outside practice and matches.
+    fn trace_changes(&self, _player: u32) -> bool {
+        false
+    }
     fn growth(&self, _player: &Player, _work: GrowthObservation<'_>) {}
     fn planned(&self, player: &Player, opportunity: TrainingOpportunity<'_>);
     fn academy_games(&self, player: &Player, place: TrainingPlace, football: &MatchFootball);

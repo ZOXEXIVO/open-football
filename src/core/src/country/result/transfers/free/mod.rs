@@ -2873,7 +2873,7 @@ struct MarketClearingBuyer {
     /// Where a newcomer would stand in the main squad.
     ladder: SquadLadder,
     /// The recruitment fit rule, per position group.
-    fit: FxHashMap<PlayerFieldPositionGroup, SquadFitSnapshot>,
+    fit: [SquadFitSnapshot; PlayerFieldPositionGroup::COUNT],
 }
 
 /// How well the clubs of one country know the market a single clearing
@@ -2945,7 +2945,7 @@ impl MarketClearingBuyer {
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
         let mut buyers: Vec<MarketClearingBuyer> = country
             .clubs
-            .iter()
+            .par_iter()
             .filter(|club| !club.teams.teams.is_empty() && ClubView::can_accept_player(club))
             .filter_map(|club| {
                 let main_team = club.first_team()?;
@@ -2969,10 +2969,7 @@ impl MarketClearingBuyer {
                         PlayerFieldPositionGroup::Forward => fwd = fwd.saturating_add(1),
                     }
                 }
-                let fit = PlayerFieldPositionGroup::ALL
-                    .iter()
-                    .map(|&g| (g, SquadFitSnapshot::build(club, g, date, registration)))
-                    .collect();
+                let fit = SquadFitSnapshot::by_group(club, date, registration);
                 Some(MarketClearingBuyer {
                     club_id: club.id,
                     club_score,
@@ -3001,7 +2998,7 @@ impl MarketClearingBuyer {
     /// pitch is a short, modest deal. `None` when he would land surplus.
     fn clearing_role(&self, candidate: &FreeAgentCandidate) -> Option<BuyerRoleFit> {
         let group = candidate.position_group;
-        let fit = self.fit.get(&group)?;
+        let fit = self.fit[group.index()];
         if !fit.is_emergency()
             && fit.would_be_surplus(candidate.ability, candidate.potential, candidate.age)
         {

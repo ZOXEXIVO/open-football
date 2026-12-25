@@ -127,8 +127,8 @@ impl LoanFootballBoard<'_> {
             return None;
         }
         let mut jobs = self.vacancies();
-        for b in &self.reserved {
-            jobs.reserve(b.role);
+        for b in self.reservations() {
+            jobs.reserve(&b.role);
         }
         self.team
             .tactics()
@@ -147,8 +147,8 @@ impl LoanFootballBoard<'_> {
             return None;
         }
         let mut jobs = self.vacancies();
-        for b in &self.reserved {
-            jobs.reserve(b.role);
+        for b in self.reservations() {
+            jobs.reserve(&b.role);
         }
         let share = f32::from(jobs.cup) / f32::from(self.fixtures_in_term().max(1));
         (jobs.open(LoanDuty::Deputy, r.position) && share > home).then_some((share * 100.) as u8)
@@ -164,8 +164,8 @@ impl LoanFootballBoard<'_> {
         };
         let position = r.position;
         let mut jobs = self.vacancies();
-        for b in &self.reserved {
-            jobs.reserve(b.role);
+        for b in self.reservations() {
+            jobs.reserve(&b.role);
         }
         if let Some(back) = jobs.relief[position.position_group().index()] {
             let short = LoanTerm {
@@ -311,7 +311,7 @@ impl LoanFootballBoard<'_> {
             candidate,
             brief,
             start..self.days,
-            &self.reserved,
+            self.reservations(),
             Some(self.programme()),
             previous.filter(|_| promoted.is_none()),
         )?;
@@ -380,13 +380,7 @@ impl LoanFootballBoard<'_> {
             return None;
         }
         let mut shorter = Self::new(self.country, self.club, self.team, self.date, end);
-        shorter.reserved = ArrivalProjection::reservations(
-            self.country,
-            self.club.id,
-            candidate.id,
-            self.date,
-            shorter.term,
-        );
+        shorter.except_player = candidate.id;
         shorter.project_job(
             candidate,
             request,
@@ -409,8 +403,8 @@ impl LoanFootballBoard<'_> {
             start: self.term.start,
             end: self.term.end.ok_or(Expired)?,
         };
-        for b in &self.reserved {
-            jobs.reserve(b.role);
+        for b in self.reservations() {
+            jobs.reserve(&b.role);
         }
         let keeper = candidate.position.is_goalkeeper();
         let order = if keeper {
@@ -425,7 +419,7 @@ impl LoanFootballBoard<'_> {
                 candidate.for_placement(Some(request)),
                 PlayerSquadStatus::FirstTeamRegular,
                 start..self.days,
-                &self.reserved,
+                self.reservations(),
                 Some(self.programme()),
                 None,
             )
@@ -555,8 +549,7 @@ impl LoanPromise {
         };
         let club = country.club(buyer)?;
         let mut board = LoanFootballBoard::new(country, club, club.teams.main()?, date, until);
-        board.reserved =
-            ArrivalProjection::reservations(country, buyer, candidate.id, date, board.term);
+        board.except_player = candidate.id;
         board.work(candidate, request, home)
     }
 
@@ -589,8 +582,7 @@ impl LoanPromise {
         }
         let mut board = LoanFootballBoard::new(country, club, team, date, job.term.end);
         board.term.start = start;
-        board.reserved =
-            ArrivalProjection::reservations(country, buyer, candidate.id, date, board.term);
+        board.except_player = candidate.id;
         let fixtures = board.fixtures_in_term();
         if fixtures < minimum {
             return Err(Fixtures);
@@ -598,8 +590,8 @@ impl LoanPromise {
         let jobs = Vacancies::read(country, team, board.term, date);
         let group = original.position.position_group();
         let mut held = jobs;
-        for b in &board.reserved {
-            held.reserve(b.role);
+        for b in board.reservations() {
+            held.reserve(&b.role);
         }
         if original.share + held.held[group.index()]
             > group.typical_starters() as f32 + f32::EPSILON

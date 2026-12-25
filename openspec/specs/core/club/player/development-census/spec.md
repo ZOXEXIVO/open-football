@@ -351,3 +351,54 @@ Use the five established country panels with their original dates and seeds, add
 - **WHEN** the comparison includes prescribed careers, restricted stub seasons and a whole-world run
 - **THEN** each result identifies its inputs, coverage, completed days, minutes and missing data, with partial runs marked incomplete
 - **AND** enabling observation leaves player outcomes and simulation decisions unchanged
+
+### Requirement: The census distinguishes group limits from individual skill limits
+
+The detailed development comparison SHALL show each group's opening allocation, remaining amount before and after the event, applicable pace allowance, cost of accepted new highs and any room restricted by the current position. It SHALL distinguish raw skill points from CA costs and identify the opening position, current primary position and played position separately.
+
+For observed work the report SHALL distinguish absence, no applicable work, an individual age or practice limit, a mature target, limited pace, exhausted group potential, an overall PA restriction and movement too small to represent or display. It SHALL show each applicable stage where several limits contribute. It SHALL distinguish a restored rating, a signed loss and a new high. Where the source only supports family totals or an annual reading, unobserved details SHALL remain unknown. Observation SHALL NOT alter any rating, decision or random draw.
+
+#### Scenario: Another group still has room
+- **WHEN** a passing drill offers positive work below the applicable Passing limit with available pace, no technical allocation left and 2.4 CA points left in judgement
+- **THEN** the report shows zero accepted gain and identifies exhausted technique, the unaffected 2.4 in judgement and no overall PA block
+
+#### Scenario: One group is paced during a mixed session
+- **WHEN** eligible work in technique and judgement would cost 0.2 each, with only 0.05 of technical pace left and sufficient room in every other respect
+- **THEN** the report shows the separate reductions to 0.05 and 0.2 within 0.0001 and attributes limited pace to technique alone
+- **AND** the actual skill changes still reconcile to the correct sources and existing maturation families
+
+#### Scenario: An unchanged rating in a young player
+- **WHEN** Off the Ball rises from 6.572 to 6.866 over four years with a mature target of 7.330, a final practice limit of 6.747 and a match limit of 6.982
+- **THEN** the comparison shows a raw gain of 0.294 within rounding, no whole-rating rise and a final match limit below 7
+- **AND** snapshots alone cannot establish that every session was blocked or that an overview arrow appeared in the current development year
+
+#### Scenario: Decline, recovery and missing history
+- **WHEN** one player recovers 0.20 of a previously measured physical loss and a second has only an older annual report without allocations
+- **THEN** the first shows positive restored skill, zero new cost and no change in available mental room
+- **AND** the second shows unknown allocations without discarding the historical raw results
+
+### Requirement: Career comparisons test group independence and mental development
+
+The comparison SHALL separate the reference model, reserved growth alone and the final judgement adjustment on identical openings. Keep the ordinary daily schedule, prescribed drills and simulated world results separate. Identify model, data, date, seed, timing, position, treatment, delivered practice and actual minutes wherever available. Show all 14 mental attributes, outfield and goalkeeper skills and the eight lasting physical attributes. Report raw gains, unchanged skills, whole-rating changes and unspent amounts separately. Keep hidden ability, allocation and target evidence confined to diagnostic reports.
+
+For each ordinary starter, substitute and unused career use the frozen skill selection in "Experience develops football judgement at different ages". Show original and revised targets, practice and match limits, gains after one and four years, per-player means and the group medians. Count players and skills separately. Retain the full comparison population alongside the selected sample. Include zero room, zero work, zero weight, high openings and missing observations in the appropriate coverage totals. Identify every difference in source data or sample membership before interpreting the thresholds.
+
+#### Scenario: A target change cannot change the denominator
+- **WHEN** two qualifying skills on one player gain 0.10 and 0.50 while a second player's only qualifying skill stays unchanged and its revised target moves outside the selection range
+- **THEN** the comparison retains both players and all three skills, with player means 0.30 and 0 and a median of 0.15 within rounding
+- **AND** a missing reading is separately identified and cannot be treated as evidence of improvement
+
+#### Scenario: A player appears in more than one opening
+- **WHEN** the comparison includes the original and revised openings of 2000588349 and the control 2000241044 alongside the five country panels
+- **THEN** the two Raipan histories are labelled separately, the difference at creation is excluded from earned gains and no separate case is added to the panel counts
+- **AND** reports for each history identify which inputs came from the database and which were estimated
+
+#### Scenario: A career changes direction
+- **WHEN** the same controlled careers are observed at 18, 22, 25, 27, 30, 32 and 35
+- **THEN** each group shows remaining potential and individual rating changes, with the median of each player's change from 25 to 30 and from 30 to 32 computed separately for keepers and outfielders
+- **AND** the report compares the small-club, supported, strong, unused and ideal paths, including players who never reach PA and those who peak early
+
+#### Scenario: A drill in one group affects a later outcome
+- **WHEN** a controlled replay adds work in another group and a whole-season comparison also changes match selection or training quality
+- **THEN** the controlled report isolates the cost and pace effects under equal inputs, while the season report shows differences in exposure
+- **AND** unobserved causes stay unknown and a partial simulation cannot count as a complete comparison

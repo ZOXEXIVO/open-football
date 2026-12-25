@@ -62,7 +62,11 @@ impl StaffPool {
     /// their player-relationship map so the dangling references to their
     /// former squad don't accumulate. Caller is responsible for already
     /// having removed them from their previous team's `StaffCollection`.
-    pub fn admit(pool: &mut Vec<Staff>, mut staff: Staff, today: NaiveDate) {
+    pub fn admit(pool: &mut Vec<Staff>, staff: Staff, today: NaiveDate) {
+        pool.push(Self::released(staff, today));
+    }
+
+    fn released(mut staff: Staff, today: NaiveDate) -> Staff {
         staff.contract = None;
         // Wipe relations — they refer to the previous squad's player ids
         // which the pool member no longer has any line of sight to.
@@ -78,43 +82,57 @@ impl StaffPool {
             DateUtils::age(staff.birth_date, today),
             staff.job_satisfaction
         );
-        pool.push(staff);
+        staff
     }
 
-    /// Daily tick over every pool entry: decay satisfaction and retire the
-    /// over-the-hill ones. `O(N)` over the pool — the pool is small (a
-    /// few thousand globally at most), so a linear sweep per day is fine.
+    /// A season boundary releases entire coaching teams. Review large
+    /// pools in parallel and preserve pool order for tied manager searches.
     pub fn tick(pool: &mut Vec<Staff>, today: NaiveDate) -> Vec<Staff> {
-        pool.extract_if(.., |staff| {
-            let age = DateUtils::age(staff.birth_date, today);
+        if pool.len() < 2048 {
+            return pool
+                .extract_if(.., |staff| Self::review(staff, today))
+                .collect();
+        }
+        let retiring: Vec<_> = pool
+            .par_iter_mut()
+            .with_min_len(512)
+            .map(|staff| Self::review(staff, today))
+            .collect();
+        if !retiring.contains(&true) {
+            return Vec::new();
+        }
+        let mut decisions = retiring.into_iter();
+        pool.extract_if(.., |_| decisions.next().expect("one review per pool entry"))
+            .collect()
+    }
 
-            if age >= COACH_RETIREMENT_AGE {
+    fn review(staff: &mut Staff, today: NaiveDate) -> bool {
+        let age = DateUtils::age(staff.birth_date, today);
+
+        if age >= COACH_RETIREMENT_AGE {
+            debug!(
+                "Free-agent pool: retired staff id {} at age {}",
+                staff.id, age
+            );
+            return true;
+        }
+
+        if age >= 65 {
+            let years_unsigned = Self::entry_date(staff)
+                .map(|d| (today - d).num_days() / 365)
+                .unwrap_or(0);
+            if years_unsigned >= SOFT_RETIREMENT_YEARS_UNSIGNED {
                 debug!(
-                    "Free-agent pool: retired staff id {} at age {}",
-                    staff.id, age
+                    "Free-agent pool: soft-retired staff id {} (age {}, {}y unsigned)",
+                    staff.id, age, years_unsigned
                 );
                 return true;
             }
+        }
 
-            if age >= 65 {
-                let years_unsigned = Self::entry_date(staff)
-                    .map(|d| (today - d).num_days() / 365)
-                    .unwrap_or(0);
-                if years_unsigned >= SOFT_RETIREMENT_YEARS_UNSIGNED {
-                    debug!(
-                        "Free-agent pool: soft-retired staff id {} (age {}, {}y unsigned)",
-                        staff.id, age, years_unsigned
-                    );
-                    return true;
-                }
-            }
+        staff.job_satisfaction = (staff.job_satisfaction - JOB_SATISFACTION_DAILY_DECAY).max(0.0);
 
-            staff.job_satisfaction =
-                (staff.job_satisfaction - JOB_SATISFACTION_DAILY_DECAY).max(0.0);
-
-            false
-        })
-        .collect()
+        false
     }
 
     /// Sweep every team's `StaffCollection` and move fully-expired
@@ -157,7 +175,7 @@ impl StaffPool {
 
                         for id in expired_ids {
                             if let Some(staff) = team.staffs.take_by_id(id) {
-                                harvested.push(staff);
+                                harvested.push(Self::released(staff, today));
                             }
                         }
                     }
@@ -167,9 +185,7 @@ impl StaffPool {
             .collect();
 
         let n = harvested.len();
-        for staff in harvested {
-            StaffPool::admit(&mut data.free_agent_staff, staff, today);
-        }
+        data.free_agent_staff.extend(harvested);
         n
     }
 }
@@ -207,6 +223,28 @@ mod tests {
         assert!(pool[0].contract.is_none());
         assert_eq!(pool[0].fatigue, 0.0);
         assert_eq!(StaffPool::entry_date(&pool[0]), Some(today));
+    }
+
+    #[test]
+    fn a_large_pool_keeps_the_same_retirement_and_shortlist_order() {
+        let today = NaiveDate::from_ymd_opt(2030, 6, 1).unwrap();
+        let mut pool: Vec<_> = (0..4096)
+            .map(|id| make_staff(id, if id % 511 == 0 { 74 } else { 51 }, today))
+            .collect();
+        let mut expected = pool.clone();
+        let retirees: Vec<_> = expected
+            .extract_if(.., |s| StaffPool::review(s, today))
+            .collect();
+        let actual = StaffPool::tick(&mut pool, today);
+        let snapshot = |staff: &[Staff]| {
+            staff
+                .iter()
+                .map(|s| (s.id, s.job_satisfaction))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(snapshot(&pool), snapshot(&expected));
+        assert_eq!(snapshot(&actual), snapshot(&retirees));
+        assert!(StaffPool::tick(&mut pool, today).is_empty());
     }
 
     #[test]

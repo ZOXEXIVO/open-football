@@ -410,6 +410,19 @@ mod tests {
     }
 
     #[test]
+    fn graduation_preserves_development_shares() {
+        let date = NaiveDate::from_ymd_opt(2025, 7, 15).unwrap();
+        let mut academy = ClubAcademy::new(8);
+        let mut player = prospect(17, 64, 170, 12., 8200, date);
+        player.begin_development(date);
+        let balance = player.development.remaining().unwrap();
+        academy.players.add(player);
+        let mut graduate = academy.graduate_to_youth(date, 1).pop().unwrap();
+        graduate.seed_development(date.succ_opt().unwrap());
+        assert_eq!(graduate.development.remaining(), Some(balance));
+    }
+
+    #[test]
     fn graduation_produces_preferred_count_when_candidates_exist() {
         let date = NaiveDate::from_ymd_opt(2025, 7, 15).unwrap();
         let mut academy = ClubAcademy::new(8);

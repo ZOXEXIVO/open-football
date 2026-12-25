@@ -2,6 +2,7 @@ use crate::club::staff::perception::AbilityEstimator;
 use crate::country::CountryRegulations;
 use crate::transfers::pipeline::RecruitmentHorizon;
 use crate::{Club, Person, PlayerFieldPositionGroup, TeamType};
+use chrono::NaiveDate;
 
 /// The registration rules a buying club is bound by, in the shape the buy
 /// side needs them: what the league allows and whose passport is domestic.
@@ -95,7 +96,7 @@ impl ForeignSlotCount {
 ///
 /// Precomputed per (club, position group); `Copy` so the pure
 /// recruitment evaluators can carry it in their context structs.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SquadFitSnapshot {
     /// Main-squad average current ability — the listing sweep's yardstick.
     pub squad_avg_ability: u8,
@@ -157,79 +158,70 @@ impl SquadFitSnapshot {
     pub fn build(
         club: &Club,
         group: PlayerFieldPositionGroup,
-        date: chrono::NaiveDate,
+        date: NaiveDate,
         registration: SquadRegistrationLimits,
     ) -> Self {
-        let main = club.teams.iter().find(|t| t.team_type == TeamType::Main);
-        let (squad_avg_ability, quality_gap) = match main {
-            Some(team) => (
-                AbilityEstimator::squad_level(&team.players, date),
-                team.reputation.level().surplus_quality_gap(),
-            ),
-            None => (0, 0),
-        };
-
-        let group_cap = group.main_depth_cap();
-        let mut group_abilities: Vec<u8> = main
-            .map(|team| {
-                team.players
-                    .iter()
-                    .filter(|p| {
-                        p.position().position_group() == group
-                            && p.committed_departure().is_none_or(|end| end > date)
-                    })
-                    .map(|p| AbilityEstimator::level_on(p, date))
-                    .collect()
-            })
-            .unwrap_or_default();
-        group_abilities.sort_unstable_by(|a, b| b.cmp(a));
-
-        let group_size = group_abilities.len();
-        let group_cap_bar = if group_size >= group_cap {
-            group_abilities
-                .get(group_cap.saturating_sub(1))
-                .copied()
-                .unwrap_or(0)
-        } else {
-            0
-        };
-
-        // Development-band bodies at this group anywhere in the club —
-        // main, reserve or youth rosters alike. Loan-ins belong to another
-        // club and don't stock the desk.
-        let prospect_stock = club
-            .teams
-            .teams
-            .iter()
-            .flat_map(|t| t.players.players.iter())
-            .filter(|p| {
-                !p.is_on_loan()
-                    && p.committed_departure().is_none_or(|end| end > date)
-                    && p.position().position_group() == group
-                    && p.age(date) <= Self::PROSPECT_BAND_AGE_MAX
-            })
-            .count();
-        let prospect_desk_full = prospect_stock >= Self::prospect_stock_allowance(group);
-
-        // Foreigner slots left in the squad that would have to REGISTER
-        // him. Counts the main roster only: that is the list the quota
-        // applies to, and it is the list a signing lands on.
-        let foreign_slots_free = registration.count(club).free();
-
-        SquadFitSnapshot {
-            squad_avg_ability,
-            quality_gap,
-            group_size,
-            group_cap,
-            group_cap_bar,
-            prospect_desk_full,
-            foreign_slots_free,
-            club_country_id: registration.club_country_id,
-        }
+        Self::by_group(club, date, registration)[group.index()]
     }
 
-    /// Neutral snapshot for callers (and tests) that opt out of the fit
-    /// gate — every field zeroed, so [`Self::would_be_surplus`] never fires.
+    /// The club average and foreign quota apply across the formation.
+    /// Read each senior's ability once. Committed departures still count
+    /// towards today's average, but leave a place in their line.
+    pub(crate) fn by_group(
+        club: &Club,
+        date: NaiveDate,
+        registration: SquadRegistrationLimits,
+    ) -> [Self; PlayerFieldPositionGroup::COUNT] {
+        let mut levels: [Vec<u8>; PlayerFieldPositionGroup::COUNT] = Default::default();
+        let main = club.teams.iter().find(|t| t.team_type == TeamType::Main);
+        let quality_gap = main.map_or(0, |t| t.reputation.level().surplus_quality_gap());
+        let squad_avg_ability = AbilityEstimator::average_level(
+            main.into_iter()
+                .flat_map(|team| team.players.iter())
+                .map(|p| {
+                    let level = AbilityEstimator::level_on(p, date);
+                    if p.committed_departure().is_none_or(|end| end > date) {
+                        levels[p.position().position_group().index()].push(level);
+                    }
+                    level
+                }),
+        );
+        let mut prospects = [0usize; PlayerFieldPositionGroup::COUNT];
+        for p in club.teams.iter().flat_map(|t| t.players.iter()) {
+            if !p.is_on_loan()
+                && p.committed_departure().is_none_or(|end| end > date)
+                && p.age(date) <= Self::PROSPECT_BAND_AGE_MAX
+            {
+                prospects[p.position().position_group().index()] += 1;
+            }
+        }
+        let foreign_slots_free = registration.count(club).free();
+        PlayerFieldPositionGroup::ALL.map(|group| {
+            let group_cap = group.main_depth_cap();
+            let abilities = &mut levels[group.index()];
+            let group_size = abilities.len();
+            let group_cap_bar = if group_size >= group_cap {
+                abilities.sort_unstable_by(|a, b| b.cmp(a));
+                abilities[group_cap - 1]
+            } else {
+                0
+            };
+            Self {
+                squad_avg_ability,
+                quality_gap,
+                group_size,
+                group_cap,
+                group_cap_bar,
+                prospect_desk_full: prospects[group.index()]
+                    >= Self::prospect_stock_allowance(group),
+                foreign_slots_free,
+                club_country_id: registration.club_country_id,
+            }
+        })
+    }
+
+    /// Neutral snapshot for tests of other gates.
+    #[cfg(test)]
     pub fn disabled() -> Self {
         SquadFitSnapshot {
             squad_avg_ability: 0,
@@ -311,6 +303,61 @@ impl SquadFitSnapshot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_fit_preserves_individual_depth_quota_and_the_full_squad_average() {
+        use crate::club::player::statistics::TestDisplay;
+        use crate::transfers::tests::kit::{TestClub, TestDate, TestPlayer};
+        use crate::{PlayerClubContract, PlayerPositionType};
+        let day = TestDate::on(2030, 7, 1);
+        let mut players: Vec<_> = (1..=5)
+            .map(|id| {
+                let slot = if id == 5 {
+                    PlayerPositionType::Striker
+                } else {
+                    PlayerPositionType::Goalkeeper
+                };
+                let mut p = TestPlayer::new(id).age(19).position(slot).on(day).build();
+                TestDisplay::at_level(&mut p, day, 60 + id as u8 * 12);
+                p
+            })
+            .collect();
+        players[3].contract_loan = Some(PlayerClubContract::new_loan(8_000, day, 1, 10, 7));
+        let club = TestClub::new(1).players(players).build();
+        let registration = SquadRegistrationLimits {
+            club_country_id: 1,
+            foreign_player_limit: Some(3),
+        };
+        let groups = SquadFitSnapshot::by_group(&club, day, registration);
+        let team = club.teams.main().unwrap();
+        let average = AbilityEstimator::squad_level(&team.players, day);
+        let mut keepers = team
+            .players
+            .iter()
+            .filter(|p| p.position().is_goalkeeper() && !p.is_on_loan())
+            .map(|p| AbilityEstimator::level_on(p, day))
+            .collect::<Vec<_>>();
+        keepers.sort_unstable();
+        assert_eq!(keepers.len(), 3);
+        for group in PlayerFieldPositionGroup::ALL {
+            let fit = groups[group.index()];
+            assert_eq!(fit.squad_avg_ability, average);
+            assert_eq!(fit.foreign_slots_free, registration.count(&club).free());
+            assert_eq!(fit.group_cap, group.main_depth_cap());
+            if group == PlayerFieldPositionGroup::Goalkeeper {
+                assert_eq!(fit.group_size, 3);
+                assert_eq!(fit.group_cap_bar, keepers[0]);
+                assert!(fit.prospect_desk_full);
+            } else {
+                assert_eq!(
+                    fit.group_size,
+                    usize::from(group == PlayerFieldPositionGroup::Forward)
+                );
+                assert_eq!(fit.group_cap_bar, 0);
+                assert!(!fit.prospect_desk_full);
+            }
+        }
+    }
 
     fn snapshot(avg: u8, gap: i16, size: usize, cap: usize, bar: u8) -> SquadFitSnapshot {
         SquadFitSnapshot {

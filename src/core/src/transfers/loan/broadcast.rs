@@ -322,8 +322,8 @@ impl ListingBroadcast {
         // the parent's own tier, contradicting the preserved-entry
         // contract documented above.
         let mut keep_ids: Vec<u32> = Vec::new();
-        for listing in &country.transfer_market.listings {
-            if listing.listing_type != TransferListingType::Loan || !listing.status.is_open() {
+        for listing in country.transfer_market.listings.open() {
+            if listing.listing_type != TransferListingType::Loan {
                 continue;
             }
             // Never broadcast a synthetic row: the parent did not list this
@@ -1101,10 +1101,9 @@ impl ListingBroadcast {
         // every failed bid restarted the tier walk at the seller's own
         // level (contradicting the resume-where-it-left-off contract).
         let mut keep_ids: Vec<u32> = Vec::new();
-        for listing in &country.transfer_market.listings {
+        for listing in country.transfer_market.listings.open() {
             if listing.listing_type != TransferListingType::Transfer
                 || !listing.origin.is_genuine_sale()
-                || !listing.status.is_open()
             {
                 continue;
             }
@@ -1245,6 +1244,9 @@ impl ListingBroadcast {
         sellable: &[Sellable],
         in_negotiation: &FxHashSet<u32>,
     ) -> Vec<TransferPushAction> {
+        if sellable.is_empty() {
+            return Vec::new();
+        }
         let mut actions: Vec<TransferPushAction> = Vec::new();
         // One buyer must not be handed two same-group purchases in a
         // single broadcast tick — the actions aren't negotiations yet, so
@@ -1258,19 +1260,17 @@ impl ListingBroadcast {
         // move him straight back out. Built once here (the tier walk
         // below re-reads the same clubs for every listing) and keyed by
         // club id so the borrow stays read-only.
-        let broadcast_groups: FxHashSet<PlayerFieldPositionGroup> =
-            sellable.iter().map(|s| s.group).collect();
-        let mut fit_by_club_group: FxHashMap<(u32, PlayerFieldPositionGroup), SquadFitSnapshot> =
-            FxHashMap::default();
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
-        for club in &country.clubs {
-            for &group in &broadcast_groups {
-                fit_by_club_group.insert(
-                    (club.id, group),
-                    SquadFitSnapshot::build(club, group, date, registration),
-                );
-            }
-        }
+        let fit_by_club: FxHashMap<_, _> = country
+            .clubs
+            .par_iter()
+            .map(|club| {
+                (
+                    club.id,
+                    SquadFitSnapshot::by_group(club, date, registration),
+                )
+            })
+            .collect();
         for s in sellable {
             if in_negotiation.contains(&s.player_id) {
                 continue;
@@ -1374,14 +1374,12 @@ impl ListingBroadcast {
                 // squad with room for him: the release pass reads the
                 // depth cap and the squad average, and if those already
                 // say "surplus" then signing him only books the churn.
-                if fit_by_club_group
-                    .get(&(club.id, s.group))
-                    .is_some_and(|fit| {
-                        fit.would_be_surplus(s.ability, s.observable_ceiling, s.age)
+                if fit_by_club.get(&club.id).is_some_and(|fit| {
+                    let fit = fit[s.group.index()];
+                    fit.would_be_surplus(s.ability, s.observable_ceiling, s.age)
                         // A permanent signing still needs a registration slot.
                         || fit.would_be_unregistrable(s.nationality_country_id)
-                    })
-                {
+                }) {
                     continue;
                 }
                 let rep = team.reputation.world;

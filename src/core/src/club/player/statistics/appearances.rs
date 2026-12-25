@@ -112,7 +112,7 @@ impl AppearanceContext {
 }
 
 impl AppearanceEvidence {
-    fn senior_club(&self) -> bool {
+    pub(super) fn senior_club(&self) -> bool {
         self.context.competition != Some(AppearanceCompetition::Friendly)
             && !self.context.team_type.is_some_and(|kind| kind.is_youth())
     }
@@ -312,7 +312,9 @@ impl Player {
     /// Canonical competition slices in all spells. The rolled-up cup tally
     /// and the legacy copies of frozen seasons describe the same appearances.
     pub fn career_appearance_evidence(&self) -> impl Iterator<Item = &AppearanceEvidence> {
-        self.club_appearances(false).filter(|e| e.senior_club())
+        self.career_appearance_sources()
+            .flat_map(|records| records.iter())
+            .filter(|e| e.senior_club())
     }
 
     /// Includes the separate youth, friendly and international records a coach
@@ -356,12 +358,11 @@ impl Player {
             .filter_map(|slice| slice.appearances.as_ref())
     }
 
-    fn club_appearances(
+    pub(super) fn career_appearance_sources(
         &self,
-        include_friendly: bool,
-    ) -> impl Iterator<Item = &AppearanceEvidence> {
-        self.club_stat_slices(include_friendly)
-            .flat_map(PlayerStatistics::appearance_evidence)
+    ) -> impl Iterator<Item = &Arc<Vec<AppearanceEvidence>>> {
+        self.club_stat_slices(false)
+            .filter_map(|slice| slice.appearances.as_ref())
     }
 
     fn club_stat_slices(&self, include_friendly: bool) -> impl Iterator<Item = &PlayerStatistics> {

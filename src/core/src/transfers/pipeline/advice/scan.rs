@@ -1041,7 +1041,7 @@ impl<'a> ClubAdviceScan<'a> {
         p: &PlayerSnapshot,
         actions: &[RecommendationAction],
         need_picture: &BuyerNeedPicture,
-        buyer_fit_by_group: &FxHashMap<PlayerFieldPositionGroup, SquadFitSnapshot>,
+        buyer_fit_by_group: &[SquadFitSnapshot; PlayerFieldPositionGroup::COUNT],
         buyer_best_in_group: &FxHashMap<PlayerFieldPositionGroup, u8>,
     ) -> Option<f32> {
         let club = self.club;
@@ -1104,10 +1104,7 @@ impl<'a> ClubAdviceScan<'a> {
             // In-window listed-star sweep: only publicly
             // available players (Lst/Req/Unh, or Loa+breakout).
             form_discovery_mode: false,
-            fit: buyer_fit_by_group
-                .get(&judged_group)
-                .copied()
-                .unwrap_or_else(SquadFitSnapshot::disabled),
+            fit: buyer_fit_by_group[judged_group.index()],
         };
         match ListedTargetScreen::evaluate(&view, &ctx) {
             ListedTargetVerdict::Accept(score) => Some(score),
@@ -1117,23 +1114,12 @@ impl<'a> ClubAdviceScan<'a> {
 
     /// Per-group squad-fit projection at the buying club. Cached because the
     /// listed-star filter would otherwise re-scan the squad once per candidate.
-    fn buyer_fit_by_group(&self) -> FxHashMap<PlayerFieldPositionGroup, SquadFitSnapshot> {
+    fn buyer_fit_by_group(&self) -> [SquadFitSnapshot; PlayerFieldPositionGroup::COUNT] {
         let country = self.country;
         let club = self.club;
         let date = self.date;
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
-        // Per-group squad-fit projection at the buying club —
-        // cached so the filter doesn't re-scan the squad N times.
-        let buyer_fit_by_group: FxHashMap<PlayerFieldPositionGroup, SquadFitSnapshot> = [
-            PlayerFieldPositionGroup::Goalkeeper,
-            PlayerFieldPositionGroup::Defender,
-            PlayerFieldPositionGroup::Midfielder,
-            PlayerFieldPositionGroup::Forward,
-        ]
-        .into_iter()
-        .map(|g| (g, SquadFitSnapshot::build(club, g, date, registration)))
-        .collect();
-        buyer_fit_by_group
+        SquadFitSnapshot::by_group(club, date, registration)
     }
 
     /// Per-group best current ability at the buying club — the bar a listed

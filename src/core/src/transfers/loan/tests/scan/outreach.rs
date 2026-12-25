@@ -315,6 +315,10 @@ impl Outreach {
     }
 
     fn scan_market(data: &mut SimulatorData, day: NaiveDate, familiar: bool) {
+        Self::scan_pool(data, day, familiar, 0);
+    }
+
+    fn scan_pool(data: &mut SimulatorData, day: NaiveDate, familiar: bool, extra: u32) {
         use crate::transfers::market::knowledge::PlacementReachIndex;
         use crate::transfers::market::map::CorridorWeight;
         use crate::transfers::scouting::ScoutingPass;
@@ -331,10 +335,15 @@ impl Outreach {
         });
         data.rebuild_market_map();
         let map = data.market_map.clone();
-        let world = ScoutingPass::collect_player_pool(data.country(1).unwrap(), day, true);
-        let offer = world.iter().find(|p| p.player_id == 200).unwrap();
+        let mut world = ScoutingPass::collect_player_pool(data.country(1).unwrap(), day, true);
+        let offer = world.iter().find(|p| p.player_id == 200).unwrap().clone();
         assert_eq!(offer.observable_level, 0);
         assert!(offer.placement.is_some() && offer.is_loan_listed);
+        world.extend((0..extra).map(|id| {
+            let mut other = offer.clone();
+            other.player_id = 1000 + id;
+            other
+        }));
         let index = WorldPoolIndex::build(&world);
         let country = data.country_mut(2).unwrap();
         let mut scout = StaffStub::build();
@@ -450,31 +459,65 @@ fn a_local_club_can_scout_a_free_upgrade_without_a_request_or_a_foreign_network(
     }
 }
 
+impl Outreach {
+    fn unfamiliar(stream: u32) -> (SimulatorData, NaiveDate) {
+        let (mut data, day) = Outreach::abroad(false, true, 20_000.);
+        let source = data.club(1).unwrap();
+        assert_eq!(source.loan_placements.knowledge(2, day), 0.);
+        let player = data.player_mut(200).unwrap();
+        player.country_id = 3;
+        player.statistics = Default::default();
+        let country = data.country_mut(2).unwrap();
+        country.code = "be".into();
+        let team = country.clubs[0].teams.main_mut().unwrap();
+        let positions = *team.tactics().positions();
+        let rest = positions
+            .iter()
+            .filter(|&&s| s != PlayerPositionType::DefenderRight);
+        for (p, &position) in team.players.players.iter_mut().zip(rest) {
+            p.positions.positions[0].position = position;
+            p.statistics = Default::default();
+            TestDisplay::at_level(p, day, 85);
+        }
+        country.transfer_market.next_negotiation_id = stream;
+        (data, day)
+    }
+}
+
+#[test]
+fn a_large_foreign_shortlist_asks_the_same_questions_with_one_or_many_workers() {
+    use rayon::ThreadPoolBuilder;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let replay = |workers| {
+        ThreadPoolBuilder::new()
+            .num_threads(workers)
+            .build()
+            .unwrap()
+            .install(|| {
+                RandomEngine::with_country_stream(7, || {
+                    let (mut data, day) = Outreach::unfamiliar(7);
+                    Outreach::scan_pool(&mut data, day, true, 4200);
+                    let plan = &data.club(2).unwrap().transfer_plan;
+                    let questions: Vec<_> = plan
+                        .loan_enquiries
+                        .iter()
+                        .map(|q| (q.player, q.request, q.rank()))
+                        .collect();
+                    assert!(!questions.is_empty());
+                    (questions, RandomEngine::gen_f64())
+                })
+            })
+    };
+    assert_eq!(replay(1), replay(4));
+}
+
 #[test]
 fn an_unfamiliar_borrower_can_request_one_specific_job_without_opening_the_country() {
     let _seed = RandomEngine::hold_seed_for_test(17);
     let mut signed = false;
     for stream in [7, 17, 29, 43, 61, 89, 107, 120] {
         RandomEngine::with_country_stream(stream, || {
-            let (mut data, day) = Outreach::abroad(false, true, 20_000.);
-            let source = data.club(1).unwrap();
-            assert_eq!(source.loan_placements.knowledge(2, day), 0.);
-            let player = data.player_mut(200).unwrap();
-            player.country_id = 3;
-            player.statistics = Default::default();
-            let country = data.country_mut(2).unwrap();
-            country.code = "be".into();
-            let team = country.clubs[0].teams.main_mut().unwrap();
-            let positions = *team.tactics().positions();
-            let rest = positions
-                .iter()
-                .filter(|&&s| s != PlayerPositionType::DefenderRight);
-            for (p, &position) in team.players.players.iter_mut().zip(rest) {
-                p.positions.positions[0].position = position;
-                p.statistics = Default::default();
-                TestDisplay::at_level(p, day, 85);
-            }
-            country.transfer_market.next_negotiation_id = stream as u32;
+            let (mut data, day) = Outreach::unfamiliar(stream as u32);
             Outreach::scan_opening(&mut data, day);
             let country = data.country(2).unwrap();
             let questions = &country.clubs[0].transfer_plan.loan_enquiries;
@@ -1225,7 +1268,7 @@ fn booking_a_visit_invalidates_another_projection_for_the_same_pair() {
     round.prepare(&data, day, [(1, 2)].into_iter());
     round.prepare_contacts(&data, day);
     let mut offer = Invitation::new(&data, 1, 200, day).unwrap();
-    offer.project(&data, &round, 1, 2, visit.fee);
+    offer.project(&data, &round, 1, 2, visit.fee, None);
     assert_eq!(
         offer.send(&mut data, 1, 2, Some(visit.fee), 0, &mut round),
         Reply::Booked
@@ -1235,6 +1278,70 @@ fn booking_a_visit_invalidates_another_projection_for_the_same_pair() {
         Reply::Skipped("existing_lead")
     );
     assert_eq!(data.club(2).unwrap().transfer_plan.loan_visits.len(), 1);
+}
+
+#[test]
+fn a_reserved_shirt_invalidates_a_second_report_from_the_same_morning() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    RandomEngine::with_country_stream(7, || {
+        let (mut data, _) = Outreach::third_division();
+        let plan = &mut data.club_mut(2).unwrap().transfer_plan;
+        let visit = plan.loan_visits[0].clone();
+        let day = visit.scheduled + Duration::days(1);
+        // Both reports pass the initial check. The first opens negotiations
+        // and the live market must close the other before restoring it.
+        plan.loan_visits.push(visit.clone());
+        let p = data.club_mut(1).unwrap().teams.teams[1]
+            .players
+            .find_mut(200)
+            .unwrap();
+        visit.deliver_for_test(p, 12.0);
+        Outreach::review(&mut data, day);
+        let market = &data.country(1).unwrap().transfer_market;
+        assert!(market.has_active_negotiation_for(200, 2));
+        let visits = &data.club(2).unwrap().transfer_plan.loan_visits;
+        assert_eq!(visits.len(), 1);
+        assert!(visits[0].answered);
+    });
+}
+
+#[test]
+fn concurrent_searches_respect_the_last_slot_in_the_same_order_across_workers() {
+    use rayon::ThreadPoolBuilder;
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let replay = |threads| {
+        ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(|| {
+                RandomEngine::with_country_stream(7, || {
+                    let day = Fx::monday();
+                    let mut data = Outreach::world(7);
+                    Outreach::approve(&mut data, day);
+                    Outreach::publish(&mut data, day);
+                    for club in &mut data.country_mut(1).unwrap().clubs {
+                        club.transfer_plan.max_concurrent_negotiations = 1;
+                    }
+                    Outreach::review(&mut data, day);
+                    let mut talks: Vec<_> = data
+                        .country(1)
+                        .unwrap()
+                        .transfer_market
+                        .negotiations
+                        .values()
+                        .map(|n| (n.player_id, n.buying_club_id))
+                        .collect();
+                    talks.sort_unstable();
+                    assert_eq!(talks.len(), 2);
+                    assert_ne!(talks[0].1, talks[1].1);
+                    let plan = &data.club(1).unwrap().transfer_plan;
+                    assert_eq!(plan.placement_searches[&201].last_contact(talks[0].1), None);
+                    talks
+                })
+            })
+    };
+    assert_eq!(replay(1), replay(4));
 }
 
 #[test]

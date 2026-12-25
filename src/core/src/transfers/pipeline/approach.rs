@@ -2320,8 +2320,8 @@ impl ApproachPass {
             })
             .filter(|(pid, _)| signed.contains(pid))
             .collect();
-        for listing in country.transfer_market.listings.iter_mut() {
-            if signed.contains(&listing.player_id) && listing.status.is_open() {
+        for listing in country.transfer_market.listings.open_mut() {
+            if signed.contains(&listing.player_id) {
                 let is_new_owners_loan_listing = listing.listing_type == TransferListingType::Loan
                     && own_loan_listing_pairs.contains(&(listing.player_id, listing.club_id));
                 if !is_new_owners_loan_listing {

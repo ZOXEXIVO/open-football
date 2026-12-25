@@ -178,7 +178,7 @@ impl Player {
                 * prices[i]
                 / mean_price;
         }
-        self.grow(&work, date, Some(prices));
+        self.grow(&work, date, Some(football.slot));
     }
 }
 

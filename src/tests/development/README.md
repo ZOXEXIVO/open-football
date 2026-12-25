@@ -2,6 +2,128 @@
 
 See [the calibration and season results](results.md) for before-and-after comparisons. The Rust tests below generate raw observations. The published results include summaries calculated separately. The project keeps the raw-data instructions and the comparison methods.
 
+## Replaying a lower-division goalkeeper career
+
+[The goalkeeper comparison](results.md#goalkeeper-development-on-loan) uses the frozen country 776 opening for Raffaele Huli, checked in as `career_tests/huli.json`. His public history supplies the appearances and average ratings. The test approximates each appearance with a full start, evenly spaced across the ordinary calendar. Coaching, opposition strength, facilities, match dates and minutes are controlled inputs. No historical training log is available from the public profile.
+
+```powershell
+cargo test -p core --profile fast --features match-stub --lib -- club::player::development::career_tests::balance::keepers:: --nocapture --test-threads=1
+```
+
+For the five-panel check use the latest core test runner, called `keeper-core.exe` here. Reuse the reference inputs from [the group comparison](#replaying-separate-potential-and-judgement). A test process reads one country and uses its opening seed. Keep the executable, reports and related hidden values local.
+
+```powershell
+$env:RAYON_NUM_THREADS = '14'
+foreach ($id in 764,765,771,776,798) {
+    $env:SKILL_OPENINGS = "$base/reference-$id/openings.jsonl"
+    $out = "$base/keeper-$id-loans.txt"
+    if (Test-Path $out) { throw "Existing report $out" }
+    & "$base/keeper-core.exe" keeper_loan_table --ignored --nocapture --test-threads=1 |
+        Set-Content -Encoding ascii $out
+    if ($LASTEXITCODE) { throw "Failed panel $id" }
+}
+$env:SKILL_OPENINGS = $null
+$env:RAYON_NUM_THREADS = $null
+```
+
+Join rows by country, ID, treatment and anniversary. `craft` sums signed gains from the 13 keeper attributes and `judgement` sums the eight football judgement gains. `visible` counts keeper skills that crossed at least one whole rating. All three compare against the original opening. Subtract consecutive readings for a single season's raw gain. Compare each keeper with his own training-only and better-supported copies before counting wins. Use the same opening, career, prescribed and season commands below with `keeper` as the model name for the latest build.
+
+For season comparisons include non-generated keepers with a club at both anniversaries and at least 1,800 senior minutes in the intervening year. The young subgroup is aged 17–22 with scored CA below PA on the first date. Require at least one sampled week on loan for the loan subgroup. The minutes cover the whole season and may include other clubs. Pair only records qualifying in both builds by scope, date, ID, age, position and PA. For each record sum the signed changes in the 13 keeper skills and the eight judgement skills separately. Count a visible keeper improvement once if any of the 13 ratings crosses upwards through an integer. Retain players whose ratings decline, and report players with no remaining keeper allocation separately.
+
+## Replaying separate potential and judgement
+
+[The comparison](results.md#separate-potential-and-judgement-through-experience) uses three pairs of application and core test executables. Use a fresh directory as `$base`. Save test binaries as `$base/<name>.exe` and `$base/<name>-core.exe`. Build from the repository root with the same embedded database for each version. The first command builds the application census and the second builds the career runner. Select the test artifact's `executable` from the Cargo JSON. A different toolchain can change the binary fingerprint.
+
+```powershell
+cargo test --profile fast --features match-stub --bin open_football --no-run --message-format=json-render-diagnostics
+cargo test --profile fast --features match-stub -p core --lib --no-run --message-format=json-render-diagnostics
+```
+
+- `reference` uses production code at `346c9f070` with the fixed judgement selection and summary in `career_tests/balance.rs` and `career_tests/milestones.rs`. Keep that test instrumentation independent of the later group balances. When using the original uninstrumented career reports, derive the reference selection from opening position weights and targets as below. Keep one row per starter with `id`, `role` and `judgement` (an array of index and target pairs).
+- `groups` uses the independent shares and pace. Use the original match access for judgement by retaining the input limit in `Strengths::experienced` in the comparison checkout. The measured intermediate build predates that method.
+- `final` labels the earlier comparison with the judgement adjustment, before keeper relief. To reconstruct that intermediate model omit the call to `keeper_limit` in the comparison checkout. The latest model is `keeper`. All comparisons here are simulations. The player page is a separate save.
+
+Follow [the opening procedure](#reproducing-the-attribute-profile-comparison) with names `reference`, `groups` and `final`. Save each zero-day world to `$base/$model-opening`. Leave `SKILL_REFERENCE` unset. Supply the archived `profiles-497c72303/base-$id` folder as `SKILL_PANEL` for **each** paired run. Save the output in `$base/$model-$id`. Verify identity and opening fields by ID, including position, ratings, bank, timing and PA. Keep the historical `curves/measure-$id/panel.txt` selection for the separate [prescribed drills](#judgement-mentoring-and-peak-age). Without those older panels label a newly selected cohort separately.
+
+### Ordinary careers and a single-player check
+
+Use the revised cases from the reference world, the original checked-in cases and five reference panels as separate inputs. No case is added to a country total. Each later build takes the reference key list from the starter in the matching report. These JSON lines contain hidden diagnostic values. Keep them out of public player responses.
+
+```powershell
+$env:RAYON_NUM_THREADS = '14'
+$env:SKILL_PANEL = $null
+foreach ($model in 'reference','groups','final') {
+    foreach ($id in 'cases','original',764,765,771,776,798) {
+        $env:SKILL_OPENINGS = switch ($id) {
+            'cases' { "$base/reference-opening/cases.jsonl" }
+            'original' { 'src/core/src/club/player/development/career_tests/reported.jsonl' }
+            default { "$base/reference-$id/openings.jsonl" }
+        }
+        $env:SKILL_JUDGEMENT = if ($model -ne 'reference') { "$base/reference-$id-ordinary.jsonl" }
+        $out = "$base/$model-$id-ordinary"
+        $env:SKILL_MILESTONES = "$out.jsonl"
+        if (Test-Path $env:SKILL_MILESTONES) { throw "Existing report $out" }
+        & "$base/$model-core.exe" ordinary_balance_table --ignored --nocapture --test-threads=1 |
+            Set-Content -Encoding ascii "$out.txt"
+        if ($LASTEXITCODE) { throw "Career failed for $out" }
+    }
+}
+$env:SKILL_JUDGEMENT = $null
+$env:SKILL_OPENINGS = 'src/core/src/club/player/development/career_tests/raipan.json'
+$env:SKILL_MILESTONES = "$base/case-check.jsonl"
+if (Test-Path $env:SKILL_MILESTONES) { throw 'Existing case' }
+& "$base/final-core.exe" ordinary_balance_table --ignored --nocapture --test-threads=1
+if ($LASTEXITCODE) { throw 'Case failed' }
+$env:SKILL_OPENINGS = $null
+$env:SKILL_MILESTONES = $null
+$env:RAYON_NUM_THREADS = $null
+```
+
+The revised Raipan check can also run alone using the final core binary and `raipan.json`. To verify both that case and the reference selection from the preceding commands, run the following in PowerShell with Python 3. The `keys` field uses weights strictly above the mean of positive opening position weights. Average raw changes per player before taking the median. Preserve zero gains and report missing years separately.
+
+```powershell
+@'
+from pathlib import Path
+from statistics import median, mean
+from collections import defaultdict
+import json, sys
+
+base = Path(sys.argv[1])
+groups = defaultdict(list)
+seen = set()
+for country in (764, 765, 771, 776, 798):
+    for line in open(base / f"reference-{country}-ordinary.jsonl"):
+        if '"role":"Starter"' not in line:
+            continue
+        p = json.loads(line)
+        assert p["id"] not in seen
+        seen.add(p["id"])
+        keys = [i for i in p["keys"] if i in (15, 17, 18, 19, 23, 24, 25, 26)
+                and 0 < p["opening"][i] < 9
+                and 0 < p["targets"][i] - p["opening"][i] <= 1]
+        assert keys == [i for i, target in p["judgement"]]
+        if keys:
+            gains = p["years"]["4"]["gain"]
+            groups[p["position"] == "Goalkeeper"].append(
+                (len(keys), mean(gains[i] for i in keys)))
+assert len(seen) == 7553
+for keeper, rows in groups.items():
+    counts, means = zip(*rows)
+    print(keeper, len(rows), sum(counts), round(median(means), 4))
+for line in open(base / "case-check.jsonl"):
+    p = json.loads(line)
+    if p["role"] == "Starter":
+        print(p["id"], p["official"], *[round(p["years"]["4"]["gain"][i], 4)
+                                         for i in (23, 19, 2)])
+'@ | python -B - $base
+```
+
+- A `judgement` text row gives country, ID, position, role, anniversary, count and mean gain. In the JSON, `judgement` fixes the original target for each selected index. Each anniversary has its own `targets`, `training`, `matches`, signed raw `gain`, whole-rating `displayed` change and optional `judgement_mean`. An empty selection has no mean. `Unused` still trains. Official minutes exclude friendlies.
+- `groups` and `pace` give remaining ability and available pace at the reading in unrounded CA units. Read each array in order of outfield technique, goalkeeping, judgement, other mental attributes, explosive attributes, then strength and stamina. A missing field or null is unknown. The five maturation families in `sources.txt` still measure signed skill points. Match readiness is condition.
+- Repeat [the peak runs](#separate-openings-from-learning) for all three models with `SKILL_RATINGS=1`, `SKILL_LOW_START=1` and fresh `SKILL_MILESTONES` files. Use seed 17 and then 43 with varied timing. Pair `ratings` and `reserves` by ID, PA, path and age. Difference the two ages for each player before taking medians. Keep misses in the denominator of PA attainment. Repeat [the three remaining tables and matched seasons](#matched-seasons-for-the-attribute-profile-comparison) with `final` in place of `combined`. Clear all replay variables before running the censuses.
+- For a short observation check use the same country, seed and ten days twice, with `SKILL_MODE=annual` and then `detail`. In the second process set `SKILL_TRACE=929773,2000545054,12095603,12094900,27025520` for country 764 and seed 17. Compare `players.txt`, `stints.txt`, `balances.txt`, `sources.txt` and the printed decision signature. Clear `SKILL_TRACE` before longer runs.
+- Read `events.txt` by source and group. Compare opening, primary and played positions. The usable amount reflects current prices. Compare requested cost with available pace, lifetime room and the PA check. A key may have several reasons separated by `+`. Raw movement can include restoration, while only new highs incur cost. A question mark means no observation or no applicable stage. Annual balances alone cannot identify the cause of an individual stall.
+
 ## Reproducing the attribute profile comparison
 
 Run each ignored test in a separate process. Keep the same database, date and test instrumentation throughout. Use fresh output names. The [measured comparison](results.md#attribute-profiles-on-1-august-2026) started at `497c72303`. For the instrumented baseline use the original `SkillBlueprint::fitted` and set `SkillAgeProfile.technical_taper` to zero for all ages in the test checkout. For generation alone restore the age-dependent taper. Preserve each application's test executable as `base.exe` and `gen.exe` in the output directory. With both changes enabled save `combined.exe`. Use the build commands and executable discovery in [the panel procedure](#freeze-the-openings-and-replay-the-daily-calendar). Save the core test executables for the original and revised development as `base-core.exe` and `combined-core.exe`. Build the core comparison with `cargo test -p core --profile fast --features match-stub --lib -- career_tests::milestones::` so the comparison uses the same feature set on both sides.

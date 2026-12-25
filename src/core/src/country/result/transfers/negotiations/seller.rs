@@ -6,7 +6,13 @@ use crate::transfers::loan::LoanValuation;
 use crate::utils::random::engine::RandomEngine;
 use crate::world::SimulatorData;
 use chrono::Datelike;
-use rustc_hash::FxHashMap;
+use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+struct SellerReview {
+    deal: NegotiationData,
+    cover: Option<SellerCover>,
+}
 
 impl NegotiationPass {
     /// Fee agreements can commit a seller in more than one buyer country. Resolve
@@ -15,27 +21,33 @@ impl NegotiationPass {
         Self::refresh_loan_fees(world, date);
         let mut committed: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
         let rounds = Self::seller_fee_rounds(world, date, &mut committed);
+        let reviews: Vec<_> = rounds
+            .par_iter()
+            .map(|&(buyer, id)| Self::seller_review(world, buyer, id, date, &committed))
+            .collect();
+        let mut changed = FxHashSet::default();
         let mut signals = Vec::new();
-        for (buyer, id) in rounds {
-            let Some(mut deal) = world
-                .country(buyer)
-                .and_then(|c| Self::negotiation_data(c, id))
-            else {
+        for ((buyer, id), review) in rounds.into_iter().zip(reviews) {
+            let Some(mut review) = review else {
                 continue;
             };
+            // Both clubs can have other business in earlier rounds. Re-read
+            // affected deals, including any cancellation and reserved cover.
+            if changed.contains(&review.deal.selling_club_id)
+                || changed.contains(&review.deal.buying_club_id)
+            {
+                let Some(live) = Self::seller_review(world, buyer, id, date, &committed) else {
+                    continue;
+                };
+                review = live;
+            }
+            let SellerReview { deal, cover } = review;
             let seller_id = deal.selling_club_id;
+            changed.extend([seller_id, deal.buying_club_id]);
             let player = deal.player_id;
             let NegotiationPhase::ClubNegotiation { round, .. } = deal.phase else {
                 continue;
             };
-            let cover = Self::refresh_seller(
-                world,
-                buyer,
-                &mut deal,
-                id,
-                date,
-                committed.get(&seller_id).map_or(&[], Vec::as_slice),
-            );
             let Some(country) = world.country_mut(buyer) else {
                 continue;
             };
@@ -81,27 +93,7 @@ impl NegotiationPass {
             n.foreign_seller_cover = Some(cover);
             n.foreign_seller_importance = deal.foreign_seller_importance;
             if matches!(n.phase, NegotiationPhase::PersonalTerms { .. }) {
-                n.seller_agreement = Some(if cover.release_clause {
-                    SellerAgreement::ReleaseClause
-                } else if cover.board_mandated {
-                    SellerAgreement::BoardMandate
-                } else if cover.forced {
-                    SellerAgreement::RequestedMove
-                } else if cover.first_choice && !cover.viable_route {
-                    SellerAgreement::ExceptionalFee
-                } else if cover.marketed
-                    || deal
-                        .listing_origin
-                        .is_some_and(|origin| origin.is_genuine_sale())
-                {
-                    SellerAgreement::Marketed
-                } else if cover.viable_route {
-                    SellerAgreement::Covered
-                } else if cover.first_choice {
-                    SellerAgreement::ExceptionalFee
-                } else {
-                    SellerAgreement::SquadDepth
-                });
+                n.seller_agreement = Some(Self::agreement(&deal, cover));
                 let reserved = committed.entry(seller_id).or_default();
                 reserved.push(player);
                 reserved.extend(cover.replacement);
@@ -111,34 +103,84 @@ impl NegotiationPass {
         TransferTick::deliver_pending_player_signals(world, &signals);
     }
 
+    fn seller_review(
+        world: &SimulatorData,
+        buyer: u32,
+        id: u32,
+        date: NaiveDate,
+        committed: &FxHashMap<u32, Vec<u32>>,
+    ) -> Option<SellerReview> {
+        let mut deal = Self::negotiation_data(world.country(buyer)?, id)?;
+        let reserved = committed
+            .get(&deal.selling_club_id)
+            .map_or(&[][..], Vec::as_slice);
+        let cover = Self::refresh_seller(world, buyer, &mut deal, id, date, reserved);
+        Some(SellerReview { deal, cover })
+    }
+
+    fn agreement(deal: &NegotiationData, cover: SellerCover) -> SellerAgreement {
+        if cover.release_clause {
+            SellerAgreement::ReleaseClause
+        } else if cover.board_mandated {
+            SellerAgreement::BoardMandate
+        } else if cover.forced {
+            SellerAgreement::RequestedMove
+        } else if cover.first_choice && !cover.viable_route {
+            SellerAgreement::ExceptionalFee
+        } else if cover.marketed
+            || deal
+                .listing_origin
+                .is_some_and(|origin| origin.is_genuine_sale())
+        {
+            SellerAgreement::Marketed
+        } else if cover.viable_route {
+            SellerAgreement::Covered
+        } else if cover.first_choice {
+            SellerAgreement::ExceptionalFee
+        } else {
+            SellerAgreement::SquadDepth
+        }
+    }
+
     /// The player may be registered in a third country. Reassess before
     /// either seller phase, leaving personal terms and signed prices alone.
     fn refresh_loan_fees(world: &mut SimulatorData, date: NaiveDate) {
-        let mut pending = Vec::new();
-        for c in world.continents.iter().flat_map(|c| &c.countries) {
-            for n in c.transfer_market.negotiations.values() {
-                let Some(purchase) = n.after_loan.as_deref() else {
-                    continue;
-                };
-                if !n.is_phase_ready(date)
-                    || !matches!(
-                        n.phase,
-                        NegotiationPhase::InitialApproach { .. }
-                            | NegotiationPhase::ClubNegotiation { .. }
-                    )
-                {
-                    continue;
-                }
-                let spell = purchase.id.spell;
-                let valuation = world.player_with_team(n.player_id).and_then(|(p, team)| {
-                    if team.club_id != spell.borrower || spell.owner != Some(n.selling_club_id) {
-                        return None;
-                    }
-                    LoanValuation::read(p, spell, date)
-                });
-                pending.push((c.id, n.id, valuation));
-            }
-        }
+        let snapshot = &*world;
+        let pending: Vec<_> = snapshot
+            .continents
+            .par_iter()
+            .flat_map(|area| area.countries.par_iter())
+            .flat_map_iter(|c| {
+                c.transfer_market
+                    .negotiations
+                    .values()
+                    .filter_map(move |n| {
+                        let purchase = n.after_loan.as_deref()?;
+                        if !n.is_phase_ready(date)
+                            || !matches!(
+                                n.phase,
+                                NegotiationPhase::InitialApproach { .. }
+                                    | NegotiationPhase::ClubNegotiation { .. }
+                            )
+                        {
+                            return None;
+                        }
+                        let spell = purchase.id.spell;
+                        let valuation =
+                            snapshot
+                                .player_with_team(n.player_id)
+                                .and_then(|(p, team)| {
+                                    if team.club_id != spell.borrower
+                                        || spell.owner != Some(n.selling_club_id)
+                                    {
+                                        return None;
+                                    }
+                                    LoanValuation::read(p, spell, date)
+                                });
+                        Some((c.id, n.id, valuation))
+                    })
+            })
+            .collect();
         for (country, id, value) in pending {
             if let Some(talk) = world
                 .country_mut(country)
@@ -154,37 +196,54 @@ impl NegotiationPass {
         date: NaiveDate,
         committed: &mut FxHashMap<u32, Vec<u32>>,
     ) -> Vec<(u32, u32)> {
-        let mut rounds = Vec::new();
-        for country in world.continents.iter().flat_map(|c| &c.countries) {
-            for n in country
-                .transfer_market
-                .negotiations
-                .values()
-                .filter(|n| n.reserves_arrival())
-            {
-                if matches!(
-                    n.phase,
-                    NegotiationPhase::PersonalTerms { .. }
-                        | NegotiationPhase::MedicalAndFinalization { .. }
-                ) {
-                    let reserved = committed.entry(n.selling_club_id).or_default();
-                    if !reserved.contains(&n.player_id) {
-                        reserved.push(n.player_id);
-                        if !n.must_accept_fee() {
-                            reserved.extend(n.foreign_seller_cover.and_then(|c| c.replacement));
-                        }
+        let orders: Vec<_> = world
+            .continents
+            .par_iter()
+            .flat_map(|area| area.countries.par_iter())
+            .map(|country| {
+                let mut reservations = Vec::new();
+                for n in country
+                    .transfer_market
+                    .negotiations
+                    .values()
+                    .filter(|n| n.reserves_arrival())
+                {
+                    if matches!(
+                        n.phase,
+                        NegotiationPhase::PersonalTerms { .. }
+                            | NegotiationPhase::MedicalAndFinalization { .. }
+                    ) {
+                        let cover = n.foreign_seller_cover.filter(|_| !n.must_accept_fee());
+                        reservations.push((
+                            n.selling_club_id,
+                            n.player_id,
+                            cover.and_then(|c| c.replacement),
+                        ));
                     }
                 }
-            }
-            for id in SellerBidOrdering::order(country, date) {
-                let n = &country.transfer_market.negotiations[&id];
-                if !n.is_loan
-                    && n.selling_club_id != 0
-                    && matches!(n.phase, NegotiationPhase::ClubNegotiation { .. })
-                {
-                    rounds.push((country.id, id));
+                let mut rounds = Vec::new();
+                for id in SellerBidOrdering::order(country, date) {
+                    let n = &country.transfer_market.negotiations[&id];
+                    if !n.is_loan
+                        && n.selling_club_id != 0
+                        && matches!(n.phase, NegotiationPhase::ClubNegotiation { .. })
+                    {
+                        rounds.push((country.id, id));
+                    }
+                }
+                (reservations, rounds)
+            })
+            .collect();
+        let mut rounds = Vec::new();
+        for (reservations, bids) in orders {
+            for (seller, player, replacement) in reservations {
+                let reserved = committed.entry(seller).or_default();
+                if !reserved.contains(&player) {
+                    reserved.push(player);
+                    reserved.extend(replacement);
                 }
             }
+            rounds.extend(bids);
         }
         rounds
     }

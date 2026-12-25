@@ -1,3 +1,4 @@
+mod appointments;
 mod clubs;
 mod countries;
 mod leagues;
@@ -16,6 +17,7 @@ use chrono::NaiveDateTime;
 use core::competitions::GlobalCompetitions;
 use core::context::NaiveTime;
 use core::continent::Continent;
+use core::transfers::scouting::desk::StaffIdSequence;
 use core::{CompetitionScope, NationalCompetitionConfig, PlayerIdSequence, SimulatorData};
 use rayon::prelude::*;
 
@@ -23,6 +25,10 @@ pub struct DatabaseGenerator;
 
 impl DatabaseGenerator {
     pub fn generate(data: &DatabaseEntity) -> SimulatorData {
+        if let Some(maximum) = data.staff_odb.max_staff_id() {
+            StaffIdSequence::seed(maximum);
+        }
+
         // Seed the procedural id sequence past every ODB-supplied player
         // id so generated players for non-ODB clubs cannot collide with
         // the hand-curated records in `players.odb`. Both the database

@@ -32,6 +32,34 @@ impl Lessons {
 }
 
 #[test]
+fn mentor_losses_and_restoration_do_not_recharge_the_same_high() {
+    use crate::club::player::development::DevelopmentGroup;
+    let date = d(2026, 3, 1);
+    let mut p = Lessons::player(10.);
+    p.positions.positions[0].position = PlayerPositionType::DefenderCenter;
+    p.draw_blueprint(date);
+    let before = p.development.remaining().unwrap();
+    p.on_mentored(&Lessons::from(18.), date);
+    let after = p.development.remaining().unwrap();
+    for g in DevelopmentGroup::ALL {
+        let i = g as usize;
+        if g == DevelopmentGroup::OtherMental {
+            assert!(after[i] < before[i]);
+        } else {
+            assert_eq!(after[i], before[i]);
+        }
+    }
+    for _ in 0..4 {
+        p.on_mentored(&Lessons::from(5.), date);
+        p.on_mentored(&Lessons::from(18.), date);
+        assert_eq!(p.development.remaining(), Some(after));
+    }
+    let record = p.development.ledger.this_season();
+    assert_eq!(record.minutes(), 0.);
+    assert!((record.by_source(GrowthSource::Mentoring) - 0.02).abs() < 0.0001);
+}
+
+#[test]
 fn signed_mentoring_is_bounded_and_separate_from_work() {
     let date = d(2026, 6, 30);
     let mut p = Lessons::player(10.);

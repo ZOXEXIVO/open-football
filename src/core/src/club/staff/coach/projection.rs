@@ -1,3 +1,4 @@
+use super::chart::SquadReadings;
 use super::{
     PlanFloor, PlanFloorKind, ShareClimate, ShirtCandidate, ShirtDepth, ShirtShares,
     SquadDepthChart,
@@ -67,8 +68,8 @@ pub struct BorrowerPlayingTime {
 }
 
 /// Days from the squad reading during which the promised share is already occupied.
-pub(crate) struct ShirtReservation<'a> {
-    pub role: &'a BorrowerPlayingTime,
+pub(crate) struct ShirtReservation {
+    pub role: BorrowerPlayingTime,
     pub days: Range<u16>,
 }
 
@@ -95,7 +96,7 @@ impl BorrowerPlayingTime {
         let bookings: Vec<_> = reserved
             .iter()
             .map(|role| ShirtReservation {
-                role,
+                role: (*role).clone(),
                 days: 0..term_days,
             })
             .collect();
@@ -119,9 +120,9 @@ impl BorrowerPlayingTime {
         date: NaiveDate,
         climate: &ShareClimate,
         days: Range<u16>,
-        reserved: &[ShirtReservation<'_>],
+        reserved: &[ShirtReservation],
         programme: Option<&LoanProgramme>,
-        incumbents: Option<&OnceCell<Box<BorrowerShirts>>>,
+        incumbents: Option<&ProjectionSquad>,
     ) -> Option<Self> {
         // A club weighing several outsiders has the same incumbents for
         // every one. A player already on this team must vacate his own
@@ -131,10 +132,15 @@ impl BorrowerPlayingTime {
             && !team.players.contains(candidate.id)
         {
             cache
-                .get_or_init(|| Box::new(BorrowerShirts::for_coach(team, climate, date, None)))
+                .outsiders
+                .get_or_init(|| Box::new(cache.for_coach(team, climate, date, None)))
                 .as_ref()
         } else {
-            individual = BorrowerShirts::for_coach(team, climate, date, Some(&candidate));
+            let fresh = ProjectionSquad::default();
+            individual =
+                incumbents
+                    .unwrap_or(&fresh)
+                    .for_coach(team, climate, date, Some(&candidate));
             &individual
         };
         shirts.project(
@@ -158,33 +164,49 @@ pub(crate) struct BorrowerShirts {
     climate: ShareClimate,
 }
 
-impl BorrowerShirts {
+/// Scoped to a single immutable team and day. Even when the player being
+/// considered must be left out, the coach's readings of his teammates
+/// stay the same. Their assignments and his share still have to be solved.
+#[derive(Default)]
+pub(crate) struct ProjectionSquad {
+    readings: OnceCell<SquadReadings>,
+    outsiders: OnceCell<Box<BorrowerShirts>>,
+}
+
+impl ProjectionSquad {
     fn for_coach(
+        &self,
         team: &Team,
         climate: &ShareClimate,
         date: NaiveDate,
         except: Option<&ArrivalCandidate>,
-    ) -> Self {
+    ) -> BorrowerShirts {
         let squad: Vec<_> = team
             .players
             .iter()
             .filter(|p| except.is_none_or(|candidate| p.id != candidate.id))
             .collect();
-        let chart = SquadDepthChart::for_observer(
+        let readings = self.readings.get_or_init(|| {
+            SquadDepthChart::observe(
+                team.players.iter(),
+                date,
+                FootballObserver::Coach {
+                    staff: team.staffs.head_coach(),
+                    profile: &CoachProfile::from_staff(team.staffs.head_coach()),
+                    club: Some(team.club_id),
+                    team: Some(team.id),
+                },
+            )
+        });
+        let chart = SquadDepthChart::from_readings(
             &squad,
             &team.tactics(),
             team.staffs.keeper_plan(),
             Some(&team.staffs.head_coach().coach_memory),
             climate.side,
-            date,
-            FootballObserver::Coach {
-                staff: team.staffs.head_coach(),
-                profile: &CoachProfile::from_staff(team.staffs.head_coach()),
-                club: Some(team.club_id),
-                team: Some(team.id),
-            },
+            readings,
         );
-        Self::read(
+        BorrowerShirts::read(
             team,
             &chart,
             climate,
@@ -192,7 +214,9 @@ impl BorrowerShirts {
             except.map(|candidate| &candidate.roles),
         )
     }
+}
 
+impl BorrowerShirts {
     pub(crate) fn read(
         team: &Team,
         chart: &SquadDepthChart,
@@ -245,7 +269,7 @@ impl BorrowerShirts {
         candidate: ArrivalCandidate,
         brief: PlayerSquadStatus,
         days: Range<u16>,
-        reserved: &[ShirtReservation<'_>],
+        reserved: &[ShirtReservation],
         programme: Option<&LoanProgramme>,
         keepers: Option<&KeeperRoomPlan>,
     ) -> Option<BorrowerPlayingTime> {
@@ -490,7 +514,7 @@ impl ProjectedShirt {
         climate: &ShareClimate,
         days: &Range<u16>,
         games: &LoanProgramme,
-        reserved: &[ShirtReservation<'_>],
+        reserved: &[ShirtReservation],
         keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
         if days.is_empty()
@@ -590,7 +614,7 @@ impl ProjectedShirt {
         challenger: ShirtCandidate,
         climate: &ShareClimate,
         days: &Range<u16>,
-        reserved: &[ShirtReservation<'_>],
+        reserved: &[ShirtReservation],
         keepers: Option<&KeeperRoomPlan>,
         supported: bool,
     ) -> f32 {
@@ -871,7 +895,7 @@ impl ProjectedShirt {
         profile: &CoachProfile,
         climate: &ShareClimate,
         days: &Range<u16>,
-        reserved: &[ShirtReservation<'_>],
+        reserved: &[ShirtReservation],
         keepers: Option<&KeeperRoomPlan>,
     ) -> f32 {
         let assessment = self.assessment(candidate, profile);
@@ -1078,7 +1102,8 @@ mod tests {
         let mut regular = versatile(1);
         regular.is_force_match_selection = true;
         let team = TestTeam::new(1).players(vec![regular]).build();
-        let board = BorrowerShirts::for_coach(&team, &ShareClimate::ONE_COMPETITION, date, None);
+        let board =
+            ProjectionSquad::default().for_coach(&team, &ShareClimate::ONE_COMPETITION, date, None);
         let assigned: Vec<_> = board
             .shirts
             .iter()
@@ -1098,11 +1123,11 @@ mod tests {
         };
         let holds = [
             ShirtReservation {
-                role: &claim,
+                role: claim.clone(),
                 days: 0..60,
             },
             ShirtReservation {
-                role: &claim,
+                role: claim,
                 days: 0..30,
             },
         ];
@@ -1235,7 +1260,7 @@ mod tests {
         };
         let team = TestTeam::new(1).players(vec![man(1)]).build();
         let climate = ShareClimate::ONE_COMPETITION;
-        let board = BorrowerShirts::for_coach(&team, &climate, date, None);
+        let board = ProjectionSquad::default().for_coach(&team, &climate, date, None);
         let mut recruit = ArrivalCandidate::observed(&man(2), date);
         recruit.evidence = None;
         recruit.level = 0;
@@ -1344,8 +1369,8 @@ mod tests {
                 .build()
         };
         let team = TestTeam::new(1).players(vec![player(1, keeper)]).build();
-        let cache = OnceCell::new();
-        let project = |candidate, reserved: &[ShirtReservation<'_>]| {
+        let cache = ProjectionSquad::default();
+        let project = |candidate, reserved: &[ShirtReservation]| {
             let read = |cache| {
                 BorrowerPlayingTime::during(
                     &team,
@@ -1365,13 +1390,13 @@ mod tests {
         };
         let recruit = ArrivalCandidate::observed(&player(2, keeper), date);
         let open = project(recruit, &[]).unwrap();
-        assert!(cache.get().is_some());
+        assert!(cache.outsiders.get().is_some());
         let held = BorrowerPlayingTime {
             share: 1.0,
             ..open.clone()
         };
         let booking = ShirtReservation {
-            role: &held,
+            role: held,
             days: 0..180,
         };
         assert_ne!(project(recruit, &[booking]), Some(open));

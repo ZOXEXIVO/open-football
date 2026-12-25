@@ -52,6 +52,7 @@ use chrono::NaiveDate;
 use log::debug;
 use rustc_hash::FxHashSet;
 use std::borrow::Cow;
+use std::cell::OnceCell;
 
 use super::*;
 
@@ -126,6 +127,8 @@ struct FreeAgentBuyer<'a> {
     /// Where a newcomer would stand in the main squad — the role every
     /// offer is priced and promised on.
     ladder: SquadLadder,
+    fit: OnceCell<[SquadFitSnapshot; PlayerFieldPositionGroup::COUNT]>,
+    youth: OnceCell<YouthRecruitment>,
     club_score: f32,
     league_reputation: u16,
     negotiator_skill: u8,
@@ -655,14 +658,18 @@ impl FreeAgentMarketPass {
         }
 
         // Check unfulfilled transfer requests
-        let unfulfilled: Vec<&TransferRequest> = plan
+        let mut unfulfilled = plan
             .transfer_requests
             .iter()
             .filter(|r| {
                 r.status != TransferRequestStatus::Fulfilled
                     && r.status != TransferRequestStatus::Abandoned
+                    && r.status != TransferRequestStatus::Negotiating
             })
-            .collect();
+            .peekable();
+        if unfulfilled.peek().is_none() {
+            return ClubOutcome::Next;
+        }
 
         // Pre-compute the buyer's tier anchors. Used for role
         // inference and the quality-fit band — the same numbers
@@ -699,13 +706,15 @@ impl FreeAgentMarketPass {
             club,
             main_team,
             ladder,
+            fit: OnceCell::new(),
+            youth: OnceCell::new(),
             club_score: buyer_club_score,
             league_reputation: buyer_league_reputation,
             negotiator_skill: buyer_negotiator_skill,
             foreign_slots: buyer_foreign_slots,
             benefactor: buyer_benefactor,
         };
-        for request in &unfulfilled {
+        for request in unfulfilled {
             match Self::serve_request(country, &buyer, request, market, state) {
                 RequestOutcome::Next => {}
                 RequestOutcome::DayFull => return ClubOutcome::DayFull,
@@ -733,9 +742,7 @@ impl FreeAgentMarketPass {
 
         let group = request.position.position_group();
         let is_depth_request = request.is_emergency_free_agent_depth();
-        if request.status == TransferRequestStatus::Negotiating
-            || !ClubView::can_accept_for(club, request.youth_team())
-        {
+        if !ClubView::can_accept_for(club, request.youth_team()) {
             return RequestOutcome::Next;
         }
         if state
@@ -787,11 +794,10 @@ impl FreeAgentMarketPass {
         let group = request.position.position_group();
         RequestBuyerContext {
             youth_place: request.youth_team().is_some_and(|team| {
-                YouthRecruitment::at(buyer.club, market.date).offers(
-                    team,
-                    group,
-                    YouthRecruitment::MIN_AGE,
-                )
+                buyer
+                    .youth
+                    .get_or_init(|| YouthRecruitment::at(buyer.club, market.date))
+                    .offers(team, group, YouthRecruitment::MIN_AGE)
             }),
             club_id: buyer.club.id,
             club_score: buyer.club_score,
@@ -804,7 +810,9 @@ impl FreeAgentMarketPass {
             foreign_slots: buyer.foreign_slots,
             benefactor: buyer.benefactor,
             ladder: &buyer.ladder,
-            fit: SquadFitSnapshot::build(buyer.club, group, market.date, *market.registration),
+            fit: buyer.fit.get_or_init(|| {
+                SquadFitSnapshot::by_group(buyer.club, market.date, *market.registration)
+            })[group.index()],
         }
     }
 

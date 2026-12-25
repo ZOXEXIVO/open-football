@@ -1,3 +1,4 @@
+mod allocation;
 mod mentoring;
 mod physical;
 mod replay;

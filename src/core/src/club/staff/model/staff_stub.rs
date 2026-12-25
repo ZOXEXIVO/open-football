@@ -1,3 +1,4 @@
+use super::staff::StaffOrigin;
 use crate::club::PersonBehaviour;
 use crate::club::staff::goalkeeping::KeeperRoomPlan;
 use crate::club::staff::mind::StaffMind;
@@ -18,6 +19,7 @@ impl StaffStub {
     pub fn build() -> Staff {
         Staff {
             id: 0,
+            origin: StaffOrigin::Generated,
             full_name: FullName::with_full(
                 "stub".to_string(),
                 "stub".to_string(),

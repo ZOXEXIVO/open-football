@@ -1,0 +1,13 @@
+{% macro render(position, age, i18n) -%}
+<div class="sq-card-meta">
+    <span class="sq-card-position">{{ position }}</span>
+    {% if let Some(years) = age %}
+    <span class="sq-card-age"><b>{{ years }}</b> {{ i18n.plural("years_old_short", years as u64) }}</span>
+    {% else %}
+    <span class="sq-card-age">
+        <span class="visually-hidden">{{ i18n.t("age") }}</span>
+        <span class="st-age">{{ i18n.t("unknown") }}</span>
+    </span>
+    {% endif %}
+</div>
+{%- endmacro %}

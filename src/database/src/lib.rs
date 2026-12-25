@@ -5,6 +5,7 @@ mod generators;
 mod loaders;
 
 use loaders::CompiledDatabase;
+pub use loaders::staff::{OdbStaff, StaffOdb};
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
@@ -48,6 +49,7 @@ pub struct DatabaseEntity {
     /// the binary. When present, every club referenced by at least one record
     /// is populated from this file instead of via procedural generation.
     pub players_odb: Option<PlayersOdb>,
+    pub staff_odb: StaffOdb<'static>,
 
     /// Lazily-built id indexes; safe to share across the parallel
     /// generation passes.
@@ -142,6 +144,7 @@ impl DatabaseLoader {
             names_by_country: tree.names_by_country,
             history_club_names: CompiledDatabase::get().history_club_names(),
             players_odb,
+            staff_odb: StaffOdb::new(&CompiledDatabase::get().staff),
             index: OnceLock::new(),
             role_ages: OnceLock::new(),
         }

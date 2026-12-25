@@ -10,7 +10,8 @@ use crate::club::board::mandate::{
 use crate::club::player::mind::MindSituation;
 use crate::club::staff::CoachProfile;
 use crate::club::staff::coach::projection::{
-    ArrivalCandidate, BorrowerPlayingTime, BorrowerShirts, LoanProgramme, ShirtReservation,
+    ArrivalCandidate, BorrowerPlayingTime, BorrowerShirts, LoanProgramme, ProjectionSquad,
+    ShirtReservation,
 };
 use crate::club::staff::coach::{ShareClimate, SquadDepthChart};
 use crate::club::staff::perception::FootballObserver;
@@ -39,7 +40,6 @@ use crate::transfers::view::player::PlayerView;
 use crate::{Club, ClubLevelAnchor, Country, Player, PlayerSquadStatus, Team};
 use chrono::{Days, NaiveDate};
 use rustc_hash::FxHashSet;
-use std::cell::OnceCell;
 use std::ops::Range;
 use std::sync::OnceLock;
 
@@ -655,7 +655,7 @@ impl ArrivalCandidate {
         roles: Option<&PublicRoles>,
     ) -> Result<Self, LoanCheck> {
         let scout = ScoutView::for_brief(&club.transfer_plan, self.id, date, request);
-        self.loan_reading(club, date, request, roles, scout)
+        self.loan_reading(club, date, request, roles, scout, None)
     }
 
     fn loan_reading(
@@ -665,6 +665,7 @@ impl ArrivalCandidate {
         request: Option<&TransferRequest>,
         roles: Option<&PublicRoles>,
         scout: ScoutView,
+        report: Option<&LoanVisit>,
     ) -> Result<Self, LoanCheck> {
         if let Some(r) = request {
             if !self.roles.can_play(r.position) {
@@ -694,6 +695,7 @@ impl ArrivalCandidate {
                 .transfer_plan
                 .loan_visits
                 .iter()
+                .chain(report)
                 .filter(|v| v.player == self.id && v.fits(club, request))
                 .find_map(|visit| {
                     visit
@@ -790,6 +792,7 @@ impl ArrivalCandidate {
 #[derive(Default)]
 pub(crate) struct LoanOutlook {
     shirts: OnceLock<BorrowerShirts>,
+    reservations: OnceLock<Vec<ShirtReservation>>,
     programme: OnceLock<LoanProgramme>,
     vacancies: OnceLock<Vacancies>,
     keeper_level: OnceLock<Option<u8>>,
@@ -798,10 +801,11 @@ pub(crate) struct LoanOutlook {
 }
 
 impl LoanOutlook {
-    /// An agreement changes this borrower's budget immediately. The squad
-    /// and calendar stay fixed until registrations are delivered.
+    /// An offer reserves both money and playing time. The squad and
+    /// calendar stay fixed until registrations are delivered.
     pub(crate) fn arrival_reserved(&mut self) {
         self.room.take();
+        self.reservations.take();
     }
 }
 
@@ -816,7 +820,7 @@ pub(crate) struct LoanFootballBoard<'a> {
     local: LoanOutlook,
     reviewed: Option<&'a LoanOutlook>,
     days: u16,
-    reserved: Vec<ShirtReservation<'a>>,
+    except_player: u32,
     coaching: f32,
 }
 
@@ -845,7 +849,7 @@ impl<'a> LoanFootballBoard<'a> {
             local: LoanOutlook::default(),
             reviewed: None,
             days: (end - date).num_days().clamp(1, i64::from(u16::MAX)) as u16,
-            reserved: ArrivalProjection::reservations(country, club.id, 0, date, term),
+            except_player: 0,
             coaching,
         }
     }
@@ -878,7 +882,27 @@ impl<'a> LoanFootballBoard<'a> {
         self.shirts();
         self.remaining_fixtures();
         self.room();
+        self.reservations();
         self.local
+    }
+
+    fn reservations(&self) -> &[ShirtReservation] {
+        // A recheck excludes the player's own offer and may use a shorter
+        // term. Only ordinary enquiries share the morning's commitments.
+        let outlook = if self.except_player == 0 {
+            self.reviewed.unwrap_or(&self.local)
+        } else {
+            &self.local
+        };
+        outlook.reservations.get_or_init(|| {
+            ArrivalProjection::reservations(
+                self.country,
+                self.club.id,
+                self.except_player,
+                self.date,
+                self.term,
+            )
+        })
     }
 
     fn room(&self) -> &ArrivalRoom {
@@ -1043,6 +1067,7 @@ impl<'a> LoanFootballBoard<'a> {
         candidate: ArrivalCandidate,
         request: Option<&TransferRequest>,
         roles: Option<&PublicRoles>,
+        report: Option<&LoanVisit>,
     ) -> Result<ArrivalCandidate, LoanCheck> {
         let plan = &self.club.transfer_plan;
         let files = self
@@ -1057,7 +1082,7 @@ impl<'a> LoanFootballBoard<'a> {
         };
         // Visits can be displaced or added during the round, so still
         // consult the live appointments even for an unknown player.
-        candidate.loan_reading(self.club, self.date, request, roles, scout)
+        candidate.loan_reading(self.club, self.date, request, roles, scout, report)
     }
 
     pub(crate) fn assess(
@@ -1067,7 +1092,7 @@ impl<'a> LoanFootballBoard<'a> {
         roles: Option<&PublicRoles>,
         look: LoanLook,
     ) -> Option<ArrivalCandidate> {
-        self.review(candidate, request, roles)
+        self.review(candidate, request, roles, None)
             .map_err(|why| look.record(why))
             .ok()
     }
@@ -1146,7 +1171,7 @@ impl<'a> LoanFootballBoard<'a> {
             candidate,
             PlayerSquadStatus::FirstTeamRegular,
             0..self.days,
-            &self.reserved,
+            self.reservations(),
             Some(self.programme()),
             self.team.staffs.keeper_plan(),
         );
@@ -1203,7 +1228,7 @@ impl<'a> LoanFootballBoard<'a> {
                 candidate,
                 brief,
                 0..self.days,
-                &self.reserved,
+                self.reservations(),
                 Some(self.programme()),
                 None,
             )
@@ -1369,6 +1394,7 @@ impl ArrivalProjection {
             buyer,
             ArrivalCandidate::observed(player, date),
             date,
+            None,
         )
     }
 
@@ -1390,19 +1416,25 @@ impl ArrivalProjection {
         }
     }
 
-    fn home_minutes(
+    pub(crate) fn home_minutes(
         country: &Country,
         buyer: u32,
         candidate: ArrivalCandidate,
         date: NaiveDate,
+        incumbents: Option<&ProjectionSquad>,
     ) -> f32 {
-        Self::read(
+        let Some(club) = country.club(buyer) else {
+            return 0.0;
+        };
+        Self::project_assessed(
             country,
             buyer,
-            candidate,
+            Self::assessed_candidate(club, candidate, date),
             PlayerSquadStatus::FirstTeamRegular,
-            365,
+            0..365,
             date,
+            false,
+            incumbents,
         )
         .map_or(0.0, |p| p.role.share)
     }
@@ -1687,7 +1719,7 @@ impl ArrivalProjection {
         let confidence = confidence * delivery;
         let growth = f64::from(ceiling.saturating_sub(level)) * f64::from(confidence);
         let expected_level = f64::from(level) + growth;
-        let home_share = Self::home_minutes(country, club.id, candidate, date);
+        let home_share = Self::home_minutes(country, club.id, candidate, date, None);
         let youth = offer
             .personal_terms
             .as_ref()
@@ -1983,7 +2015,7 @@ impl ArrivalProjection {
         except: u32,
         date: NaiveDate,
         term: ArrivalTerm,
-    ) -> Vec<ShirtReservation<'_>> {
+    ) -> Vec<ShirtReservation> {
         let market = &country.transfer_market;
         let bids = market.incoming_for(buyer, except).filter_map(|talk| {
             let role = talk
@@ -2010,7 +2042,7 @@ impl ArrivalProjection {
             .chain(pool)
             .filter(|(_, reserved)| term.overlaps(*reserved))
             .map(|(role, reserved)| ShirtReservation {
-                role,
+                role: role.clone(),
                 days: Self::offset(date, reserved.start)
                     ..reserved.end.map_or(u16::MAX, |e| Self::offset(date, e)),
             })
@@ -2173,7 +2205,7 @@ impl ArrivalProjection {
         player: &PlayerSummary,
         today: NaiveDate,
         start: NaiveDate,
-        incumbents: &OnceCell<Box<BorrowerShirts>>,
+        incumbents: &ProjectionSquad,
     ) -> Option<BorrowerPlayingTime> {
         let first = u16::try_from((start - today).num_days()).ok()?;
         let candidate = ArrivalCandidate {
@@ -2223,7 +2255,7 @@ impl ArrivalProjection {
             let end = date.checked_add_days(Days::new(u64::from(days.end)))?;
             let mut board = LoanFootballBoard::new(country, club, team, date, end);
             board.term.start = date.checked_add_days(Days::new(u64::from(days.start)))?;
-            board.reserved = Self::reservations(country, buyer, candidate.id, date, board.term);
+            board.except_player = candidate.id;
             let mut role = board.starting_keeper(candidate, brief, days.start)?;
             role.share = LoanPromise::whole_percent(role.share);
             let fixtures = board.remaining_fixtures();
@@ -2240,7 +2272,7 @@ impl ArrivalProjection {
         days: Range<u16>,
         date: NaiveDate,
         temporary: bool,
-        incumbents: Option<&OnceCell<Box<BorrowerShirts>>>,
+        incumbents: Option<&ProjectionSquad>,
     ) -> Option<Self> {
         let club = country.club(buyer)?;
         let team = club.teams.main()?;
@@ -2331,7 +2363,7 @@ mod tests {
     use crate::transfers::tests::kit::{TestClub, TestCountry, TestDate, TestPlayer};
 
     #[test]
-    fn an_opening_offer_reduces_the_next_invitation_budget() {
+    fn an_opening_offer_reserves_money_and_minutes_for_the_next_invitation() {
         let day = TestDate::today();
         let end = day + Days::new(90);
         let mut borrower = TestClub::new(2).build();
@@ -2342,8 +2374,19 @@ mod tests {
             LoanFootballBoard::new(&country, club, club.teams.main().unwrap(), day, end)
                 .prepare_outlook();
         assert!(outlook.room.get().unwrap().admits(1, 100., 0));
+        assert!(outlook.reservations.get().unwrap().is_empty());
 
-        let offer = TransferOffer::new(CurrencyValue::new(70., Currency::Usd), 2, day);
+        let mut offer = TransferOffer::new(CurrencyValue::new(70., Currency::Usd), 2, day);
+        offer.personal_terms = Some(PersonalTermsOffer {
+            loan_end: Some(end),
+            playing_time: Some(BorrowerPlayingTime {
+                position: PlayerPositionType::Striker,
+                position_slot: 0,
+                share: 0.6,
+                status: PlayerSquadStatus::FirstTeamRegular,
+            }),
+            ..Default::default()
+        });
         let mut talk = TransferNegotiation::new(1, 11, 0, 1, 2, offer, day, 0.4, 0.4, 25, 0.5);
         talk.is_loan = true;
         country.transfer_market.negotiations.insert(1, talk);
@@ -2354,6 +2397,10 @@ mod tests {
         board.share_outlook(&outlook);
         assert!(board.room().admits(1, 30., 0));
         assert!(!board.room().admits(1, 31., 0));
+        assert_eq!(board.reservations().len(), 1);
+        assert_eq!(board.reservations()[0].role.share, 0.6);
+        board.except_player = 11;
+        assert!(board.reservations().is_empty());
     }
 
     #[test]

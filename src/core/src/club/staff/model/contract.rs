@@ -1,7 +1,95 @@
+use crate::TeamType;
 use crate::context::SimulationContext;
 pub use chrono::prelude::{DateTime, Datelike, NaiveDate, Utc};
+use serde::Deserialize;
 
-#[derive(Debug, Clone, PartialEq)]
+/// Recorded job names can be more specific than the duties we simulate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+pub enum StaffTitle {
+    Manager,
+    AssistantManager,
+    Coach,
+    FitnessCoach,
+    GoalkeeperCoach,
+    HeadOfYouthDevelopment,
+    ChiefScout,
+    Scout,
+    Physio,
+    HeadOfPhysio,
+    Chairman,
+    Director,
+    ManagingDirector,
+    DirectorOfFootball,
+    PerformanceAnalyst,
+    HeadPerformanceAnalyst,
+    RecruitmentAnalyst,
+    Doctor,
+    SportsScientist,
+    HeadDoctor,
+    HeadOfSportsScience,
+    Owner,
+    TechnicalDirector,
+    LoanManager,
+    SetPieceCoach,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaffAppointment {
+    pub title: StaffTitle,
+    /// Original post, even when this club fields a different age group.
+    pub squad: Option<TeamType>,
+}
+
+impl StaffAppointment {
+    pub fn position(self) -> StaffPosition {
+        use StaffTitle::*;
+        match self.title {
+            Manager => match self.squad {
+                None | Some(TeamType::Main) => StaffPosition::Manager,
+                Some(TeamType::U19) => StaffPosition::U19Manager,
+                Some(TeamType::U21) => StaffPosition::U21Manager,
+                Some(side) if side.is_youth() => StaffPosition::YouthCoach,
+                Some(_) => StaffPosition::Coach,
+            },
+            AssistantManager => StaffPosition::AssistantManager,
+            Coach | SetPieceCoach => StaffPosition::Coach,
+            FitnessCoach => StaffPosition::FitnessCoach,
+            GoalkeeperCoach => StaffPosition::GoalkeeperCoach,
+            HeadOfYouthDevelopment => StaffPosition::HeadOfYouthDevelopment,
+            Scout => StaffPosition::Scout,
+            ChiefScout => StaffPosition::ChiefScout,
+            Physio | Doctor | SportsScientist => StaffPosition::Physio,
+            HeadOfPhysio | HeadDoctor | HeadOfSportsScience => StaffPosition::HeadOfPhysio,
+            Chairman | Owner => StaffPosition::Chairman,
+            Director | LoanManager => StaffPosition::Director,
+            ManagingDirector => StaffPosition::ManagingDirector,
+            DirectorOfFootball | TechnicalDirector => StaffPosition::DirectorOfFootball,
+            PerformanceAnalyst | HeadPerformanceAnalyst | RecruitmentAnalyst => {
+                StaffPosition::DataAnalyst
+            }
+        }
+    }
+
+    pub fn title_key(self) -> &'static str {
+        match self.title {
+            StaffTitle::Manager => "staff_manager",
+            StaffTitle::SetPieceCoach => "staff_set_piece_coach",
+            StaffTitle::Doctor => "staff_doctor",
+            StaffTitle::SportsScientist => "staff_sports_scientist",
+            StaffTitle::HeadDoctor => "staff_head_doctor",
+            StaffTitle::HeadOfSportsScience => "staff_head_of_sports_science",
+            StaffTitle::Owner => "staff_owner",
+            StaffTitle::LoanManager => "staff_loan_manager",
+            StaffTitle::TechnicalDirector => "staff_technical_director",
+            StaffTitle::PerformanceAnalyst => "staff_performance_analyst",
+            StaffTitle::HeadPerformanceAnalyst => "staff_head_performance_analyst",
+            StaffTitle::RecruitmentAnalyst => "staff_recruitment_analyst",
+            _ => self.position().as_i18n_key(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum StaffPosition {
     Free,
     Coach,
@@ -121,6 +209,7 @@ pub struct StaffClubContract {
     pub expired: NaiveDate,
     pub salary: u32,
     pub position: StaffPosition,
+    pub appointment: Option<StaffAppointment>,
     pub status: StaffStatus,
 }
 
@@ -135,8 +224,14 @@ impl StaffClubContract {
             salary,
             expired,
             position,
+            appointment: None,
             status,
         }
+    }
+
+    pub fn reassign(&mut self, position: StaffPosition) {
+        self.position = position;
+        self.appointment = None;
     }
 
     /// A staff contract is expired once its end date is on or before the

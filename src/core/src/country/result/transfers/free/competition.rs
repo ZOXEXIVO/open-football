@@ -30,36 +30,40 @@ impl FreeAgentQuote {
         day: NaiveDate,
         players: Option<&FxHashMap<u32, usize>>,
     ) -> FxHashMap<u32, Vec<Self>> {
+        let viable: Vec<_> = data
+            .continents
+            .par_iter()
+            .flat_map(|c| c.countries.par_iter())
+            .flat_map_iter(|country| {
+                country
+                    .transfer_market
+                    .negotiations
+                    .values()
+                    .filter_map(move |talk| {
+                        if talk.selling_club_id != 0
+                            || !Self::live(talk, day)
+                            || players.is_some_and(|ids| !ids.contains_key(&talk.player_id))
+                        {
+                            return None;
+                        }
+                        let player = data.free_agents.find(talk.player_id)?;
+                        let mut quote = Self::from_talk(
+                            country,
+                            talk,
+                            LanguageProfile::from_languages(&player.languages),
+                            &data.market_map,
+                        )?;
+                        if !quote.signing(country, talk).viable_in(country, player, day) {
+                            return None;
+                        }
+                        quote.seeking_debut = player.wants_first_minutes(day);
+                        Some((talk.player_id, quote))
+                    })
+            })
+            .collect();
         let mut quotes: FxHashMap<u32, Vec<Self>> = FxHashMap::default();
-        for country in data.continents.iter().flat_map(|c| &c.countries) {
-            for talk in country.transfer_market.negotiations.values() {
-                if talk.selling_club_id != 0
-                    || !Self::live(talk, day)
-                    || players.is_some_and(|ids| !ids.contains_key(&talk.player_id))
-                    || data.free_agents.slot_of(talk.player_id).is_none()
-                {
-                    continue;
-                }
-                let Some(mut quote) = Self::from_talk(
-                    country,
-                    talk,
-                    data.free_agents
-                        .find(talk.player_id)
-                        .map(|p| LanguageProfile::from_languages(&p.languages))
-                        .unwrap_or_default(),
-                    &data.market_map,
-                ) else {
-                    continue;
-                };
-                let signing = quote.signing(country, talk);
-                if signing.viable(data, day) {
-                    quote.seeking_debut = data
-                        .free_agents
-                        .find(talk.player_id)
-                        .is_some_and(|p| p.wants_first_minutes(day));
-                    quotes.entry(talk.player_id).or_default().push(quote);
-                }
-            }
+        for (player, quote) in viable {
+            quotes.entry(player).or_default().push(quote);
         }
         if CareerComparison::enabled() {
             for offers in quotes.values_mut() {

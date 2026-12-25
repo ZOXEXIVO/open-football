@@ -5,7 +5,7 @@ use crate::continent::competitions::{
 };
 use crate::{Player, TeamType};
 use chrono::{Datelike, NaiveDate};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, Weak};
 
 /// A market pass shares one immutable reading. The retained examples are the
 /// actual appearances that best explain interest in each competition.
@@ -16,7 +16,7 @@ pub struct RecruitmentExperience(Option<Arc<RecruitmentRecord>>);
 struct RecruitmentRecord {
     appearances: u32,
     weight: f32,
-    illustrations: [Option<(f32, RecruitmentObservation)>; 5],
+    illustrations: Vec<(usize, f32, RecruitmentObservation)>,
 }
 
 /// One concrete example and the documented total for its fielding side that season.
@@ -112,63 +112,182 @@ impl RecruitmentObservation {
     }
 }
 
-impl RecruitmentExperience {
-    pub fn read(player: &Player, date: NaiveDate) -> Self {
-        let mut record = RecruitmentRecord::default();
+/// Each published squad and each independent player clone starts cold.
+/// Weak references identify the ordered, copy-on-write competition slices
+/// without keeping old match logs alive after a correction or rollover.
+#[derive(Debug, Default)]
+pub(crate) struct RecruitmentCache(Mutex<Option<Box<Career>>>);
+
+impl Clone for RecruitmentCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+#[derive(Debug)]
+struct Career {
+    sources: Vec<Weak<Vec<AppearanceEvidence>>>,
+    games: Vec<Game>,
+    totals: Vec<AppearanceTotal>,
+    appearances: u32,
+    since: NaiveDate,
+    next: Option<NaiveDate>,
+    last: Option<(NaiveDate, RecruitmentExperience)>,
+}
+
+/// Only the inputs to daily ageing. The five winning examples are looked
+/// up in the original evidence, so no second copy of the log is needed.
+#[derive(Debug)]
+struct Game {
+    played: Option<NaiveDate>,
+    involvement: f32,
+    scale: f32,
+    source: u32,
+    row: u32,
+    side: u32,
+    season: u16,
+    competition: u8,
+}
+
+impl Career {
+    fn matches(&self, player: &Player, date: NaiveDate) -> bool {
+        date >= self.since
+            && date.year() == self.since.year()
+            && self.next.is_none_or(|next| date < next)
+            && player
+                .career_appearance_sources()
+                .map(Arc::as_ptr)
+                .eq(self.sources.iter().map(Weak::as_ptr))
+    }
+
+    fn collect(player: &Player, date: NaiveDate) -> Self {
+        let mut sources = Vec::new();
+        let mut games = Vec::new();
         let mut totals: Vec<(&AppearanceContext, AppearanceTotal)> = Vec::new();
-        for appearance in player.career_appearance_evidence() {
-            let context = &appearance.context;
-            if context.date.is_some_and(|played| played > date)
-                || i32::from(context.season) > date.year()
-            {
-                continue;
-            }
-            let individual = AppearanceTotal::from_evidence(appearance);
-            if context.team_id.is_some() || !context.side.slug.is_empty() {
-                if let Some((_, total)) = totals
-                    .iter_mut()
-                    .find(|(side, _)| RecruitmentObservation::same_side(side, context))
-                {
-                    total.add(appearance);
-                } else {
-                    totals.push((context, individual));
+        let mut appearances = 0;
+        // An imported season becomes eligible in its calendar year. Within
+        // a year only crossing an actual fixture date changes membership.
+        let mut since = date.with_ordinal(1).expect("first day of the year");
+        let mut next: Option<NaiveDate> = None;
+        for (source, rows) in player.career_appearance_sources().enumerate() {
+            sources.push(Arc::downgrade(rows));
+            games.reserve(rows.len());
+            for (row, appearance) in rows.iter().enumerate() {
+                let context = &appearance.context;
+                if !appearance.senior_club() || i32::from(context.season) > date.year() {
+                    continue;
                 }
+                if let Some(played) = context.date {
+                    if played > date {
+                        next = Some(next.map_or(played, |d| d.min(played)));
+                        continue;
+                    }
+                    since = since.max(played);
+                }
+                let side = if let Some(index) = totals
+                    .iter()
+                    .position(|(side, _)| RecruitmentObservation::same_side(side, context))
+                {
+                    totals[index].1.add(appearance);
+                    index
+                } else {
+                    totals.push((context, AppearanceTotal::from_evidence(appearance)));
+                    totals.len() - 1
+                };
+                appearances += u32::from(appearance.appearances);
+                games.push(Game {
+                    source: source as u32,
+                    row: row as u32,
+                    side: side as u32,
+                    season: context.season,
+                    played: context.date,
+                    involvement: RecruitmentExperience::involvement(appearance),
+                    scale: f32::from(appearance.appearances).sqrt(),
+                    competition: match context.competition_slug.as_str() {
+                        CHAMPIONS_LEAGUE_SLUG => 1,
+                        EUROPA_LEAGUE_SLUG => 2,
+                        CONFERENCE_LEAGUE_SLUG => 3,
+                        COPA_LIBERTADORES_SLUG => 4,
+                        _ => 0,
+                    },
+                });
             }
-            record.appearances += individual.appearances;
-            let age_days = context.date.map_or_else(
-                || f32::from((date.year() - i32::from(context.season)).max(0) as u16) * 365.0,
+        }
+        Self {
+            sources,
+            games,
+            appearances,
+            since,
+            next,
+            totals: totals.into_iter().map(|(_, total)| total).collect(),
+            last: None,
+        }
+    }
+
+    fn read(&mut self, date: NaiveDate) -> RecruitmentExperience {
+        if self.appearances == 0 {
+            return RecruitmentExperience::default();
+        }
+        if let Some((at, cached)) = &self.last
+            && date == *at
+        {
+            return cached.clone();
+        }
+        // Keep the original accumulation order. Each fixture ages at its
+        // own rate, so even the best example can change between matches.
+        let mut weight = 0.0;
+        let mut best: [Option<(f32, &Game)>; 5] = [None; 5];
+        for game in &self.games {
+            let days = game.played.map_or_else(
+                || f32::from((date.year() - i32::from(game.season)) as u16) * 365.0,
                 |played| (date - played).num_days() as f32,
             );
-            let weight = Self::involvement(appearance) / (1.0 + age_days / 150.0).powi(2);
-            record.weight += weight * f32::from(appearance.appearances).sqrt();
-            let index = match context.competition_slug.as_str() {
-                CHAMPIONS_LEAGUE_SLUG => 1,
-                EUROPA_LEAGUE_SLUG => 2,
-                CONFERENCE_LEAGUE_SLUG => 3,
-                COPA_LIBERTADORES_SLUG => 4,
-                _ => 0,
+            let value = game.involvement / (1.0 + days / 150.0).powi(2);
+            weight += value * game.scale;
+            let sample = &mut best[usize::from(game.competition)];
+            if sample.is_none_or(|(w, g)| value > w || (value == w && game.played > g.played)) {
+                *sample = Some((value, game));
+            }
+        }
+        let mut illustrations = Vec::with_capacity(best.iter().flatten().count());
+        for (index, item) in best.into_iter().enumerate() {
+            let Some((value, game)) = item else { continue };
+            let rows = self.sources[game.source as usize]
+                .upgrade()
+                .expect("player still holds the matched statistics");
+            let observation = RecruitmentObservation {
+                example: rows[game.row as usize].clone(),
+                side_total: self.totals[game.side as usize],
             };
-            let sample = &mut record.illustrations[index];
-            if sample.as_ref().is_none_or(|(w, e)| {
-                weight > *w || (weight == *w && context.date > e.example.context.date)
-            }) {
-                *sample = Some((
-                    weight,
-                    RecruitmentObservation {
-                        example: appearance.clone(),
-                        side_total: individual,
-                    },
-                ));
-            }
+            illustrations.push((index, value, observation));
         }
-        for (_, observation) in record.illustrations.iter_mut().flatten() {
-            if let Some((_, total)) = totals.iter().find(|(side, _)| {
-                RecruitmentObservation::same_side(side, &observation.example.context)
-            }) {
-                observation.side_total = *total;
-            }
+        let result = RecruitmentExperience(Some(Arc::new(RecruitmentRecord {
+            appearances: self.appearances,
+            weight,
+            illustrations,
+        })));
+        self.last = Some((date, result.clone()));
+        result
+    }
+}
+
+impl RecruitmentExperience {
+    pub fn read(player: &Player, date: NaiveDate) -> Self {
+        if player.career_appearance_sources().next().is_none() {
+            return Self::default();
         }
-        Self((record.appearances > 0).then(|| Arc::new(record)))
+        let mut cache = player
+            .recruitment_cache
+            .0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache
+            .as_ref()
+            .is_none_or(|career| !career.matches(player, date))
+        {
+            *cache = Some(Box::new(Career::collect(player, date)));
+        }
+        cache.as_mut().expect("career prepared").read(date)
     }
 
     fn involvement(appearance: &AppearanceEvidence) -> f32 {
@@ -214,9 +333,8 @@ impl RecruitmentExperience {
             .as_ref()?
             .illustrations
             .iter()
-            .flatten()
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, e)| e)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(_, _, e)| e)
     }
 
     pub(crate) fn tournament_where(
@@ -227,11 +345,80 @@ impl RecruitmentExperience {
             .as_ref()?
             .illustrations
             .iter()
-            .enumerate()
-            .skip(1)
-            .filter_map(|(index, item)| item.as_ref().filter(|(_, a)| covers(index, a)))
-            .filter(|(weight, _)| *weight >= 0.12)
-            .max_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, e)| e)
+            .filter(|(index, weight, e)| *index != 0 && covers(*index, e) && *weight >= 0.12)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(_, _, e)| e)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlayerPositionType::Striker;
+    use crate::club::player::statistics::TestDisplay;
+    use crate::transfers::tests::kit::{TestDate, TestPlayer};
+    use chrono::Duration;
+
+    #[test]
+    fn recruitment_reuses_one_day_and_revises_the_same_fixture() {
+        let day = TestDate::on(2031, 5, 1);
+        let mut player = TestPlayer::new(1).build();
+        for i in 0..190 {
+            TestDisplay::record(&mut player, day - Duration::days(i * 9), Striker, 7.0);
+        }
+        let first = RecruitmentExperience::read(&player, day);
+        let repeat = RecruitmentExperience::read(&player, day);
+        assert!(Arc::ptr_eq(
+            first.0.as_ref().unwrap(),
+            repeat.0.as_ref().unwrap()
+        ));
+        assert_eq!(first.appearances(), 190);
+        let later = RecruitmentExperience::read(&player, day + Duration::days(7));
+        assert!(later.recognition() < first.recognition());
+        let clone = player.clone();
+        assert!(clone.recruitment_cache.0.lock().unwrap().is_none());
+        let mut edited = player.statistics.appearance_evidence()[0].clone();
+        edited.minutes = Some(0);
+        edited.starts = Some(0);
+        assert!(!player.statistics.add_appearance_evidence(edited));
+        let revised = RecruitmentExperience::read(&player, day);
+        assert!(revised.recognition() < first.recognition());
+        assert_eq!(first.sample().unwrap().example.context.date, Some(day));
+        let now = revised.sample().unwrap();
+        assert_eq!(now.example.context.date, Some(day - Duration::days(9)));
+        assert_eq!(
+            now.side_total.minutes.unwrap(),
+            (now.side_total.appearances - 1) * 90
+        );
+        assert_eq!(
+            RecruitmentExperience::read(&clone, day).recognition(),
+            first.recognition()
+        );
+    }
+
+    #[test]
+    fn recruitment_visibility_follows_calendar_year_and_fixture_in_both_directions() {
+        let day = TestDate::on(2030, 12, 31);
+        let mut player = TestPlayer::new(1).build();
+        TestDisplay::record(&mut player, day, Striker, 7.0);
+        TestDisplay::record(&mut player, day + Duration::days(3), Striker, 7.0);
+        let mut imported = player.statistics.appearance_evidence()[1].clone();
+        let context = Arc::make_mut(&mut imported.context);
+        context.date = None;
+        context.fixture_id = None;
+        context.team_id = Some(32);
+        context.competition_slug = CHAMPIONS_LEAGUE_SLUG.to_owned();
+        imported.appearances = 5;
+        imported.minutes = Some(450);
+        player.statistics.add_appearance_evidence(imported);
+        for (offset, count) in [(0, 1), (1, 6), (2, 6), (3, 7), (2, 6), (-1, 0), (3, 7)] {
+            let date = day + Duration::days(offset);
+            let read = RecruitmentExperience::read(&player, date);
+            assert_eq!(read.appearances(), count);
+            if count > 1 {
+                let cup = read.tournament_where(|i, _| i == 1).unwrap();
+                assert_eq!(cup.side_total.appearances, 5);
+            }
+        }
     }
 }

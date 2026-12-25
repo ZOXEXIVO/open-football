@@ -386,6 +386,20 @@ impl LoanVisit {
             < 4
     }
 
+    /// Once every scout is occupied by earlier days' visits the diary
+    /// cannot change during today's calls. Only today's bookings can be
+    /// displaced, so a later caller cannot take one of those older slots.
+    pub(crate) fn can_book(club: &Club, day: NaiveDate) -> bool {
+        let plan = &club.transfer_plan;
+        plan.loan_visits.iter().any(|v| v.invited == day)
+            || club.teams.main().is_some_and(|team| {
+                team.staffs
+                    .find_scouts()
+                    .iter()
+                    .any(|s| Self::spare_capacity(plan, s.id, day))
+            })
+    }
+
     pub(crate) fn book(
         mut self,
         fixtures: &ScoutFixtures,

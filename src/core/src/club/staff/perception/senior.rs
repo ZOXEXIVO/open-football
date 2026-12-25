@@ -1,7 +1,10 @@
 use super::{CoachProfile, FootballObserver, RoleAssessment, RoleReading};
 use crate::club::player::statistics::AppearanceCompetition;
 use crate::r#match::squad::selection::TacticalDuty;
-use crate::{ClubLevelAnchor, Person, Player, PlayerPlanRole, PlayerPositionType, Team, TeamType};
+use crate::{
+    ClubLevelAnchor, Person, Player, PlayerFieldPositionGroup, PlayerPlanRole, PlayerPositionType,
+    Team, TeamType,
+};
 use chrono::{Datelike, NaiveDate};
 use rustc_hash::FxHashMap;
 
@@ -10,8 +13,84 @@ use rustc_hash::FxHashMap;
 pub(crate) struct SeniorRole {
     pub reading: Option<RoleReading>,
     pub involvement: f32,
-    known_standard: f32,
-    standard_weight: f32,
+    standard: Option<f32>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct SeniorContext {
+    group: PlayerFieldPositionGroup,
+    club: u32,
+    standard: f32,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct SeniorEvidence {
+    involvement: f32,
+    standard: Option<f32>,
+}
+
+impl SeniorContext {
+    pub(super) fn collect(self, player: &Player, date: NaiveDate) -> SeniorEvidence {
+        let mut involvement = 0.0;
+        let mut known_standard = 0.0;
+        let mut standard_weight = 0.0;
+        for row in player.public_appearances(date) {
+            let context = &row.context;
+            // Older keeper records sometimes name the club and season alone.
+            // They document experience, with less precision than a named senior side.
+            let club_record = self.group == PlayerFieldPositionGroup::Goalkeeper
+                && context.team_type.is_none()
+                && context.team_id.is_none()
+                && context.club_id.is_some()
+                && context.fixture_id.is_none();
+            if (!club_record && context.team_type != Some(TeamType::Main))
+                || context.national_side.is_some()
+                || context.competition == Some(AppearanceCompetition::Friendly)
+                || row
+                    .position
+                    .is_some_and(|p| p.position_group() != self.group)
+            {
+                continue;
+            }
+            // Ungraded imports can document participation without documenting starts or minutes.
+            let games = f32::from(row.appearances);
+            let exposure = row.minutes.map_or_else(
+                || {
+                    row.starts
+                        .map_or(games * 0.4, |starts| f32::from(starts) * 0.7 + games * 0.3)
+                },
+                |minutes| (minutes as f32 / 90.0).min(games * 1.35),
+            );
+            let standard = context.observable_standard();
+            let comparable = standard.map_or(
+                if context.club_id == Some(self.club) {
+                    1.0
+                } else {
+                    0.65
+                },
+                |level| (1.0 + level - self.standard).clamp(0.25, 1.0),
+            );
+            let seasons_ago = (date.year() - i32::from(context.season)).max(0) as f32;
+            let recency = if club_record {
+                // A season total without a known team loses half its relevance in two seasons.
+                0.5_f32.powf(seasons_ago / 2.0)
+            } else {
+                1.0 / (1.0 + seasons_ago * 0.35)
+            };
+            let weight = exposure * comparable * recency;
+            involvement += weight;
+            if let Some(level) =
+                standard.or_else(|| (context.club_id == Some(self.club)).then_some(self.standard))
+            {
+                known_standard += weight * level;
+                standard_weight += weight;
+            }
+        }
+        SeniorEvidence {
+            involvement,
+            standard: (standard_weight > 0.0).then(|| known_standard / standard_weight),
+        }
+    }
 }
 
 impl SeniorRole {
@@ -40,66 +119,16 @@ impl SeniorRole {
         date: NaiveDate,
         assessment: RoleAssessment,
     ) -> Self {
-        let mut involvement = 0.0;
-        let mut known_standard = 0.0;
-        let mut standard_weight = 0.0;
-        for row in player.public_appearances(date) {
-            let context = &row.context;
-            // Older keeper records sometimes name the club and season alone.
-            // They document experience, with less precision than a named senior side.
-            let club_record = shirt == PlayerPositionType::Goalkeeper
-                && context.team_type.is_none()
-                && context.team_id.is_none()
-                && context.club_id.is_some()
-                && context.fixture_id.is_none();
-            if (!club_record && context.team_type != Some(TeamType::Main))
-                || context.national_side.is_some()
-                || context.competition == Some(AppearanceCompetition::Friendly)
-                || row
-                    .position
-                    .is_some_and(|p| p.position_group() != shirt.position_group())
-            {
-                continue;
-            }
-            // Ungraded imports can document participation without documenting starts or minutes.
-            let games = f32::from(row.appearances);
-            let exposure = row.minutes.map_or_else(
-                || {
-                    row.starts
-                        .map_or(games * 0.4, |starts| f32::from(starts) * 0.7 + games * 0.3)
-                },
-                |minutes| (minutes as f32 / 90.0).min(games * 1.35),
-            );
-            let standard = context.observable_standard();
-            let comparable = standard.map_or(
-                if context.club_id == Some(main.club_id) {
-                    1.0
-                } else {
-                    0.65
-                },
-                |level| (1.0 + level - main.reputation.overall_score()).clamp(0.25, 1.0),
-            );
-            let seasons_ago = (date.year() - i32::from(context.season)).max(0) as f32;
-            let recency = if club_record {
-                // A season total without a known team loses half its relevance in two seasons.
-                0.5_f32.powf(seasons_ago / 2.0)
-            } else {
-                1.0 / (1.0 + seasons_ago * 0.35)
-            };
-            let weight = exposure * comparable * recency;
-            involvement += weight;
-            if let Some(level) = standard.or_else(|| {
-                (context.club_id == Some(main.club_id)).then(|| main.reputation.overall_score())
-            }) {
-                known_standard += weight * level;
-                standard_weight += weight;
-            }
-        }
+        let context = SeniorContext {
+            group: shirt.position_group(),
+            club: main.club_id,
+            standard: main.reputation.overall_score(),
+        };
+        let evidence = player.public_assessment.senior(player, context, date);
         Self {
             reading: assessment.for_shirt(),
-            involvement,
-            known_standard,
-            standard_weight,
+            involvement: evidence.involvement,
+            standard: evidence.standard,
         }
     }
 
@@ -114,11 +143,9 @@ impl SeniorRole {
 
     pub(crate) fn documented_level(self, main: &Team, shirt: PlayerPositionType) -> Option<u8> {
         (self.involvement >= 4.0).then(|| {
-            let standard = if self.standard_weight > 0.0 {
-                self.known_standard / self.standard_weight
-            } else {
-                main.reputation.overall_score() * 0.75
-            };
+            let standard = self
+                .standard
+                .unwrap_or_else(|| main.reputation.overall_score() * 0.75);
             ClubLevelAnchor::for_reputation(standard)
                 .regular_floor(shirt.position_group())
                 .clamp(1, 200) as u8
@@ -223,5 +250,58 @@ impl SeniorStandard {
 
     pub(crate) fn meets_standard(level: Option<u8>, band: u8, standard: u8) -> bool {
         level.is_some_and(|level| level.saturating_add(band) >= standard)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::PlayerPositionType::DefenderRight;
+    use crate::club::player::statistics::TestDisplay;
+    use crate::transfers::tests::kit::{TestDate, TestPlayer};
+    use chrono::Duration;
+
+    #[test]
+    fn senior_exposure_matches_direct_reads_after_moves_new_year_and_corrections() {
+        let day = TestDate::on(2030, 12, 29);
+        let mut player = TestPlayer::new(1).build();
+        TestDisplay::record(&mut player, day, DefenderRight, 7.0);
+        TestDisplay::record(&mut player, day + Duration::days(2), DefenderRight, 7.0);
+        let home = SeniorContext {
+            club: 12,
+            group: PlayerFieldPositionGroup::Defender,
+            standard: 0.7,
+        };
+        let check = |p: &Player, context: SeniorContext, days| {
+            let date = day + Duration::days(days);
+            let got = p.public_assessment.senior(p, context, date);
+            assert_eq!(got, context.collect(p, date));
+            got
+        };
+        for days in [-1, 0, 2, 1, 4, 5, 2] {
+            check(&player, home, days);
+        }
+        check(
+            &player,
+            SeniorContext {
+                club: 7,
+                standard: 0.9,
+                ..home
+            },
+            2,
+        );
+        check(
+            &player,
+            SeniorContext {
+                group: PlayerFieldPositionGroup::Forward,
+                ..home
+            },
+            2,
+        );
+        let before = check(&player, home, 2);
+        let mut row = player.statistics.appearance_evidence()[0].clone();
+        row.minutes = Some(1);
+        player.statistics.add_appearance_evidence(row);
+        assert!(check(&player, home, 2).involvement < before.involvement);
     }
 }

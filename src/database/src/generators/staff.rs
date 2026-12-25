@@ -1,7 +1,12 @@
+mod appointment;
+#[cfg(test)]
+mod tests;
+
 use crate::generators::rng::HydrationRng;
 use crate::generators::world_start::WorldStart;
 use chrono::{Datelike, NaiveDate};
 use core::shared::FullName;
+use core::transfers::scouting::desk::StaffIdSequence;
 use core::utils::FloatUtils;
 use core::utils::IntegerUtils;
 use core::{
@@ -10,10 +15,6 @@ use core::{
     StaffGoalkeeperCoaching, StaffKnowledge, StaffLicenseType, StaffMedical, StaffMental,
     StaffPosition, StaffStatus, TechnicalFocusType,
 };
-use std::sync::LazyLock;
-use std::sync::atomic::{AtomicU32, Ordering};
-
-static STAFF_ID_SEQUENCE: LazyLock<AtomicU32> = LazyLock::new(|| AtomicU32::new(1));
 
 pub struct StaffGenerator {
     people_names_data: PeopleNameGeneratorData,
@@ -46,14 +47,12 @@ impl StaffGenerator {
         let month = IntegerUtils::random(1, 12) as u32;
         let day = IntegerUtils::random(1, 29) as u32;
 
-        let salary_min = (1000.0 + rep_factor * 20000.0) as i32;
-        let salary_max = (5000.0 + rep_factor * 150000.0) as i32;
-
-        let mut attributes = Self::generate_staff_attributes(rep_factor);
-        Self::specialize(&mut attributes, &position, rep_factor);
+        let (salary_min, salary_max) = Self::salary_range(rep_factor);
+        let attributes =
+            Self::generate_staff_attributes(rep_factor, &position, IntegerUtils::random);
 
         Staff::new(
-            STAFF_ID_SEQUENCE.fetch_add(1, Ordering::SeqCst),
+            StaffIdSequence::next(),
             FullName::new(self.generate_first_name(), self.generate_last_name()),
             country_id,
             NaiveDate::from_ymd_opt(year as i32, month, day).unwrap(),
@@ -65,8 +64,8 @@ impl StaffGenerator {
                 StaffStatus::Active,
             )),
             Self::generate_person_attributes(),
-            Self::generate_staff_license_type(),
-            Some(Self::generate_staff_focus()),
+            Self::license(IntegerUtils::random(0, 6)),
+            Some(Self::generate_staff_focus(HydrationRng::from_entropy)),
         )
     }
 
@@ -86,33 +85,38 @@ impl StaffGenerator {
         }
     }
 
-    fn generate_staff_license_type() -> StaffLicenseType {
-        match IntegerUtils::random(0, 6) {
+    fn salary_range(rep_factor: f32) -> (i32, i32) {
+        (
+            (1000.0 + rep_factor * 20000.0) as i32,
+            (5000.0 + rep_factor * 150000.0) as i32,
+        )
+    }
+
+    fn license(rank: i32) -> StaffLicenseType {
+        match rank {
             0 => StaffLicenseType::ContinentalPro,
             1 => StaffLicenseType::ContinentalA,
             2 => StaffLicenseType::ContinentalB,
             3 => StaffLicenseType::ContinentalC,
             4 => StaffLicenseType::NationalA,
             5 => StaffLicenseType::NationalB,
-            6 => StaffLicenseType::NationalC,
             _ => StaffLicenseType::NationalC,
         }
     }
 
-    fn generate_staff_focus() -> CoachFocus {
+    fn generate_staff_focus(mut stream: impl FnMut() -> HydrationRng) -> CoachFocus {
         CoachFocus {
-            technical_focus: Self::random_unique(TECHNICAL_FOCUSES, 3),
-            mental_focus: Self::random_unique(MENTAL_FOCUSES, 5),
-            physical_focus: Self::random_unique(PHYSICAL_FOCUSES, 4),
+            technical_focus: Self::random_unique(stream(), TECHNICAL_FOCUSES, 3),
+            mental_focus: Self::random_unique(stream(), MENTAL_FOCUSES, 5),
+            physical_focus: Self::random_unique(stream(), PHYSICAL_FOCUSES, 4),
         }
     }
 
-    /// Draw `count` distinct entries from one focus catalogue. Each call
-    /// owns its entropy stream, matching the per-catalogue draws the
-    /// generator has always made.
-    fn random_unique<T: Copy + PartialEq>(values: &[T], count: usize) -> Vec<T> {
-        let mut rng = HydrationRng::from_entropy();
-
+    fn random_unique<T: Copy + PartialEq>(
+        mut rng: HydrationRng,
+        values: &[T],
+        count: usize,
+    ) -> Vec<T> {
         let mut random_values = Vec::with_capacity(count);
 
         while random_values.len() < count {
@@ -142,14 +146,19 @@ impl StaffGenerator {
     /// specialist role, but physiotherapy feeds injury calibration and
     /// judging-ability feeds the shortlists, so those bands are left exactly
     /// where the existing calibration put them.
-    fn specialize(attributes: &mut StaffAttributes, position: &StaffPosition, rep_factor: f32) {
+    fn specialize(
+        attributes: &mut StaffAttributes,
+        position: &StaffPosition,
+        rep_factor: f32,
+        mut draw: impl FnMut(i32, i32) -> i32,
+    ) {
         if *position != StaffPosition::GoalkeeperCoach {
             return;
         }
         let attr_min = (rep_factor * 8.0) as i32;
         let attr_max = (6 + (rep_factor * 14.0) as i32).min(20);
         let floor = (attr_min + attr_max) / 2;
-        let specialist = || IntegerUtils::random(floor, attr_max) as u8;
+        let mut specialist = || draw(floor, attr_max) as u8;
 
         let gk = &mut attributes.goalkeeping;
         gk.shot_stopping = gk.shot_stopping.max(specialist());
@@ -163,51 +172,58 @@ impl StaffGenerator {
         knowledge.judging_player_potential = knowledge.judging_player_potential.max(specialist());
     }
 
-    fn generate_staff_attributes(rep_factor: f32) -> StaffAttributes {
+    fn generate_staff_attributes(
+        rep_factor: f32,
+        position: &StaffPosition,
+        mut draw: impl FnMut(i32, i32) -> i32,
+    ) -> StaffAttributes {
         let attr_min = (rep_factor * 8.0) as i32;
         let attr_max = (6 + (rep_factor * 14.0) as i32).min(20);
 
-        StaffAttributes {
+        let mut rating = || draw(attr_min, attr_max) as u8;
+        let mut attributes = StaffAttributes {
             coaching: StaffCoaching {
-                attacking: IntegerUtils::random(attr_min, attr_max) as u8,
-                defending: IntegerUtils::random(attr_min, attr_max) as u8,
-                fitness: IntegerUtils::random(attr_min, attr_max) as u8,
-                mental: IntegerUtils::random(attr_min, attr_max) as u8,
-                tactical: IntegerUtils::random(attr_min, attr_max) as u8,
-                technical: IntegerUtils::random(attr_min, attr_max) as u8,
-                working_with_youngsters: IntegerUtils::random(attr_min, attr_max) as u8,
+                attacking: rating(),
+                defending: rating(),
+                fitness: rating(),
+                mental: rating(),
+                tactical: rating(),
+                technical: rating(),
+                working_with_youngsters: rating(),
             },
             goalkeeping: StaffGoalkeeperCoaching {
-                distribution: IntegerUtils::random(attr_min, attr_max) as u8,
-                handling: IntegerUtils::random(attr_min, attr_max) as u8,
-                shot_stopping: IntegerUtils::random(attr_min, attr_max) as u8,
+                distribution: rating(),
+                handling: rating(),
+                shot_stopping: rating(),
             },
             mental: StaffMental {
-                adaptability: IntegerUtils::random(attr_min, attr_max) as u8,
-                determination: IntegerUtils::random(attr_min, attr_max) as u8,
-                discipline: IntegerUtils::random(attr_min, attr_max) as u8,
-                man_management: IntegerUtils::random(attr_min, attr_max) as u8,
-                motivating: IntegerUtils::random(attr_min, attr_max) as u8,
+                adaptability: rating(),
+                determination: rating(),
+                discipline: rating(),
+                man_management: rating(),
+                motivating: rating(),
             },
             knowledge: StaffKnowledge {
-                judging_player_ability: IntegerUtils::random(attr_min, attr_max) as u8,
-                judging_player_potential: IntegerUtils::random(attr_min, attr_max) as u8,
-                tactical_knowledge: IntegerUtils::random(attr_min, attr_max) as u8,
+                judging_player_ability: rating(),
+                judging_player_potential: rating(),
+                tactical_knowledge: rating(),
                 known_regions: Vec::new(), // populated after creation based on scout nationality/assignment
                 region_familiarity: Vec::new(),
                 known_countries: Vec::new(),
             },
             data_analysis: StaffDataAnalysis {
-                judging_player_data: IntegerUtils::random(attr_min, attr_max) as u8,
-                judging_team_data: IntegerUtils::random(attr_min, attr_max) as u8,
-                presenting_data: IntegerUtils::random(attr_min, attr_max) as u8,
+                judging_player_data: rating(),
+                judging_team_data: rating(),
+                presenting_data: rating(),
             },
             medical: StaffMedical {
-                physiotherapy: IntegerUtils::random(attr_min, attr_max) as u8,
-                sports_science: IntegerUtils::random(attr_min, attr_max) as u8,
-                non_player_tendencies: IntegerUtils::random(attr_min, attr_max) as u8,
+                physiotherapy: rating(),
+                sports_science: rating(),
+                non_player_tendencies: rating(),
             },
-        }
+        };
+        Self::specialize(&mut attributes, position, rep_factor, draw);
+        attributes
     }
 
     fn generate_first_name(&self) -> String {

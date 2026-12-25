@@ -66,6 +66,61 @@ fn the_same_work_and_potential_preserve_different_bodies() {
 }
 
 #[test]
+fn repeated_layoffs_repay_only_the_surviving_loss_even_after_a_drill() {
+    use crate::club::player::development::GrowthSource;
+    use crate::club::player::maturation::MaturationGroup;
+    let pos = PlayerPositionType::MidfielderCenter;
+    let date = d(2026, 1, 5);
+    for year in [2000, 1992] {
+        let mut p = make_player(
+            d(year, 1, 1),
+            pos,
+            baseline_skills(),
+            170,
+            person_pro(14., 14.),
+        );
+        p.draw_blueprint(date);
+        let opening = p.skills_to_array();
+        let mut work = SessionWork::default();
+        work.practise(SkillKey::Pace, 0.0001);
+        for repeat in 0..2 {
+            let first = date + Duration::weeks(repeat * 10);
+            let peak = p.skill_level(SkillKey::Pace);
+            for week in 0..8 {
+                p.process_development(first + Duration::weeks(week));
+            }
+            let low = p.skill_level(SkillKey::Pace);
+            let remaining = p.development.remaining();
+            for week in 8..10 {
+                let day = first + Duration::weeks(week);
+                p.on_training_session(&work, day);
+                p.process_development(day);
+            }
+            assert!(low < p.skill_level(SkillKey::Pace));
+            assert!(p.skill_level(SkillKey::Pace) <= peak + 0.0001);
+            assert_eq!(remaining, p.development.remaining());
+            if year == 1992 {
+                assert!(p.skill_level(SkillKey::Pace) < peak);
+            }
+        }
+        let season = p.development.ledger.this_season();
+        let end = p.skills_to_array();
+        for family in MaturationGroup::ALL {
+            let net: f32 = SkillKey::ALL
+                .into_iter()
+                .filter(|k| PositionalSkillCeilings::maturation_group(k.idx()) == family)
+                .map(|k| end[k.idx()] - opening[k.idx()])
+                .sum();
+            let sources: f32 = GrowthSource::ALL
+                .into_iter()
+                .map(|s| season.change(s, family))
+                .sum();
+            assert!((net - sources).abs() < 0.0001);
+        }
+    }
+}
+
+#[test]
 fn speed_peaks_before_strength_and_ageing_is_gradual() {
     use SkillKey::*;
     let pos = PlayerPositionType::Goalkeeper;

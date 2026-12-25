@@ -1,0 +1,15 @@
+{% macro render(person, name) -%}
+<div class="fm-ph-photo-frame fm-sp-portrait">
+    <div class="fm-ph-photo-img">
+        <i class="fa fa-user" aria-hidden="true"></i>
+        {% if person.imported %}
+        <img src="{{ crate::face::PHOTO_LIBRARY }}/{{ person.id }}.png" alt="{{ name }}" loading="lazy"
+             onload="this.closest('.fm-sp-portrait').classList.add('has-photo')"
+             onerror="this.remove()">
+        {% endif %}
+    </div>
+    {% if person.imported %}
+    <a class="fm-ph-watermark" href="https://www.df11faces.com/" target="_blank" rel="nofollow noopener noreferrer">DF11 Faces</a>
+    {% endif %}
+</div>
+{%- endmacro %}

@@ -1,9 +1,11 @@
-use std::collections::HashMap;
 pub mod goalkeeping;
 pub mod routes;
+#[cfg(test)]
+mod tests;
 
 use crate::leagues::address::LeagueAddress;
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
+use crate::staff::StaffIdentity;
 use crate::teams::newspaper::NewspaperCounter;
 use crate::teams::staff::goalkeeping::{GoalkeepingDepartmentView, GoalkeepingPanel};
 use crate::teams::{TeamLookup, TeamNeighborhood};
@@ -12,9 +14,12 @@ use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, State};
 use axum::response::IntoResponse;
+use chrono::NaiveDate;
+use core::club::staff::StaffTitle;
 use core::utils::{DateUtils, FormattingUtils};
-use core::{SimulatorData, StaffPosition};
+use core::{SimulatorData, Staff, StaffClubContract, StaffPosition, Team, TeamType};
 use serde::Deserialize;
+use std::collections::BTreeMap;
 
 #[derive(Deserialize)]
 pub struct TeamStaffRequest {
@@ -53,7 +58,7 @@ pub struct TeamStaffTemplate {
 }
 
 pub struct StaffGroup {
-    pub group_key: String,
+    department: Department,
     pub members: Vec<StaffMember>,
 }
 
@@ -61,13 +66,15 @@ pub struct StaffMember {
     pub id: u32,
     pub first_name: String,
     pub last_name: String,
-    pub role_key: String,
+    pub role: String,
     pub country_slug: String,
     pub country_code: String,
     pub country_name: String,
-    pub age: u8,
-    pub contract_end: String,
+    pub age: Option<u8>,
+    pub contract_end: NaiveDate,
     pub wage: String,
+    pub imported: bool,
+    priority: u8,
 }
 
 pub struct TeamStaffPage;
@@ -91,13 +98,12 @@ impl TeamStaffPage {
 
     fn template(
         data: &SimulatorData,
-        team: &core::Team,
+        team: &Team,
         i18n: I18n,
         route_params: &TeamStaffRequest,
     ) -> Result<TeamStaffTemplate, ApiError> {
         let league = team.league_id.and_then(|id| data.league(id));
-        let now = data.date.date();
-        let staff_groups = StaffGroup::collect(data, team, now);
+        let staff_groups = StaffGroup::collect(data, team, &i18n);
 
         let current_path = format!("/{}/teams/{}/staff", route_params.lang, team.slug);
         let neighborhood = TeamNeighborhood::for_club(team.club_id, data, &i18n)?;
@@ -141,8 +147,7 @@ impl TeamStaffPage {
             team_slug: team.slug.clone(),
             active_tab: "staff",
             show_finances_tab: team.team_type.is_own_team(),
-            show_academy_tab: team.team_type == core::TeamType::Main
-                || team.team_type == core::TeamType::U18,
+            show_academy_tab: matches!(team.team_type, TeamType::Main | TeamType::U18),
             newspaper_count: NewspaperCounter::count(data, team),
             staff_groups,
             goalkeeping: GoalkeepingPanel::for_team(data, team),
@@ -151,133 +156,146 @@ impl TeamStaffPage {
 }
 
 impl StaffGroup {
-    fn collect(data: &SimulatorData, team: &core::Team, now: chrono::NaiveDate) -> Vec<StaffGroup> {
-        let mut groups_map: HashMap<&str, Vec<StaffMember>> = HashMap::new();
+    fn is_management(&self) -> bool {
+        self.department == Department::Management
+    }
 
+    fn collect(data: &SimulatorData, team: &Team, i18n: &I18n) -> Vec<Self> {
+        let mut groups = BTreeMap::<Department, Vec<StaffMember>>::new();
         for staff in team.staffs.iter() {
             let Some(contract) = &staff.contract else {
                 continue;
             };
-
-            if contract.position == StaffPosition::Free {
+            let Some((department, priority)) = Department::placement(contract, team.team_type)
+            else {
                 continue;
-            }
-
-            let group_key = StaffLabels::group_key(&contract.position);
-            let member = StaffMember::of(data, staff, contract, now);
-            groups_map.entry(group_key).or_default().push(member);
+            };
+            groups
+                .entry(department)
+                .or_default()
+                .push(StaffMember::of(data, staff, contract, priority, i18n));
         }
 
-        let mut groups: Vec<StaffGroup> = groups_map
-            .into_iter()
-            .map(|(key, members)| StaffGroup {
-                group_key: key.to_string(),
-                members,
-            })
-            .collect();
-
-        groups.sort_by_key(|g| StaffLabels::sort_order(&g.group_key));
         groups
+            .into_iter()
+            .map(|(department, mut members)| {
+                members.sort_by_cached_key(|m| {
+                    (
+                        m.priority,
+                        m.last_name.to_lowercase(),
+                        m.first_name.to_lowercase(),
+                        m.id,
+                    )
+                });
+                // Keep the first assistant beside the lead even during a handover.
+                if department == Department::Management
+                    && let Some(index) = members
+                        .iter()
+                        .position(|m| m.priority == Department::ASSISTANT)
+                    && index > 1
+                {
+                    members[1..=index].rotate_right(1);
+                }
+                Self {
+                    department,
+                    members,
+                }
+            })
+            .collect()
+    }
+
+    fn key(&self) -> &'static str {
+        match self.department {
+            Department::Management => "staff_group_management",
+            Department::Directors => "staff_ownership_directors",
+            Department::Coaching => "staff_group_coaching",
+            Department::Scouting => "staff_group_scouting",
+            Department::Medical => "staff_group_medical",
+        }
     }
 }
 
 impl StaffMember {
     fn of(
         data: &SimulatorData,
-        staff: &core::Staff,
-        contract: &core::StaffClubContract,
-        now: chrono::NaiveDate,
+        staff: &Staff,
+        contract: &StaffClubContract,
+        priority: u8,
+        i18n: &I18n,
     ) -> Self {
-        let country = data.country(staff.country_id);
+        let (country_slug, country_code, country_name) =
+            StaffIdentity::country(data, staff.country_id);
+        let country_name = i18n
+            .country_name(&country_code)
+            .map_or(country_name, str::to_owned);
 
         StaffMember {
             id: staff.id,
-            first_name: staff.full_name.first_name.clone(),
-            last_name: staff.full_name.last_name.clone(),
-            role_key: StaffLabels::role_key(&contract.position).to_string(),
-            country_slug: country.map(|c| c.slug.clone()).unwrap_or_default(),
-            country_code: country.map(|c| c.code.clone()).unwrap_or_default(),
-            country_name: country.map(|c| c.name.clone()).unwrap_or_default(),
-            age: DateUtils::age(staff.birth_date, now),
-            contract_end: contract.expired.format("%d.%m.%Y").to_string(),
+            first_name: staff.full_name.display_first_name().to_owned(),
+            last_name: staff.full_name.display_last_name().to_owned(),
+            role: StaffIdentity::role(staff, i18n),
+            country_slug,
+            country_code,
+            country_name,
+            age: staff
+                .origin
+                .birthday_known()
+                .then(|| DateUtils::age(staff.birth_date, data.date.date())),
+            contract_end: contract.expired,
             wage: FormattingUtils::format_money(contract.salary as f64),
+            imported: staff.origin.is_imported(),
+            priority,
         }
     }
 }
 
-struct StaffLabels;
+/// Departments appear in declaration order on the Staff tab.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Department {
+    Management,
+    Directors,
+    Coaching,
+    Scouting,
+    Medical,
+}
 
-impl StaffLabels {
-    fn role_key(position: &StaffPosition) -> &'static str {
-        match position {
-            StaffPosition::Manager => "staff_manager",
-            StaffPosition::AssistantManager => "staff_assistant_manager",
-            StaffPosition::CaretakerManager => "staff_caretaker_manager",
-            StaffPosition::Coach => "staff_coach",
-            StaffPosition::FirstTeamCoach => "staff_first_team_coach",
-            StaffPosition::FitnessCoach => "staff_fitness_coach",
-            StaffPosition::GoalkeeperCoach => "staff_goalkeeper_coach",
-            StaffPosition::YouthCoach => "staff_youth_coach",
-            StaffPosition::U21Manager => "staff_u21_manager",
-            StaffPosition::U19Manager => "staff_u19_manager",
-            StaffPosition::Scout => "staff_scout",
-            StaffPosition::ChiefScout => "staff_chief_scout",
-            StaffPosition::Physio => "staff_physio",
-            StaffPosition::HeadOfPhysio => "staff_head_of_physio",
-            StaffPosition::Chairman => "staff_chairman",
-            StaffPosition::Director => "staff_director",
-            StaffPosition::ManagingDirector => "staff_managing_director",
-            StaffPosition::DirectorOfFootball => "staff_director_of_football",
-            StaffPosition::GeneralManager => "staff_general_manager",
-            StaffPosition::HeadOfYouthDevelopment => "staff_head_of_youth_dev",
-            StaffPosition::MediaPundit => "staff_media_pundit",
-            StaffPosition::DataAnalyst => "staff_data_analyst",
-            StaffPosition::HeadOfRecruitment => "staff_head_of_recruitment",
-            StaffPosition::Free => "staff_free",
-        }
-    }
+impl Department {
+    const ASSISTANT: u8 = 2;
 
-    fn group_key(position: &StaffPosition) -> &'static str {
-        match position {
-            StaffPosition::Manager
-            | StaffPosition::AssistantManager
-            | StaffPosition::CaretakerManager => "staff_group_management",
-
-            StaffPosition::Coach
-            | StaffPosition::FirstTeamCoach
-            | StaffPosition::FitnessCoach
-            | StaffPosition::GoalkeeperCoach
-            | StaffPosition::YouthCoach
-            | StaffPosition::U21Manager
-            | StaffPosition::U19Manager => "staff_group_coaching",
-
-            StaffPosition::Scout
-            | StaffPosition::ChiefScout
-            | StaffPosition::HeadOfRecruitment
-            | StaffPosition::DataAnalyst => "staff_group_scouting",
-
-            StaffPosition::Physio | StaffPosition::HeadOfPhysio => "staff_group_medical",
-
-            StaffPosition::Chairman
-            | StaffPosition::Director
-            | StaffPosition::ManagingDirector
-            | StaffPosition::DirectorOfFootball
-            | StaffPosition::GeneralManager
-            | StaffPosition::HeadOfYouthDevelopment
-            | StaffPosition::MediaPundit => "staff_group_directors",
-
-            StaffPosition::Free => "staff_group_other",
-        }
-    }
-
-    fn sort_order(group_key: &str) -> u8 {
-        match group_key {
-            "staff_group_management" => 0,
-            "staff_group_directors" => 1,
-            "staff_group_coaching" => 2,
-            "staff_group_scouting" => 3,
-            "staff_group_medical" => 4,
-            _ => 5,
-        }
+    fn placement(contract: &StaffClubContract, team: TeamType) -> Option<(Self, u8)> {
+        use StaffPosition::*;
+        let title = contract.appointment.map(|a| a.title);
+        Some(match contract.position {
+            Free => return None,
+            Manager => (Self::Management, 0),
+            // A squad manager can have coaching duties in the simulation.
+            U19Manager | U21Manager if team.is_youth() => (Self::Management, 0),
+            YouthCoach | Coach if team != TeamType::Main && title == Some(StaffTitle::Manager) => {
+                (Self::Management, 0)
+            }
+            CaretakerManager => (Self::Management, 1),
+            AssistantManager => (Self::Management, Self::ASSISTANT),
+            Chairman if title == Some(StaffTitle::Owner) => (Self::Directors, 0),
+            Chairman => (Self::Directors, 1),
+            DirectorOfFootball => (Self::Directors, 2),
+            ManagingDirector => (Self::Directors, 3),
+            GeneralManager => (Self::Directors, 4),
+            HeadOfYouthDevelopment => (Self::Directors, 5),
+            Director => (Self::Directors, 6),
+            MediaPundit => (Self::Directors, 7),
+            FirstTeamCoach => (Self::Coaching, 0),
+            GoalkeeperCoach => (Self::Coaching, 1),
+            FitnessCoach => (Self::Coaching, 2),
+            Coach => (Self::Coaching, 3),
+            U21Manager => (Self::Coaching, 4),
+            U19Manager => (Self::Coaching, 5),
+            YouthCoach => (Self::Coaching, 6),
+            HeadOfRecruitment => (Self::Scouting, 0),
+            ChiefScout => (Self::Scouting, 1),
+            Scout => (Self::Scouting, 2),
+            DataAnalyst => (Self::Scouting, 3),
+            HeadOfPhysio => (Self::Medical, 0),
+            Physio => (Self::Medical, 1),
+        })
     }
 }

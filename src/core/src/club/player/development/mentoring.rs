@@ -58,7 +58,7 @@ impl Player {
             let before = self.skills_to_array();
             let mut after = before;
             after[key.idx()] = next;
-            self.settle(before, after, GrowthSource::Mentoring);
+            self.settle(before, after, GrowthSource::Mentoring, date);
         }
     }
 }

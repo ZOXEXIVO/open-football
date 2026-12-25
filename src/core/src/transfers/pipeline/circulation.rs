@@ -81,7 +81,7 @@ pub(crate) struct BuyerScan {
     best_in_group: FxHashMap<PlayerFieldPositionGroup, u8>,
     open_request_groups: FxHashSet<PlayerFieldPositionGroup>,
     aging_groups: FxHashSet<PlayerFieldPositionGroup>,
-    fit_by_group: FxHashMap<PlayerFieldPositionGroup, SquadFitSnapshot>,
+    fit_by_group: [SquadFitSnapshot; PlayerFieldPositionGroup::COUNT],
 }
 
 impl BuyerScan {
@@ -132,15 +132,7 @@ impl BuyerScan {
             }
         }
 
-        let fit_by_group: FxHashMap<PlayerFieldPositionGroup, SquadFitSnapshot> = [
-            PlayerFieldPositionGroup::Goalkeeper,
-            PlayerFieldPositionGroup::Defender,
-            PlayerFieldPositionGroup::Midfielder,
-            PlayerFieldPositionGroup::Forward,
-        ]
-        .into_iter()
-        .map(|g| (g, SquadFitSnapshot::build(club, g, date, registration)))
-        .collect();
+        let fit_by_group = SquadFitSnapshot::by_group(club, date, registration);
 
         Some(BuyerScan {
             rep_score,
@@ -169,11 +161,7 @@ impl BuyerScan {
             has_open_request: self.open_request_groups.contains(&group),
             has_aging_starter: self.aging_groups.contains(&group),
             form_discovery_mode: form_discovery,
-            fit: self
-                .fit_by_group
-                .get(&group)
-                .copied()
-                .unwrap_or_else(SquadFitSnapshot::disabled),
+            fit: self.fit_by_group[group.index()],
         }
     }
 }

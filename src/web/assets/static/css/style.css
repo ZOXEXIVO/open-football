@@ -699,8 +699,12 @@ a:active {
    FM PANELS
    ============================================ */
 
-.fm-panel {
+.fm-panel,
+.sq-switch [aria-current] {
     background: linear-gradient(180deg, #1c2830 0%, #192228 100%);
+}
+
+.fm-panel {
     border: 1px solid #263340;
     border-radius: 4px;
     overflow: hidden;
@@ -982,6 +986,212 @@ a.fm-seasonstep-arrow:hover {
     font-weight: 500;
 }
 
+/* Club staff groups */
+.fm-staff-roster {
+    container: staff / inline-size;
+    --staff-accent: #7edeb3;
+    --staff-line: #31424a;
+    --staff-muted: #a7bcc3;
+    --staff-panel: #1b282f;
+    color: #edf5f5;
+    font-variant-numeric: tabular-nums;
+}
+
+.fm-staff-roster *:focus-visible {
+    outline: 2px solid var(--staff-accent);
+    outline-offset: 2px;
+}
+
+.staff-department + .staff-department {
+    margin-top: 26px;
+}
+
+.staff-department h2 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 0 0 12px;
+    color: #b7cbd4;
+    font-size: 12px;
+    font-weight: 650;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+}
+
+.staff-department h2 small {
+    color: var(--staff-muted);
+    font-size: 12px;
+    font-weight: 500;
+    letter-spacing: normal;
+}
+
+.staff-department h2::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid var(--staff-line);
+}
+
+.staff-row {
+    --face-width: 142.5px;
+    --face-height: calc(var(--face-width) * 110 / 95);
+    display: grid;
+    grid-template-columns: repeat(auto-fill, var(--face-width));
+    gap: 22px clamp(16px, 2cqw, 30px);
+    list-style: none;
+    padding: 0;
+    margin: 0;
+}
+
+/* Share the portrait and name tracks so wrapped job titles keep names aligned. */
+.staff-node,
+.staff-card {
+    display: grid;
+    grid-row: span 2;
+    grid-template-rows: subgrid;
+    min-width: 0;
+}
+
+.staff-card {
+    position: relative;
+    isolation: isolate;
+    gap: 8px;
+    line-height: 1.3;
+}
+
+.staff-leaders .staff-row {
+    grid-template-columns: repeat(2, var(--face-width));
+}
+
+.staff-portrait {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    flex: none;
+    width: var(--face-width);
+}
+
+/* Job titles need more room than abbreviated player positions. */
+.staff-portrait .sq-card-meta {
+    flex: auto;
+    font-size: 11px;
+}
+
+.staff-portrait .sq-card-position {
+    padding-left: 5px;
+    letter-spacing: -0.015em;
+    hyphens: auto;
+}
+
+.staff-portrait .sq-card-age {
+    padding-inline: 4px;
+    gap: 2px;
+}
+
+/* Keep these independent links above the stretched staff profile link. */
+.staff-portrait .fm-ph-watermark,
+.staff-country { z-index: 2; }
+.staff-portrait .fa-user { font-size: 48px; }
+
+.staff-caption {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    width: 100%;
+    min-width: 0;
+    color: var(--staff-muted);
+    overflow-wrap: anywhere;
+}
+
+.staff-name {
+    color: #edf5f5;
+    text-decoration: none;
+    font-size: 15px;
+    font-weight: 650;
+}
+
+.staff-name:hover,
+.staff-country:hover {
+    color: var(--staff-accent);
+    text-decoration: underline;
+}
+
+.staff-country,
+.staff-terms {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    font-size: 12px;
+}
+
+.staff-country {
+    color: inherit;
+    text-decoration: none;
+}
+
+.staff-country .flag { flex: none; }
+.staff-pay { color: #edf5f5; font-weight: 600; }
+
+.staff-row .staff-terms,
+.staff-row .staff-country-name {
+    display: none;
+}
+
+.staff-row .staff-country {
+    position: absolute;
+    top: calc(var(--face-height) - 38px);
+    right: 7px;
+    border-radius: 2px;
+    padding: 2px;
+    background: #fff;
+    box-shadow: 0 1px 5px #071a2290;
+}
+
+@container staff (min-width: 696px) {
+    .staff-leaders .staff-row {
+        grid-template-columns: repeat(2, minmax(0, 360px));
+    }
+
+    .staff-leaders .staff-card {
+        display: flex;
+        align-items: center;
+        gap: 14px;
+        height: 100%;
+        background: var(--staff-panel);
+        border-radius: 5px;
+        box-shadow: inset 0 0 0 1px var(--staff-line);
+    }
+
+    .staff-leaders .staff-caption {
+        gap: 6px;
+        padding: 10px 12px 10px 0;
+    }
+
+    .staff-leaders .staff-name { font-size: 18px; }
+    .staff-leaders .staff-terms {
+        display: flex;
+        width: 100%;
+        border-top: 1px solid var(--staff-line);
+        margin-top: 4px;
+        padding-top: 9px;
+    }
+
+    .staff-leaders .staff-country-name { display: inline; }
+    .staff-leaders .staff-country {
+        position: static;
+        background: transparent;
+        padding: 0;
+        box-shadow: none;
+    }
+}
+
+@container staff (max-width: 695px) {
+    .staff-row {
+        --face-width: min(150px, 50cqw - 9px);
+        gap: 18px 16px;
+    }
+}
+
 /* Staff Profile Page */
 
 .fm-staff-profile {
@@ -990,18 +1200,38 @@ a.fm-seasonstep-arrow:hover {
 
 .fm-sp-header {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
+    flex-wrap: wrap;
     gap: 20px;
+}
+
+.fm-sp-portrait {
+    flex-shrink: 0;
+}
+
+/* Leave the image measurable for native lazy loading. */
+.fm-sp-portrait:not(.has-photo) img {
+    position: absolute;
+    opacity: 0;
+}
+
+.fm-sp-portrait:not(.has-photo) .fm-ph-watermark,
+.fm-sp-portrait.has-photo .fa-user {
+    display: none;
 }
 
 .fm-sp-identity {
     display: flex;
     flex-direction: column;
+    flex: 1 1 180px;
+    min-width: 0;
+    overflow-wrap: anywhere;
     gap: 6px;
 }
 
 .fm-sp-info-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     font-size: 13px;
@@ -1014,6 +1244,96 @@ a.fm-seasonstep-arrow:hover {
 
 .fm-sp-detail {
     color: #b0b8c0;
+}
+
+.fm-known-panel > p {
+    margin: 0;
+    padding: 10px 14px;
+    color: #a4b4bf;
+    font-size: 13px;
+    line-height: 1.5;
+}
+
+.fm-known-scroll {
+    overflow-x: auto;
+}
+
+.fm-known-scroll:focus-visible {
+    outline: 2px solid #65adf5;
+    outline-offset: -2px;
+}
+
+.fm-known-players {
+    width: 100%;
+    min-width: 660px;
+    border-collapse: collapse;
+    color: #c8d6e0;
+    font-size: 13px;
+    line-height: 1.4;
+}
+
+.fm-known-players th,
+.fm-known-players td {
+    padding: 10px 14px;
+    text-align: left;
+    vertical-align: middle;
+    border-top: 1px solid #293943;
+    overflow-wrap: anywhere;
+}
+
+.fm-known-players thead th {
+    background: #162028;
+    color: #9eafbc;
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.fm-known-players tbody th {
+    width: 23%;
+    font-weight: 500;
+}
+
+.fm-known-players tbody a {
+    color: #73b9ff;
+}
+
+.fm-known-players tbody tr:hover {
+    background: rgba(255, 255, 255, 0.035);
+}
+
+.fm-known-players .fm-known-count {
+    width: 1%;
+    text-align: center;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.fm-known-players td:last-child {
+    width: 40%;
+}
+
+.fm-known-standing {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 5px 8px;
+}
+
+.fm-known-medal,
+.fm-known-scar {
+    padding: 2px 7px;
+    border-radius: 3px;
+    font-size: 12px;
+}
+
+.fm-known-medal {
+    color: #95dfb7;
+    background: #203d35;
+}
+
+.fm-known-scar {
+    color: #ffb4a8;
+    background: #432e30;
 }
 
 .fm-ph-sep {
@@ -3009,6 +3329,197 @@ a.fm-seasonstep-arrow:hover {
 /* ============================================
    TEAM SQUAD PAGE
    ============================================ */
+
+/* Keep the Squad header within the panel when the table needs to scroll. */
+.sq-panel {
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.sq-panel .fm-panel-head {
+    min-height: 43px;
+    gap: 8px;
+    padding: 5px 10px 5px 14px;
+}
+
+.sq-list {
+    overflow-x: auto;
+    scrollbar-width: thin;
+    scrollbar-color: #3b505d transparent;
+}
+
+.sq-switch {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 1.4;
+    letter-spacing: 0.045em;
+    text-transform: uppercase;
+    white-space: nowrap;
+}
+
+.sq-switch a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 27px;
+    padding: 5px 9px;
+    border-radius: 3px;
+    text-decoration: none;
+    color: #adc1ce;
+}
+
+.sq-switch-divider {
+    height: 15px;
+    border-left: 1px solid #566975;
+}
+
+.sq-switch a:hover { color: #f0f7fb; }
+
+.sq-switch [aria-current] {
+    color: #fff;
+    font-weight: 700;
+}
+
+.sq-switch a:focus-visible,
+.sq-card a:focus-visible {
+    outline: 2px solid #7edeb3;
+    outline-offset: -2px;
+}
+
+.sq-cards {
+    container: squad / inline-size;
+    padding: 16px;
+}
+
+.sq-group + .sq-group { margin-top: 26px; }
+
+.sq-group h4 {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    margin: 0 0 12px;
+    color: #b7cbd4;
+    font-size: 12px;
+    font-weight: 650;
+    letter-spacing: 0.9px;
+    text-transform: uppercase;
+}
+
+.sq-group h4 small {
+    color: #a7bcc3;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+.sq-group h4::after {
+    content: "";
+    flex: 1;
+    border-top: 1px solid #31424a;
+}
+
+.sq-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, 142.5px);
+    gap: 22px clamp(16px, 2cqw, 30px);
+    list-style: none;
+    margin: 0;
+    padding: 0;
+}
+
+.sq-card {
+    position: relative;
+    isolation: isolate;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    min-width: 0;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+}
+
+.staff-portrait .fm-sp-portrait,
+.sq-card .fm-ph-photo-frame {
+    width: 100%;
+    height: auto;
+    aspect-ratio: 95 / 110;
+    border-radius: 4px 4px 0 0;
+}
+
+.sq-card .fm-ph-photo-frame:not(.has-photo) .fm-ph-watermark { display: none; }
+
+/* These links sit above the profile link that covers the whole card. */
+.sq-card .fm-ph-watermark,
+.sq-card-country { z-index: 2; }
+
+.sq-card-country {
+    position: absolute;
+    bottom: 17px;
+    right: 5px;
+    display: flex;
+    padding: 2px;
+    border-radius: 2px;
+    background: #fff;
+    box-shadow: 0 1px 5px #071a2290;
+}
+
+.sq-card-name {
+    margin-top: 8px;
+    color: #edf5f5;
+    text-decoration: none;
+    font-size: 15px;
+    font-weight: 650;
+}
+
+.sq-card-name:hover,
+.sq-card-name:focus-visible {
+    color: #7edeb3;
+    text-decoration: underline;
+}
+
+.sq-card-meta {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
+    overflow: hidden;
+    border-radius: 0 0 4px 4px;
+    background: #314551;
+    color: #e3edf2;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.2;
+}
+
+.sq-card-position {
+    align-self: center;
+    padding: 7px 3px 7px 6px;
+    overflow-wrap: anywhere;
+}
+
+.sq-card-age {
+    display: flex;
+    align-items: center;
+    flex-shrink: 0;
+    gap: 3px;
+    padding: 5px 6px;
+    background: #cedfe7;
+    color: #15242e;
+    line-height: 1.15;
+    white-space: nowrap;
+}
+
+.sq-card-age b {
+    font-size: 16px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+@container squad (max-width: 695px) {
+    .sq-grid {
+        grid-template-columns: repeat(auto-fill, min(150px, 50cqw - 9px));
+        gap: 18px 16px;
+    }
+}
 
 .fm-squad {
     width: 100%;
@@ -9292,7 +9803,7 @@ html.match-scroll-locked body {
 
     .fm-player-grid-right {
         order: 1;
-        flex: 1 0 min(100%, max(500px, 70%));
+        flex: 1 0 max(500px, 70%);
     }
 
     .fp-field {
@@ -9435,7 +9946,7 @@ html.match-scroll-locked body {
         font-size: 18px;
     }
 
-    /* Skills grid: horizontal columns, no scroll */
+    /* Keep all three attribute columns in the player grid's horizontal scroll. */
     .fm-skills-grid {
         display: flex;
     }
@@ -9470,12 +9981,7 @@ html.match-scroll-locked body {
         border-right: none;
     }
 
-    .fm-skills-grid.fm-player-skills {
-        flex-wrap: wrap;
-    }
-
     .fm-player-skills.fm-skills-grid .fm-skill-col {
-        flex: 1 1 158px;
         padding: 10px 8px;
     }
 

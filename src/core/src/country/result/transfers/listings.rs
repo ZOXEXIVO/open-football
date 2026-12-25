@@ -250,8 +250,8 @@ impl ListingPass {
             }
             for row in market
                 .listings
-                .iter_mut()
-                .filter(|l| l.club_id == club.id && l.status.is_open() && l.is_seller_advertised())
+                .open_mut()
+                .filter(|l| l.club_id == club.id && l.is_seller_advertised())
             {
                 row.defer_withdrawal(false);
                 let id = row.player_id;
@@ -319,8 +319,8 @@ impl ListingPass {
         for row in country
             .transfer_market
             .listings
-            .iter_mut()
-            .filter(|l| l.status.is_open() && l.is_seller_advertised())
+            .open_mut()
+            .filter(|l| l.is_seller_advertised())
         {
             let pair = quotes
                 .entry((row.club_id, row.player_id))
@@ -381,7 +381,7 @@ impl ListingPass {
         let listed_ids: FxHashSet<u32> = country
             .transfer_market
             .listings
-            .iter()
+            .open()
             .filter(|l| {
                 l.listing_type == TransferListingType::Transfer
                     && l.origin.is_genuine_sale()
@@ -425,7 +425,7 @@ impl ListingPass {
         for listing in country
             .transfer_market
             .listings
-            .iter()
+            .open()
             .filter(|l| l.is_live_sale() && !in_negotiation.contains(&l.player_id))
         {
             stranded
@@ -480,7 +480,7 @@ impl ListingPass {
                     anchor,
                     board_floor,
                 } => {
-                    for listing in country.transfer_market.listings.iter_mut().filter(|l| {
+                    for listing in country.transfer_market.listings.open_mut().filter(|l| {
                         l.is_live_sale() && l.player_id == player_id && l.club_id == club_id
                     }) {
                         listing.asking_price.amount = anchor;
@@ -490,7 +490,7 @@ impl ListingPass {
                     }
                 }
                 StrandedEffect::Retire { player_id } => {
-                    for listing in country.transfer_market.listings.iter_mut().filter(|l| {
+                    for listing in country.transfer_market.listings.open_mut().filter(|l| {
                         l.club_id == club_id && l.player_id == player_id && l.is_live_sale()
                     }) {
                         listing.withdraw();

@@ -19,15 +19,18 @@
 //! - [`timing`]: how early or late his body matures.
 //! - [`ledger`]: change by source, and `DevelopmentRead`.
 
+mod allocation;
 mod blueprint;
 mod ceilings;
 mod football;
+mod group;
 mod layoff;
 mod ledger;
 mod mentoring;
 mod opening;
 mod physical;
 mod session;
+mod settlement;
 mod skills_array;
 mod state;
 mod tick;
@@ -38,9 +41,11 @@ mod work;
 pub use blueprint::SkillBlueprint;
 pub use ceilings::PositionalSkillCeilings;
 pub use football::{BankedFootball, FootballFit, MatchFootball, SquadRole};
+pub use group::DevelopmentGroup;
 pub use layoff::Layoff;
 pub use ledger::{DevelopmentRead, GrowthLedger, GrowthSource, SeasonGrowth};
 pub use mentoring::Mentoring;
+pub use settlement::GroupChange;
 pub use skills_array::{SkillCategory, SkillKey};
 pub use state::PlayerDevelopment;
 pub use timing::MaturationTiming;

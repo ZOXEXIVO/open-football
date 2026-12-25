@@ -8,6 +8,7 @@ use crate::transfers::pipeline::{
 use crate::transfers::scouting::recruitment::ScoutPlayerMonitoring;
 use crate::{Club, Player, PlayerPositionType, SimulatorData, Staff};
 use chrono::{Datelike, NaiveDate, Weekday};
+use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -179,55 +180,63 @@ impl Prospect {
         }
         sources
     }
+    fn audience<'a>(&'a self, listeners: &[Listener<'_>]) -> Vec<(&'a Account, Vec<(u32, u32)>)> {
+        self.sources()
+            .into_iter()
+            .map(|source| {
+                let informed: FxHashSet<_> = self
+                    .accounts
+                    .iter()
+                    .filter(|a| a.fixture == source.fixture)
+                    .map(|a| a.club)
+                    .collect();
+                let mut candidates: Vec<_> = listeners
+                    .iter()
+                    .filter(|l| {
+                        l.club.id != self.club
+                            && Some(l.club.id) != self.owner
+                            && (self.youth || (self.league > 0 && self.league < l.division))
+                            && !informed.contains(&l.club.id)
+                            && l.scout.id != source.scout
+                            && !l.club.is_rival(source.club)
+                    })
+                    .map(|l| (l.rank(source), l))
+                    .collect();
+                candidates.sort_unstable_by_key(|(rank, _)| *rank);
+                let mut told = FxHashSet::default();
+                let recipients = candidates
+                    .into_iter()
+                    .filter(|(_, l)| told.insert(l.club.id))
+                    .take(4)
+                    .map(|(_, l)| (l.club.id, l.scout.id))
+                    .collect();
+                (source, recipients)
+            })
+            .collect()
+    }
+
     fn share(
         &self,
-        listeners: &[Listener<'_>],
+        audience: Vec<(&Account, Vec<(u32, u32)>)>,
         inbox: &mut Inbox,
         shared: &mut FxHashMap<u32, u8>,
     ) {
         let mut heard = FxHashMap::default();
-        for source in self.sources() {
+        for (source, recipients) in audience {
             let count = shared.entry(source.scout).or_default();
-            if *count >= 8 {
-                continue;
-            }
-            let informed: FxHashSet<_> = self
-                .accounts
-                .iter()
-                .filter(|a| a.fixture == source.fixture)
-                .map(|a| a.club)
-                .collect();
-            let mut candidates: Vec<_> = listeners
-                .iter()
-                .filter(|l| {
-                    l.club.id != self.club
-                        && Some(l.club.id) != self.owner
-                        && (self.youth || (self.league > 0 && self.league < l.division))
-                        && !informed.contains(&l.club.id)
-                        && l.scout.id != source.scout
-                        && !l.club.is_rival(source.club)
-                })
-                .map(|l| (l.rank(source), l))
-                .collect();
-            candidates.sort_unstable_by_key(|(rank, _)| *rank);
-            let mut told = FxHashSet::default();
-            for (_, listener) in candidates {
-                let club = listener.club.id;
-                if !told.insert(club) {
-                    continue;
+            for (club, recipient) in recipients {
+                if *count >= 8 {
+                    break;
                 }
                 let tip = heard.entry(club).or_insert_with(|| ScoutTip {
                     player: self.player,
                     fielding_club: self.club,
                     position: self.position,
-                    recipient: listener.scout.id,
+                    recipient,
                     accounts: Vec::new(),
                 });
                 tip.accounts.push(source.clone());
                 *count += 1;
-                if told.len() == 4 || *count >= 8 {
-                    break;
-                }
             }
         }
         for (club, tip) in heard {
@@ -307,21 +316,37 @@ impl ClubTransferPlan {
 
 impl ScoutNetwork {
     fn collect(data: &SimulatorData, date: NaiveDate) -> Self {
-        let mut network = Self::default();
-        for country in data.continents.iter().flat_map(|c| &c.countries) {
-            for club in &country.clubs {
+        let reports: Vec<_> = data
+            .continents
+            .par_iter()
+            .flat_map(|area| area.countries.par_iter())
+            .flat_map(|country| country.clubs.par_iter())
+            .flat_map_iter(|club| {
                 let plan = &club.transfer_plan;
-                for file in &plan.scout_monitoring {
-                    let Some((story, row)) = Account::from_file(file, club.id, date) else {
-                        continue;
-                    };
+                plan.scout_monitoring.iter().filter_map(move |file| {
+                    let (story, row) = Account::from_file(file, club.id, date)?;
                     if !Account::strong(row)
                         || !club.teams.scouts(date).any(|s| s.id == story.scout)
                     {
-                        continue;
+                        return None;
                     }
-                    network.record(data, file.player_id, story, row, date);
-                }
+                    let (market, prospect) =
+                        Self::prospect(data, file.player_id, &story, row, date)?;
+                    Some((market, prospect, story))
+                })
+            })
+            .collect();
+        let mut network = Self::default();
+        for (market, prospect, story) in reports {
+            let player = network
+                .markets
+                .entry(market)
+                .or_default()
+                .entry(prospect.player);
+            let (position, club) = (prospect.position, prospect.club);
+            let player = player.or_insert(prospect);
+            if player.position == position && player.club == club {
+                player.accounts.push(story);
             }
         }
         for players in network.markets.values_mut() {
@@ -333,44 +358,30 @@ impl ScoutNetwork {
         network
     }
 
-    fn record(
-        &mut self,
+    fn prospect(
         data: &SimulatorData,
         id: u32,
-        story: Account,
+        story: &Account,
         row: &AppearanceEvidence,
         date: NaiveDate,
-    ) {
+    ) -> Option<(u32, Prospect)> {
         let context = &row.context;
-        let (Some(club), Some(team), Some(position)) =
-            (context.club_id, context.team_id, row.position)
-        else {
-            return;
-        };
-        let Some(side) = data.team(team).filter(|s| s.club_id == club) else {
-            return;
-        };
-        let Some(country) = data.country_by_club(club) else {
-            return;
-        };
-        let Some(p) = side.players.find(id) else {
-            return;
-        };
+        let (club, team, position) = (context.club_id?, context.team_id?, row.position?);
+        let side = data.team(team).filter(|s| s.club_id == club)?;
+        let country = data.country_by_club(club)?;
+        let p = side.players.find(id)?;
         if p.parent_club_id() == Some(story.club)
             || story.club == club
             || !Account::run(p, row, date)
         {
-            return;
+            return None;
         }
         let league = context
             .league_reputation
             .unwrap_or_else(|| country.club_league(club).map_or(0, |l| l.reputation));
-        let player = self
-            .markets
-            .entry(country.id)
-            .or_default()
-            .entry(id)
-            .or_insert_with(|| Prospect {
+        Some((
+            country.id,
+            Prospect {
                 owner: p.parent_club_id(),
                 player: id,
                 club,
@@ -378,10 +389,8 @@ impl ScoutNetwork {
                 youth: side.team_type.is_youth(),
                 league,
                 accounts: Vec::new(),
-            });
-        if player.position == position && player.club == club {
-            player.accounts.push(story);
-        }
+            },
+        ))
     }
 
     fn contacts<'a>(&self, data: &'a SimulatorData, date: NaiveDate) -> Contacts<'a> {
@@ -436,16 +445,23 @@ impl ScoutNetwork {
             .iter()
             .flat_map(|(&market, players)| players.values().map(move |p| (market, p)))
             .collect();
-        stories.sort_unstable_by_key(|(_, p)| (Reverse(p.accounts[0].played), p.player));
+        stories.par_sort_unstable_by_key(|(_, p)| (Reverse(p.accounts[0].played), p.player));
+        // Rank prospective listeners independently. A scout's limit of
+        // eight conversations still goes to the most recent stories first.
+        let audiences: Vec<_> = stories
+            .into_par_iter()
+            .filter_map(|(market, player)| {
+                let listeners = contacts.get(&(market, player.position))?;
+                Some((player, player.audience(listeners)))
+            })
+            .collect();
         let mut shared = FxHashMap::default();
-        for (market, player) in stories {
-            if let Some(listeners) = contacts.get(&(market, player.position)) {
-                player.share(listeners, &mut inbox, &mut shared);
-            }
+        for (player, audience) in audiences {
+            player.share(audience, &mut inbox, &mut shared);
         }
-        for tips in inbox.values_mut() {
-            Self::prioritise(tips, date);
-        }
+        inbox
+            .par_iter_mut()
+            .for_each(|(_, tips)| Self::prioritise(tips, date));
         inbox
     }
 

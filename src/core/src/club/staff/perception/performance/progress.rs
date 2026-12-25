@@ -3,13 +3,33 @@ use std::cmp::Reverse;
 
 /// A dated performance is assigned to at most one period. The size of
 /// a period is determined by the football available, not the calendar.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub(super) struct Display {
     pub date: NaiveDate,
     pub level: f32,
     pub standard: f32,
     pub minutes: f32,
     pub reliability: f32,
+}
+
+/// Time changes the amount of evidence behind a comparison. The relative
+/// minutes, playing standards and level difference stay the same.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Trend {
+    level: f32,
+    pub(super) coverage: f32,
+    comparable: f32,
+}
+
+impl Trend {
+    pub(super) fn reading(self, training: bool) -> RoleReading {
+        RoleReading {
+            level: self.level,
+            confidence: self.coverage / (self.coverage + 2.4)
+                * self.comparable
+                * if training { 0.45 } else { 1.0 },
+        }
+    }
 }
 
 #[derive(Default)]
@@ -37,6 +57,10 @@ impl Period {
 
 impl Display {
     pub(super) fn change(rows: &mut [Self], training: bool) -> Option<RoleReading> {
+        Self::trend(rows).map(|t| t.reading(training))
+    }
+
+    pub(super) fn trend(rows: &mut [Self]) -> Option<Trend> {
         if rows.len() < 4 {
             return None;
         }
@@ -68,11 +92,10 @@ impl Display {
         };
         let coverage = recent.levels.weight.min(early.levels.weight);
         let comparable = 1.0 / (1.0 + step.abs() / 100.0);
-        Some(RoleReading {
+        Some(Trend {
             level: progress,
-            confidence: coverage / (coverage + 2.4)
-                * comparable
-                * if training { 0.45 } else { 1.0 },
+            coverage,
+            comparable,
         })
     }
 

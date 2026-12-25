@@ -13,6 +13,7 @@ use crate::transfers::pipeline::PlayerSummary;
 use crate::utils::random::engine as rng_engine;
 use crate::{Club, Staff};
 use chrono::{Duration, NaiveDateTime};
+use rayon::join;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -96,22 +97,31 @@ pub struct SimulatorData {
 }
 
 /// A whole-world copy, which the game takes for every processing run and
-/// again each simulated week it publishes. Serially it cost longer than the
-/// simulated day; the countries and the free-agent pool are most of it and
-/// are independent, so they are copied across the pool.
+/// again each simulated week it publishes. Expiring staff contracts can
+/// make the staff pool larger than the player pool after the first season.
 impl Clone for SimulatorData {
     fn clone(&self) -> Self {
-        let (continents, free_agents) = rayon::join(
-            || self.continents.par_iter().cloned().collect(),
-            || self.free_agents.clone(),
+        let ((continents, free_agents), (free_agent_staff, indexes)) = join(
+            || {
+                join(
+                    || self.continents.par_iter().cloned().collect(),
+                    || self.free_agents.clone(),
+                )
+            },
+            || {
+                join(
+                    || self.free_agent_staff.par_iter().cloned().collect(),
+                    || self.indexes.clone(),
+                )
+            },
         );
         SimulatorData {
             continents,
             date: self.date,
-            indexes: self.indexes.clone(),
+            indexes,
             free_agents,
             external_registrations: self.external_registrations.clone(),
-            free_agent_staff: self.free_agent_staff.clone(),
+            free_agent_staff,
             retired_coach_standings: self.retired_coach_standings.clone(),
             pending_manager_approaches: self.pending_manager_approaches.clone(),
             global_competitions: self.global_competitions.clone(),
@@ -133,11 +143,17 @@ impl SimulatorData {
         let SimulatorData {
             continents,
             free_agents,
+            free_agent_staff,
             ..
         } = self;
-        rayon::join(
+        join(
             || continents.into_par_iter().for_each(Continent::release),
-            || free_agents.release(),
+            || {
+                join(
+                    || free_agents.release(),
+                    || free_agent_staff.into_par_iter().for_each(drop),
+                )
+            },
         );
     }
 

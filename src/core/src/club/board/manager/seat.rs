@@ -4,6 +4,7 @@ use crate::club::Team;
 use crate::club::mind::organs::memory::{ActorRef, EpisodeKind};
 use crate::club::staff::{StaffClubContract, StaffPosition, StaffStatus};
 use crate::shared::fullname::FullName;
+use crate::transfers::scouting::desk::StaffIdSequence;
 use chrono::{Datelike, Duration, NaiveDate};
 use log::info;
 
@@ -36,7 +37,7 @@ impl ManagerSeat {
             .find_mut_by_position(StaffPosition::CaretakerManager)
             && let Some(c) = caretaker.contract.as_mut()
         {
-            c.position = StaffPosition::Coach;
+            c.reassign(StaffPosition::Coach);
         }
     }
 
@@ -94,13 +95,6 @@ impl ManagerSeat {
         StaffClubContract::new(salary, expires, StaffPosition::Manager, StaffStatus::Active)
     }
 
-    /// Id base for synthetic emergency caretakers. Sits far above any
-    /// generator-allocated staff id, and adding `club_id` keeps each club's
-    /// emergency seat unique and stable across ticks (so it can never
-    /// duplicate). Mirrors the project's high-id-range convention used
-    /// elsewhere (e.g. domestic-cup ids at 800M+).
-    const EMERGENCY_CARETAKER_ID_BASE: u32 = 900_000_000;
-
     /// Token interim salary — a stopgap caretaker isn't on a headline deal.
     const EMERGENCY_CARETAKER_SALARY: u32 = 24_000;
 
@@ -152,7 +146,7 @@ impl ManagerSeat {
                 .unwrap_or(false)
                 && staff.id != keep_id;
             if is_extra_manager && let Some(c) = staff.contract.as_mut() {
-                c.position = StaffPosition::Coach;
+                c.reassign(StaffPosition::Coach);
             }
         }
     }
@@ -164,7 +158,7 @@ impl ManagerSeat {
     /// 60-day interim contract gives the manager market time to find a
     /// permanent appointment.
     pub fn install_emergency_caretaker(team: &mut Team, club_id: u32, today: NaiveDate) {
-        let caretaker_id = Self::EMERGENCY_CARETAKER_ID_BASE.saturating_add(club_id);
+        let caretaker_id = StaffIdSequence::next();
 
         let mut staff = StaffStub::build();
         staff.id = caretaker_id;

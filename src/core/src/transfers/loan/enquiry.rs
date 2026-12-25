@@ -9,6 +9,7 @@ use crate::transfers::pipeline::{ClubTransferPlan, TransferRequest, TransferRequ
 use crate::transfers::scouting::visit::LoanVisit;
 use crate::{PlayerPositionType, SimulatorData};
 use chrono::{Duration, NaiveDate};
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
 use std::mem::take;
@@ -232,33 +233,43 @@ impl LoanEnquiry {
     }
 
     pub(super) fn collect(data: &mut SimulatorData, day: NaiveDate) -> Enquiries {
+        let current: Vec<_> = data
+            .continents
+            .par_iter_mut()
+            .flat_map(|c| c.countries.par_iter_mut())
+            .flat_map_iter(|country| {
+                let market = country.id;
+                country.clubs.iter_mut().flat_map(move |club| {
+                    Self::refresh(&mut club.transfer_plan, market, club.id, day)
+                        .iter()
+                        .copied()
+                })
+            })
+            .collect();
         let mut enquiries = Enquiries::default();
-        for country in data.continents.iter_mut().flat_map(|c| &mut c.countries) {
-            for club in &mut country.clubs {
-                let plan = &mut club.transfer_plan;
-                if plan.loan_enquiries.is_empty() && plan.recent_enquiries.is_empty() {
-                    continue;
-                }
-                // A willing club stays contactable while higher-priority
-                // domestic work consumes today's screens. A visit closes
-                // this request and already screened clubs wait for change.
-                let mut live = take(&mut plan.recent_enquiries);
-                live.retain(|q| day < q.day + Duration::days(7) && q.current(plan, day));
-                for q in take(&mut plan.loan_enquiries) {
-                    if q.current(plan, day) && q.country == country.id && q.borrower == club.id {
-                        live.retain(|old| !q.same_job(old));
-                        live.push(q);
-                    } else {
-                        q.trace(day, "expired");
-                    }
-                }
-                for &q in &live {
-                    enquiries.entry((q.owner, q.player)).or_default().push(q);
-                }
-                plan.recent_enquiries = live;
-            }
+        for q in current {
+            enquiries.entry((q.owner, q.player)).or_default().push(q);
         }
         enquiries
+    }
+
+    fn refresh(plan: &mut ClubTransferPlan, market: u32, borrower: u32, day: NaiveDate) -> &[Self] {
+        // A willing club stays contactable while higher-priority domestic
+        // work consumes today's screens. A visit closes this request.
+        if !plan.loan_enquiries.is_empty() || !plan.recent_enquiries.is_empty() {
+            let mut live = take(&mut plan.recent_enquiries);
+            live.retain(|q| day < q.day + Duration::days(7) && q.current(plan, day));
+            for q in take(&mut plan.loan_enquiries) {
+                if q.current(plan, day) && q.country == market && q.borrower == borrower {
+                    live.retain(|old| !q.same_job(old));
+                    live.push(q);
+                } else {
+                    q.trace(day, "expired");
+                }
+            }
+            plan.recent_enquiries = live;
+        }
+        &plan.recent_enquiries
     }
 
     pub(super) fn trace(&self, _day: NaiveDate, _state: &str) {

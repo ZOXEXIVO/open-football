@@ -9,13 +9,15 @@ take back, and the record of every change by source.
 
 ### Requirement: Development ceilings read maturity as a share of ability
 
-The ordinary ceiling for each attribute SHALL be the player's blueprint weight for that attribute multiplied by a base level. That base level SHALL be the level at which his blueprint scores `held_share × PA` for his position. The held share SHALL start from the maturity of the attribute's family at his fractional age, read at his own pace of maturing. Experience earned in well-prepared appearances MAY bring that family toward maturity sooner, up to full maturity. The system SHALL then reduce the share by the family's match-only share in proportion to the football he has not banked.
+The ordinary ceiling for each attribute SHALL be the player's blueprint weight for that attribute multiplied by a base level. That base level SHALL be the level at which his blueprint scores `held_share × PA` for his position. The held share SHALL start from the maturity of the attribute's family at his fractional age, read at his own pace of maturing. Experience earned in well-prepared appearances SHALL be able to bring that family toward maturity sooner, up to full maturity. The system SHALL then reduce the share by the family's match-only share in proportion to the football he has not banked.
 
 For an existing technical skill, goalkeeping skill or mental skill listed below that starts above the ordinary ceiling in a developing profile, the system SHALL also account for the player's starting level. Where his potential and mature profile allow improvement, subsequent maturation and banked football SHALL open room above that starting level without requiring the ordinary ceiling to catch up first. The adjustment SHALL be bounded by the player's own mature target and converge with the ordinary ceiling at full maturity and full football. It SHALL preserve the advantage of banked football. A player's registration, transfer, loan, birthday or season rollover SHALL NOT reset his starting level.
 
-Past the age ageing starts, each attribute's ceiling SHALL carry that attribute's own retention at his care, in place of its family's mean. A ceiling for a present attribute SHALL be clamped to 1..20. A ceiling change alone SHALL NOT change a technical, goalkeeping or mental skill. An absent attribute SHALL stay absent.
+Once decline begins, each attribute's ceiling SHALL carry that attribute's own retention at his care, in place of its family's mean. A ceiling for a present attribute SHALL be clamped to 1..20. A ceiling change alone SHALL NOT change a technical, goalkeeping or mental skill. An absent attribute SHALL stay absent.
 
 The eligible mental skills SHALL be Anticipation, Composure, Concentration, Decisions, Off the Ball, Positioning, Teamwork and Vision. The adjustment SHALL preserve the player's own order of strengths within the family when setting targets. Aggression, Bravery, Determination, Flair, Leadership and Work Rate SHALL retain their existing sources of learning and SHALL receive no extra opening or practice allowance.
+
+When a key judgement skill starts low and has a small positive gap to its mature target, suitable football SHALL open more of that gap during development, including when the opening skill is at or below the ordinary ceiling. This extra access SHALL taper away for strong openings and wide gaps. It SHALL preserve the mature target, individual timing, the advantage of relevant appearances and the distinction between practice and match limits. It SHALL provide no extra room without banked football and no skill increase without work.
 
 #### Scenario: A teenager's mind trails his peak
 - **WHEN** ceilings are computed for a PA 180 central midfielder who is a regular starter, at 17½ and at 28½
@@ -42,6 +44,16 @@ The eligible mental skills SHALL be Anticipation, Composure, Concentration, Deci
 - **WHEN** a fit 20-year-old keeper opens with Decisions 12, an ordinary limit below 12, a mature target of 14 and at least 15 ability points in reserve, and plays 34 full matches at their level with weekly Decisions work
 - **THEN** Decisions stays 12 at creation and gains at least 0.10 over the year even if the ordinary limit remains below 12
 - **AND** an identical keeper without work stays at 12 despite any change to the limit
+
+#### Scenario: A winger learns when to make a run
+- **WHEN** a young winger with Off the Ball at 6.6 and a mature target of 7.4 has progressed partway from opening to maturity and regular fitting appearances have opened additional room
+- **THEN** the match limit for that key skill is higher than with the same opening, age and no football, and remains at or below 7.4
+- **AND** a relevant drill can consolidate a portion of that earned room, never the entire extra match allowance
+
+#### Scenario: A full season out
+- **WHEN** a young player with room in all 14 mental attributes spends a year with no sessions, matches or mentoring
+- **THEN** all 14 mental ratings stay unchanged, even if his development limits rise
+- **AND** a birthday, promotion or return to training grants no accumulated mental points
 
 ### Requirement: Matches open the last share of each age
 
@@ -181,12 +193,9 @@ development SHALL decide what changes. Match readiness is a condition, not an at
 
 ### Requirement: A player grows into his own profile
 
-Each player SHALL have a blueprint: a target for every attribute that keeps the relative strengths of the profile he
-was created or loaded with, projected to maturity, and that scores exactly his potential for his position. His
-ceilings and his growth SHALL follow his blueprint. They SHALL NOT follow a profile shared by the players of his
-position.
+Each player SHALL have a blueprint of individual mature targets based on the relative strengths of his opening profile. Together, the unfocused targets SHALL be sized to his potential for his position under the existing projection tolerance. His ceilings and growth SHALL follow his personal blueprint. Players at the same position SHALL retain their distinct profiles.
 
-An individual training plan SHALL tilt the blueprint toward its attribute by a bounded amount.
+An individual training plan SHALL tilt the profile toward its attribute by a bounded amount within the remaining share of the affected skill group. Other groups' targets, limits and unused potential SHALL stay unchanged by the choice of plan. Starting, changing or removing a plan SHALL NOT grant points.
 
 #### Scenario: The blueprint is worth his potential
 - **WHEN** a profile sitting on every target of a player's blueprint is scored for his position
@@ -214,9 +223,14 @@ An individual training plan SHALL tilt the blueprint toward its attribute by a b
 - **THEN** they are still his two lowest mental attributes, apart from any that started within one point of them
 
 #### Scenario: A specialty plan polishes its skill
-- **WHEN** a player follows an individual plan for one attribute for a season
+- **WHEN** a player with group and individual room follows an effective individual plan for one attribute for a season
 - **THEN** that attribute ends higher than it would have without the plan, and his ability does not exceed his
   potential
+
+#### Scenario: A dribbling plan leaves the mind and body alone
+- **WHEN** a winger begins an individual Dribbling plan, switches to a mental plan and then ends it without intervening work
+- **THEN** the first plan can tilt only his technical targets and the second only judgement
+- **AND** his unfocused targets return, his physical peaks never change and all remaining group amounts match the starting amounts
 
 ### Requirement: Attributes grow from the work done on them
 
@@ -583,7 +597,7 @@ The initial blueprint SHALL allow a low, present skill used by the opening posit
 
 ### Requirement: Remaining ability sets a sustainable pace
 
-Under excellent training and fitting full matches the sustainable rate of earned progress SHALL rise with the gap between PA and current ability scored from actual skills. It SHALL be bounded even for the largest gaps and taper as the player approaches PA. The gap SHALL NOT grant any work, unlock a skill, change PA, or replace the need for good coaching, fitness, aptitude and appropriate football. Repeated work on the same day SHALL share this limit. A season boundary, move or prolonged period without work SHALL NOT allow a season of progress to be stored for later.
+Under excellent training and fitting full matches the sustainable rate of earned progress SHALL rise with the opening gap between PA and current ability scored from actual skills. The combined rate SHALL remain bounded even for the largest gaps. Each group’s rate SHALL taper with its own remaining allocation. The gap SHALL NOT grant any work, unlock a skill, change PA, or replace the need for good coaching, fitness, aptitude and appropriate football. Sessions and matches on the same day SHALL share the limit within each group. Unused rate in one group SHALL NOT accelerate work in another. A season boundary, move or prolonged period without work SHALL NOT allow a season of progress to be stored for later.
 
 #### Scenario: An outstanding prospect still takes years
 - **WHEN** the fixed ideal panel at PA 200 starts at skill-derived CA 55, 90, 110 or with all present lasting skills at 5
@@ -594,6 +608,11 @@ Under excellent training and fitting full matches the sustainable rate of earned
 - **WHEN** the same 72 ideal profiles at CA 110 receive PA 125, 150, 175 and 200 with no other changes
 - **THEN** each increase in potential increases the median paired first-season gain
 - **AND** only actual attribute gains count, including when recorded CA is stale
+
+#### Scenario: Two drills compete only within their group
+- **WHEN** one player exhausts today's technical pace with passing work and an identical player does not, then both get the same positive Decisions work with identical quality, absorption, preparation, ceilings, position, available judgement pace and ample PA
+- **THEN** the Decisions gains agree within 0.0001, while extra technical work that day cannot exceed the first player's remaining technical pace
+- **AND** the same protection applies to technical practice following intensive judgement work and keeper work following physical practice
 
 ### Requirement: Exceptional careers keep distinct peaks
 
@@ -726,7 +745,7 @@ Use the existing seed 17 ideal career panel of 216 profiles from ages 18 through
 
 ### Requirement: Physical peaks stay personal throughout a career
 
-Newly projected players SHALL have a separate upper bound for each lasting physical rating, based on its opening value and the maturation remaining in its family. Physical development SHALL draw from the same potential as other skills. Training focus, a move or a new season SHALL NOT reset those bounds. The existing maturation and ageing curves SHALL continue to apply. An attribute ageing more slowly SHALL NOT gain extra room from another attribute's decline.
+Newly projected players SHALL have a separate upper bound for each lasting physical rating, based on its opening value and the maturation remaining in its family. Unaided physical maturation and physical work SHALL use only the applicable physical group's reserved share of PA. Explosive attributes and the pair Strength and Stamina SHALL have independent shares. Training focus, a move or a new season SHALL NOT reset those bounds. The existing maturation and ageing curves SHALL continue to apply. An attribute ageing more slowly SHALL NOT gain extra room from another attribute's decline.
 
 #### Scenario: Equal potential and different physical ability
 - **WHEN** two otherwise similar teenagers have different opening speed and stamina and receive the same work
@@ -742,3 +761,105 @@ Newly projected players SHALL have a separate upper bound for each lasting physi
 - **WHEN** retaining a keeper's physical strengths reduces the ability available for his craft
 - **THEN** useful football can open a greater share of his affordable keeper targets while training alone receives no extra match credit
 - **AND** an exceptional skill can reach its limit before the whole family matures without raising PA or offsetting late-career decline
+
+#### Scenario: Recovery preserves the cost of earlier gains
+- **WHEN** a player earns Pace 14, loses speed during a layoff, trains back to his retained pre-layoff level and later slows with age
+- **THEN** restoring the loss uses no second share of potential and gives no new personal high
+- **AND** neither loss increases the room available to Strength, Dribbling or Decisions, and recovery cannot undo age-related decline
+
+### Requirement: Each skill group has its own share of potential
+
+The player SHALL reserve the improvement available at the career opening in six groups. Each lasting attribute SHALL belong to exactly one group.
+
+| Group | Attributes |
+| --- | --- |
+| Outfield technique | All 14 technical attributes |
+| Goalkeeping | All 13 goalkeeper attributes, including keeper Passing and First Touch |
+| Judgement | Anticipation, Composure, Concentration, Decisions, Off the Ball, Positioning, Teamwork, Vision |
+| Other mental attributes | Aggression, Bravery, Determination, Flair, Leadership, Work Rate |
+| Explosive | Acceleration, Agility, Balance, Jumping, Natural Fitness, Pace |
+| Strength and stamina | Strength, Stamina |
+
+Shares SHALL reflect the positive differences from the actual opening to attainable, unfocused mature targets, priced at the opening position on the unrounded CA scale. A projected decline, absent attribute, duplicate field or match readiness SHALL contribute nothing. A positive affordable demand SHALL receive a positive share. Where total demand exceeds what remains to PA, groups SHALL receive proportional shares of that remaining amount. If a target is unattainable, the unused amount SHALL remain unavailable. A player already at or above PA on entry SHALL receive no new allocation.
+
+The sum of the reserved amounts SHALL fit the remaining potential. Gains SHALL use only the applicable group, including in an event with several groups. Unused room SHALL NOT move between groups. Neither normal rounding, the projection tolerance nor the 200 ceiling on displayed ability SHALL create spendable potential. From a valid opening an accepted gain SHALL never take skill-derived CA above PA.
+
+#### Scenario: An inexpensive mental gain follows an expensive drill
+- **WHEN** an isolated check of lifetime limits has 2 CA points left in technique, 3 in judgement and 1 in the explosive group, and the proposed gains submitted to those limits cost 4 in technique and 0.6 in judgement
+- **THEN** the technical gains cost 2 and the judgement gains cost 0.6 within 0.0001, leaving 0, 2.4 and 1 in those groups
+- **AND** a later technical session cannot spend any of the remaining 3.4 even if the player is still below PA
+
+#### Scenario: More demand than the player can afford
+- **WHEN** the only projected positive costs are 6 for keeping and 4 for judgement, while unrounded ability leaves 8 to PA
+- **THEN** the shares are 4.8 and 3.2 within 0.0001, including when a physical target would require a loss
+- **AND** no rating changes during allocation and generic passing receives no duplicate goalkeeper credit
+
+#### Scenario: A fraction of a point can be spent only once
+- **WHEN** a player's unrounded ability is 199.2 against PA 200 and two fully funded groups each have 0.4 remaining
+- **THEN** the combined new cost cannot exceed 0.8 even when rounding or clipping the result would show 200
+- **AND** the existing restrictions on weak skills, unpriced practice and upward mentoring at rounded PA still hold
+
+#### Scenario: Price and learning opportunity are distinct
+- **WHEN** a full-back with spare technical room practises present, zero-weight Long Throws, then plays a position that gives Long Throws zero weight
+- **THEN** the drill can improve it within its own limits without reducing other allocations, the appearance supplies no Long Throws work and absent skills stay absent
+- **AND** an exhausted player cannot use a zero price to bypass PA
+
+### Requirement: Earned gains stay with the player's career
+
+Only accepted improvements above a skill's previous career high SHALL consume new potential. At first observation an existing recorded layoff SHALL retain its recoverable level within personal limits, with that recovery already accounted for when setting the new allocations. An actual loss SHALL remain a loss and SHALL NOT replenish any allowance. Restoring prior performance SHALL require an existing eligible source and respect the player's retained limits and PA. Growth by source SHALL reconcile to actual signed skill movements within 0.0001 per maturation family, including restoration.
+
+Allocations SHALL persist through club, role and season changes. Repricing a profile in a new primary position SHALL preserve the original spending limits and the relative protection of remaining shares when the new position has less room. A more favourable price SHALL NOT increase a group's original allowance. A change of position alone SHALL NOT rewrite skills, raise PA or reset experience. An already over-limit profile SHALL gain nothing further while over the limit.
+
+#### Scenario: A mentor moves Determination in both directions
+- **WHEN** an actual mentor interaction increases Determination to a personal high and later interactions reduce it and restore it to that high
+- **THEN** only the initial increase can consume fresh potential in the other mental group and none changes the judgement allocation
+- **AND** each signed change is recorded once under mentoring, without practice, minutes or a change to unrelated ratings
+
+#### Scenario: A more expensive position
+- **WHEN** the same career has 4 of 10 remaining points in judgement and the new primary position can accommodate only 6 of those 10 after retaining earlier highs
+- **THEN** no more than 2.4 of the 6 can go to judgement and spending it preserves the other groups' protected room
+- **AND** a return to the original position restores no spent capacity, even after several changes of position
+
+#### Scenario: Existing and new careers
+- **WHEN** a recorded, generated or academy player first enters development, or an established player lacks group history
+- **THEN** use the remaining prospects of the current unfocused profile once, retaining existing targets, ratings, timing, physical limits, football, current comparison and ledger
+- **AND** repeated initialization, graduation, July, a loan and its return cannot change amounts or add gains by themselves
+
+### Requirement: Experience develops football judgement at different ages
+
+Relevant drills and fitting minutes SHALL let players improve the judgement skills they actually practise or use. Anticipation, Decisions and Vision SHALL respond to reading play, Off the Ball and Positioning to movement in the relevant role, Composure and Concentration to relevant preparation and play, and Teamwork to coordinated play or practice. An individual mental focus SHALL continue to target Decisions and Composure. The other six mental attributes SHALL keep their existing sources. Only an actual mentoring interaction SHALL supply mentoring credit and its only visible effect SHALL be on Determination.
+
+Use the five ordinary career panels defined in "Well-rounded growth extends across recorded careers". Before changing development, fix the present key judgement skills starting below 9 with a positive unfocused target gap of at most 1 point. A key skill has above-mean positive positional weight. Average the raw gains of the fixed skills per player, then take the median across those players, including stalls. Keep the two Raipan openings separate from those totals.
+
+#### Scenario: The low opening has room for a useful improvement
+- **WHEN** the fixed panel completes four years of ordinary practice and starts
+- **THEN** the median per-player gain is at least 0.27 for outfielders and 0.30 for keepers, each higher than its reference starter median, with starters ahead of 25-minute substitutes and substitutes ahead of unused players on the same calendar
+- **AND** the existing prescribed practice, positional identity, ability, ageing and ideal peak checks continue to hold for both groups
+
+#### Scenario: The revised Raipan opening
+- **WHEN** player 2000588349 starts at Off the Ball 6.572, Decisions 8.033 and Dribbling 9.860 within 0.001, scored CA 90 and PA 123, and follows the four-year ordinary starter calendar from 1 August 2026
+- **THEN** Off the Ball gains at least 0.45 raw points, Decisions at least 0.80 and Dribbling at least 1.50, with Crossing still higher than Dribbling
+- **AND** Off the Ball gains more than in the unused training-only copy, and the original frozen opening still meets its distinct existing requirements
+
+#### Scenario: A player reads the game better as speed falls
+- **WHEN** the 216 fixed seed 17 profiles from "Exceptional careers keep distinct peaks" follow the existing small-club starter path with coaching 6, facilities 0.20, standard 0.54, rating 8 and no missed work
+- **THEN** between 25 and 30 the median within-player gain in Decisions is at least 0.50 and the median change in Pace is negative, separately for keepers and outfielders
+- **AND** a matched player without any relevant work receives no Decisions gain from passing time or declining speed
+
+#### Scenario: A targeted drill has specific effects
+- **WHEN** an otherwise idle player with room and pace receives only positive Decisions and Composure repetitions from an individual mental focus
+- **THEN** both improve from sessions, all twelve other mental skills remain unchanged and no football is banked
+- **AND** adding genuine pressing practice can still train Work Rate through its own group without spending judgement room on that attribute
+
+### Requirement: Keepers learn throughout a playing career at any club
+
+Developing goalkeepers SHALL be able to improve goalkeeping and football judgement through appropriate practice and appearances at clubs of any standing, including loans. Better coaching and facilities SHALL speed up progress in the matched comparison. Existing ability, group, skill and age limits SHALL still apply. The model SHALL NOT grant skill points for a club name, a loan agreement or time spent idle.
+
+#### Scenario: A young keeper moves on loan
+- **WHEN** the recorded 1 August 2026 opening of 2000425725 follows the ordinary calendar with 16, 4, 24 and 41 full starts, basic coaching 6 and facilities 0.20, including opposition below his standard
+- **THEN** his keeper skills and football judgement improve during each of the last two seasons, he shows a whole keeper rating increase by the end, and he learns more keeper skills than a training-only copy
+- **AND** at the same minutes and standard, coaching 17 and facilities 0.85 yield greater overall keeper gains without changing his personal targets or PA
+
+#### Scenario: No transfer bonus or passive growth
+- **WHEN** a young keeper trains without playing, a second copy is completely idle, and a third receives the same work after changing club
+- **THEN** practice can improve keeper skills and judgement, the idle copy receives neither and the move itself changes no rating, bank or spending allowance

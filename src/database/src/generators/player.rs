@@ -4588,6 +4588,7 @@ mod odb_hydration_tests {
             names_by_country: vec![],
             history_club_names: HashMap::new(),
             players_odb: None,
+            staff_odb: Default::default(),
             index: OnceLock::new(),
             role_ages: OnceLock::new(),
         }

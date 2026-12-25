@@ -1,7 +1,6 @@
 use super::{AppearanceCompetition, AppearanceEvidence, AppearanceTotal, RecruitmentObservation};
 use crate::Player;
 use crate::club::staff::perception::RoleAssessment;
-use crate::r#match::squad::selection::TacticalDuty;
 use chrono::NaiveDate;
 use std::sync::Arc;
 
@@ -78,12 +77,7 @@ impl YouthCampaign {
         if (date - latest).num_days() > 180 {
             return None;
         }
-        let duties = [
-            TacticalDuty::Defend,
-            TacticalDuty::Support,
-            TacticalDuty::Attack,
-        ]
-        .map(|duty| RoleAssessment::campaign(player, &rows, player.position(), duty, date));
+        let duties = RoleAssessment::campaign(player, &rows, player.position(), date);
         let mut campaign = Self {
             freshness: 1.0 / (1.0 + (date - latest).num_days() as f32 / 180.0),
             duties,

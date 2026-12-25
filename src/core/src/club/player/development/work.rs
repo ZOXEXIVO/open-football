@@ -3,16 +3,18 @@
 //! ceilings leave, at his plasticity, as much as he takes in, inside his
 //! potential.
 
+use super::allocation::Ratings;
 use super::blueprint::SkillBlueprint;
 use super::ceilings::PositionalSkillCeilings;
 use super::ledger::GrowthSource;
+use super::settlement::Settlement;
 use super::skills_array::{SKILL_COUNT, SkillKey};
 use super::weakness::Weakness;
-use crate::PlayerSkills;
 use crate::club::player::maturation::SkillMaturation;
 use crate::club::player::player::Player;
 use crate::club::player::training::observation::{GrowthObservation, TrainingObservation};
 use crate::utils::DateUtils;
+use crate::{PlayerPositionType, PlayerSkills};
 use chrono::NaiveDate;
 
 /// What one session gave one player: repetitions of each attribute, and
@@ -158,33 +160,60 @@ impl Absorption {
 /// Effective training and match work can arrive in bursts. Limit how
 /// quickly it can become lasting ability, using the remaining skill-derived
 /// gap. Unused room expires, so a long break cannot fund a breakout week.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub(super) struct DevelopmentPace {
-    last: Option<NaiveDate>,
-    available: f32,
+    pub(super) last: Option<NaiveDate>,
+    pub(super) available: f64,
+    /// Keep a sub-rating remainder for the next day. Repeated taps on a
+    /// saturated day cannot concentrate rounding dust into one attribute.
+    pub(super) saturated: bool,
 }
 
 impl DevelopmentPace {
+    pub(super) fn part(self, share: f64) -> Self {
+        Self {
+            last: self.last,
+            available: self.available * share,
+            saturated: self.saturated,
+        }
+    }
+
     // A few very productive weeks are possible, even for an occasional
     // starter. Allow up to six weeks between spells, never an entire year.
-    const DAYS: f32 = 42.;
+    const DAYS: f64 = 42.;
 
-    /// A larger ability gap supports faster learning. With sustained work,
-    /// experience at a suitable level raises the rate a player can sustain.
-    /// No amount of potential substitutes for the work itself.
-    fn share(&mut self, date: NaiveDate, gap: f32, football: f32, wanted: f32) -> f32 {
-        if wanted <= 0. {
-            return 1.;
+    /// A fixed fraction of the career rate, tapering only with this
+    /// group's remaining amount. Settlement debits the stored gain.
+    pub(super) fn allowance(
+        &mut self,
+        date: NaiveDate,
+        fraction: f64,
+        remaining: f64,
+        football: f32,
+    ) -> f64 {
+        if fraction <= 0. {
+            return 0.;
         }
-        // CA per year. Banked football adds up to twelve points of
-        // capacity. With ten points left to learn, the rate halves.
-        let annual = (18. + 12. * football) * gap / (gap + 10.);
+        if self.saturated && self.last.is_some_and(|last| last >= date) {
+            return 0.;
+        }
+        self.saturated = false;
+        // A group cannot draw on spare pace elsewhere. Keep a little
+        // more of the bounded rate available before football is banked.
+        let annual =
+            fraction * (21. + 9. * f64::from(football)) * remaining / (remaining + 10. * fraction);
         let daily = annual / 365.25;
         let days = self
             .last
-            .map_or(Self::DAYS, |last| (date - last).num_days().max(0) as f32);
+            .map_or(Self::DAYS, |last| (date - last).num_days().max(0) as f64);
         self.last = Some(self.last.map_or(date, |last| last.max(date)));
-        let available = (self.available + days * daily).min(Self::DAYS * daily);
+        self.available = (self.available + days * daily).min(Self::DAYS * daily);
+        self.available
+    }
+
+    #[cfg(test)]
+    fn share(&mut self, date: NaiveDate, gap: f64, football: f32, wanted: f64) -> f64 {
+        let available = self.allowance(date, 1., gap, football);
         self.available = (available - wanted).max(0.);
         (available / wanted).min(1.)
     }
@@ -260,19 +289,39 @@ impl Weakness {
     }
 }
 
+impl PositionalSkillCeilings {
+    fn for_work(
+        p: &Player,
+        age: f32,
+        weights: &Ratings,
+        level: f32,
+        work: &Ratings,
+        source: GrowthSource,
+    ) -> Self {
+        let wanted = |i: usize| work[i] > 0.;
+        if source == GrowthSource::Matches {
+            let held = Self::held_shares(p, age);
+            Self::sized_where(p, age, &held, weights, Some(level), wanted)
+        } else {
+            Self::training_where(p, age, weights, Some(level), wanted)
+        }
+    }
+}
+
 impl Player {
     /// Turn `work` (progress per attribute before his plasticity, his
     /// absorption and his headroom) into attribute change. Each attribute
     /// moves by a share of his own range, from the scale's zero (or half
     /// its target, if lower) to its target at his potential. The rate slows
-    /// near a ceiling. Scale unusually fast gains together to preserve the
-    /// mix of skills practised. Matches alone can use the whole limit.
+    /// near a ceiling. Scale unusually fast gains within their own
+    /// spending group. Matches alone can use the whole limit.
     pub(super) fn grow(
         &mut self,
         work: &[f32; SKILL_COUNT],
         date: NaiveDate,
-        prices: Option<&[f32; SKILL_COUNT]>,
+        played: Option<PlayerPositionType>,
     ) {
+        let prices = played.map(PlayerSkills::ability_weights);
         let source = if prices.is_some() {
             GrowthSource::Matches
         } else {
@@ -280,19 +329,8 @@ impl Player {
         };
         let age = DateUtils::age_in_years(self.birth_date, date);
         let maturity_age = self.development.age(age);
-        let weights = self.development.weights(self);
-        let level = SkillBlueprint::level(
-            self.position(),
-            self.player_attributes.potential_ability as f32,
-            &weights,
-        );
-        let wanted = |i: usize| work[i] > 0.;
-        let ceilings = if source == GrowthSource::Matches {
-            let held = PositionalSkillCeilings::held_shares(self, age);
-            PositionalSkillCeilings::sized_where(self, age, &held, &weights, Some(level), wanted)
-        } else {
-            PositionalSkillCeilings::training_where(self, age, &weights, Some(level), wanted)
-        };
+        let (weights, level) = self.development.profile(self);
+        let ceilings = PositionalSkillCeilings::for_work(self, age, &weights, level, work, source);
         let absorb = Absorption::of(self);
         let before = self.skills_to_array();
         let weaknesses = Weakness::new(&before, self.position().is_goalkeeper());
@@ -304,6 +342,8 @@ impl Player {
         let experience = prices.map(|_| self.development.preparation.experience());
         let position = self.position();
         let mut after = before;
+        let mut excluded = 0;
+        let mut below_precision = 0;
         for i in 0..SKILL_COUNT {
             let value = before[i];
             if work[i] <= 0.0 || value <= 0.0 || PositionalSkillCeilings::is_condition(i) {
@@ -314,6 +354,7 @@ impl Player {
                 && (PlayerSkills::ability_weights(position)[i] == 0.
                     || weaknesses.need(SkillKey::ALL[i], value) > 0.)
             {
+                excluded |= 1 << i;
                 continue;
             }
             let ceiling = ceilings.at(i);
@@ -326,55 +367,127 @@ impl Player {
                 PositionalSkillCeilings::maturation_group(i),
             );
             let effort = work[i] * plasticity * absorb;
-            after[i] = value
-                + weaknesses.gain(SkillKey::ALL[i], value, target, ceiling, effort, experience);
-        }
-        let gap = (f32::from(self.player_attributes.potential_ability) - score.max(1.)).max(0.);
-        let wanted = SkillBlueprint::score(self.position(), &after) - score;
-        let fraction =
-            self.development
-                .pace
-                .share(date, gap, self.development.football.share(), wanted);
-        let mut earned = after;
-        if fraction < 1. {
-            for (value, start) in earned.iter_mut().zip(before) {
-                *value = start + (*value - start) * fraction;
+            let gain =
+                weaknesses.gain(SkillKey::ALL[i], value, target, ceiling, effort, experience);
+            after[i] = value + gain;
+            if gain > 0. && after[i] == value {
+                below_precision |= 1 << i;
             }
         }
-        self.settle(before, earned, source);
-        if let Some(observer) = TrainingObservation::reader() {
+        let observation = TrainingObservation::reader().map(|observer| {
+            let allocation = self.development.allocation.as_ref().unwrap();
+            let high = SkillKey::ALL.map(|k| allocation.high[k.idx()].max(before[k.idx()]));
+            (observer, allocation.position, high)
+        });
+        let event = self.apply_growth(before, after, source, score, Some(date));
+        if let Some((observer, opening_position, prior_high)) = observation {
+            let settled = self.skills_to_array();
             observer.growth(
                 self,
                 GrowthObservation {
                     prices,
-                    work,
-                    limits: &ceilings,
+                    source,
+                    work: Some(work),
+                    limits: Some(&ceilings),
                     remaining,
                     targets: weights.map(|w| (level * w).clamp(1., 20.)),
                     before: &before,
                     proposed: &after,
-                    pace_share: fraction,
-                    settled: self.skills_to_array(),
+                    date,
+                    opening_position,
+                    played,
+                    prior_high,
+                    groups: event.groups,
+                    position_fraction: event.valuation.fraction,
+                    over: event.over,
+                    clipped: event.clipped,
+                    excluded,
+                    below_precision,
+                    cost: event.costs(&prior_high, &settled),
+                    settled,
                 },
             );
         }
     }
 
-    /// Land a change of attributes: inside his potential, written back,
-    /// recorded by its source, and his ability re-read.
+    /// Land changes once for every source. Weekly changes and mentoring use
+    /// the lifetime reserve without drawing on the session and match rate.
     pub(super) fn settle(
         &mut self,
-        before: [f32; SKILL_COUNT],
-        after: [f32; SKILL_COUNT],
+        before: Ratings,
+        after: Ratings,
         source: GrowthSource,
+        date: NaiveDate,
     ) {
-        let after = PotentialBudget::hold(self, &before, after);
+        let raw = SkillBlueprint::score(self.position(), &before);
+        let trace = TrainingObservation::reader()
+            .filter(|o| o.trace_changes(self.id))
+            .map(|observer| {
+                let allocation = self.development.allocation.as_ref().unwrap();
+                (observer, allocation.position, allocation.high)
+            });
+        let event = self.apply_growth(before, after, source, raw, None);
+        if let Some((observer, opening_position, prior_high)) = trace {
+            let settled = self.skills_to_array();
+            observer.growth(
+                self,
+                GrowthObservation {
+                    date,
+                    opening_position,
+                    source,
+                    played: None,
+                    prices: None,
+                    work: None,
+                    limits: None,
+                    remaining: self
+                        .player_attributes
+                        .potential_ability
+                        .saturating_sub(raw.round().clamp(1., 200.) as u8),
+                    targets: self.development.targets(self),
+                    before: &before,
+                    proposed: &after,
+                    prior_high,
+                    settled,
+                    groups: event.groups,
+                    cost: event.costs(&prior_high, &settled),
+                    position_fraction: event.valuation.fraction,
+                    over: event.over,
+                    clipped: event.clipped,
+                    excluded: 0,
+                    below_precision: 0,
+                },
+            );
+        }
+    }
+
+    fn apply_growth(
+        &mut self,
+        before: Ratings,
+        proposed: Ratings,
+        source: GrowthSource,
+        raw: f32,
+        date: Option<NaiveDate>,
+    ) -> Settlement {
+        let position = self.position();
+        let pa = self.player_attributes.potential_ability;
+        let pace = date.map(|day| (day, self.development.football.share()));
+        let a = self
+            .development
+            .allocation
+            .as_mut()
+            .expect("blueprint before growth");
+        a.protect(&before);
+        let mut event = Settlement::new(a, position, pa, raw);
+        let allowed = event.limit(a, &before, &proposed, source, pace);
+        let after = PotentialBudget::hold(self, &before, allowed);
+        event.clipped = after != allowed;
+        let a = self.development.allocation.as_mut().unwrap();
+        event.charge(a, &after);
         self.skills.write_from_array(&after);
         self.development.ledger.record(source, &before, &after);
-        self.player_attributes.current_ability = self
-            .skills
-            .calculate_ability_for_position(self.position())
-            .min(self.player_attributes.potential_ability);
+        self.player_attributes.current_ability =
+            self.skills.calculate_ability_for_position(position).min(pa);
+        event
     }
 }
 

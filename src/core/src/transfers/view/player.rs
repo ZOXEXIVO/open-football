@@ -12,12 +12,11 @@
 mod loan;
 use crate::club::player::events::transfer_social::TransferInterestSignal;
 use crate::club::player::statistics::{RecruitmentExperience, YouthCampaign};
-use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::coach::projection::LoanAccess;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::transfers::ScoutingRegion;
 use crate::transfers::loan::PlacementRequest;
-use crate::transfers::market::TransferListingType;
 use crate::{TransferInterestSource, TransferInterestStage};
 use chrono::NaiveDate;
 pub use loan::LoanMarket;
@@ -77,6 +76,16 @@ impl SummaryClubContext {
         stage_parent_loan: bool,
     ) -> Self {
         let fees = ScoutingFees::of(country, club);
+        Self::with_fees(country, club, date, stage_parent_loan, fees)
+    }
+
+    pub(crate) fn with_fees(
+        country: &Country,
+        club: &Club,
+        date: NaiveDate,
+        stage_parent_loan: bool,
+        fees: ScoutingFees,
+    ) -> Self {
         let main_team = club.teams.main();
         SummaryClubContext {
             seller_league_rep: fees.league,
@@ -108,6 +117,10 @@ impl SummaryClubContext {
 
     pub(crate) fn ranks(&self) -> &ClubGroupRanks {
         &self.group_ranks
+    }
+
+    pub(crate) fn listed_for_loan(&self, player: u32) -> Option<NaiveDate> {
+        self.fees.listed_for_loan(player)
     }
 }
 
@@ -321,10 +334,7 @@ impl<'a> SummaryInputs<'a> {
         if !self.player.statuses.has(PlayerStatusType::Loa) {
             return None;
         }
-        self.country
-            .transfer_market
-            .public_listing(self.club.id, self.player.id, TransferListingType::Loan)
-            .map(|l| l.asking_price.amount)
+        self.ctx.fees.loan_fee(self.player.id)
     }
 
     fn planned_share(&self) -> Option<f32> {

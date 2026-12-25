@@ -63,7 +63,8 @@ impl ManagerShortlist {
         today: NaiveDate,
     ) -> Vec<ManagerCandidate> {
         let mut scored: Vec<ManagerCandidate> = pool
-            .iter()
+            .par_iter()
+            .with_min_len(2048)
             .filter_map(|s| {
                 let fit = ManagerCandidateScorer::score_free_agent(s, club_rep, today)?;
                 let target_salary = ManagerCandidateScorer::target_salary(s, club_rep, today);

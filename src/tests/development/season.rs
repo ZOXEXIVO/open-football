@@ -43,6 +43,7 @@ pub(super) enum Place {
 pub(super) struct Season {
     pub detail: Option<Detail>,
     snapshots: Table,
+    balances: Table,
     sources: Table,
     games_log: Table,
     decisions: DefaultHasher,
@@ -65,6 +66,7 @@ impl Season {
                      senior league friendly missing weeks loanweeks {keys}"
                 ),
             ),
+            balances: run.table("balances.txt","date id opening primary [initial] [remaining]"),
             sources: run.table(
                 "sources.txt",
                 "start end id minutes fitting banked family sessions matches maturation ageing layoff mentoring",
@@ -150,6 +152,17 @@ impl Season {
                 write!(self.snapshots, " {value}").unwrap();
             }
             writeln!(self.snapshots).unwrap();
+            if let Some((opening, initial)) = p.development.opening_shares()
+                && let Some(remaining) = p.development.remaining()
+            {
+                write!(self.balances, "{end} {id} {opening:?} {position:?}").unwrap();
+                for amount in initial.into_iter().chain(remaining) {
+                    write!(self.balances, " {amount}").unwrap();
+                }
+                writeln!(self.balances).unwrap();
+            } else {
+                writeln!(self.balances, "{end} {id} ? {position:?} ? ?").unwrap();
+            }
             if let Some(before) = self.opening.get(&id) {
                 if let Some(g) = p.development.ledger.between(before, self.date, end) {
                     for group in MaturationGroup::ALL {
@@ -174,6 +187,7 @@ impl Season {
             next.insert(id, p.development.ledger);
         }
         self.snapshots.flush().unwrap();
+        self.balances.flush().unwrap();
         self.sources.flush().unwrap();
         self.games_log.flush().unwrap();
         self.opening = next;

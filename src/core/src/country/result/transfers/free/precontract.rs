@@ -185,6 +185,7 @@ impl LeavingPlayer {
 /// have all been staged. Build these once, even in a large expiry window.
 struct PreContractBuyer<'a> {
     club: &'a Club,
+    fits: FxHashMap<NaiveDate, [SquadFitSnapshot; PlayerFieldPositionGroup::COUNT]>,
     main: &'a Team,
     ladder: SquadLadder,
     recruitment: Option<YouthRecruitment>,
@@ -223,6 +224,7 @@ impl<'a> PreContractBuyer<'a> {
                     .then(|| YouthRecruitment::at(club, date));
                 Some(Self {
                     club,
+                    fits: FxHashMap::default(),
                     main,
                     ladder: main.squad_ladder(),
                     recruitment,
@@ -723,8 +725,8 @@ impl PreContractManager {
         date: NaiveDate,
         config: &TransferConfig,
     ) -> Option<StagedPreContract> {
-        let buyers = PreContractBuyer::read(country, date);
-        Self::choose_from(country, player, date, config, &buyers)
+        let mut buyers = PreContractBuyer::read(country, date);
+        Self::choose_from(country, player, date, config, &mut buyers)
     }
 
     /// Pick the best domestic buyer for a leaving player: a club (other
@@ -738,7 +740,7 @@ impl PreContractManager {
         player: &LeavingPlayer,
         date: NaiveDate,
         config: &TransferConfig,
-        buyers: &[PreContractBuyer<'_>],
+        buyers: &mut [PreContractBuyer<'_>],
     ) -> Option<StagedPreContract> {
         let joining = date.checked_add_days(Days::new(player.days_to_expiry.max(0) as u64))?;
         let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
@@ -760,13 +762,6 @@ impl PreContractManager {
             if floor_allows <= 0.0 {
                 continue;
             }
-            let fit = SquadFitSnapshot::build(club, player.group, joining, registration);
-            if request.youth_team().is_none()
-                && !fit.is_emergency()
-                && fit.surplus_for(request.horizon(), player.ability, player.potential, 0.5)
-            {
-                continue;
-            }
             let club_score = main_team.reputation.overall_score().clamp(0.0, 1.0);
             // Low pressure: the player is employed and weighing a
             // considered move, not a desperate one — the quality band
@@ -779,6 +774,20 @@ impl PreContractManager {
                 || player.ability > max_ca
             {
                 continue;
+            }
+            // Many expiring contracts end on the same day. Keep each
+            // buyer's projected roster only for this staging pass.
+            if request.youth_team().is_none() {
+                let fit = buyer
+                    .fits
+                    .entry(joining)
+                    .or_insert_with(|| SquadFitSnapshot::by_group(club, joining, registration))
+                    [player.group.index()];
+                if !fit.is_emergency()
+                    && fit.surplus_for(request.horizon(), player.ability, player.potential, 0.5)
+                {
+                    continue;
+                }
             }
 
             // Prefer the strongest fitting club — a leaving player moves

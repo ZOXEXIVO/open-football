@@ -1,3 +1,5 @@
+mod cards;
+
 use super::*;
 use crate::I18nManager;
 use crate::shared::performance_fixture::PerformanceFixture;
@@ -5,21 +7,27 @@ use crate::teams::newspaper::enriched_tests::PressFixture;
 use chrono::{Duration, NaiveDate};
 use core::club::player::statistics::{AppearanceCompetition, CompetitionStatistics};
 use core::league::Season;
+use core::{GlobalCompetitions, PlayerClubContract, PlayerPositionType};
 use std::sync::Arc;
 
 struct SquadPage;
 
 impl SquadPage {
     fn render(data: &SimulatorData, team_id: u32) -> String {
+        Self::view(data, team_id, "en", SquadView::List)
+    }
+
+    fn view(data: &SimulatorData, team_id: u32, lang: &str, view: SquadView) -> String {
         let team = data.team(team_id).unwrap();
         TeamGetPage::template(
             data,
             team,
-            I18nManager::new().for_lang("en"),
+            I18nManager::new().for_lang(lang),
             &TeamGetRequest {
-                lang: "en".into(),
+                lang: lang.into(),
                 team_slug: team.slug.clone(),
             },
+            view,
         )
         .unwrap()
         .render()
@@ -105,7 +113,7 @@ fn rendered_squad_counts_the_fielding_side_before_and_after_a_move_and_on_loan()
     let mut world = SimulatorData::new(
         world.date,
         world.continents,
-        core::GlobalCompetitions::new(Vec::new()),
+        GlobalCompetitions::new(Vec::new()),
     );
     SquadPage::assert_cells(&SquadPage::render(&world, 20), "2 (2)", 2, "9.00");
     let from = world.team(20).unwrap().history_info();
@@ -125,7 +133,7 @@ fn rendered_squad_counts_the_fielding_side_before_and_after_a_move_and_on_loan()
         .players
         .take_player(&PressFixture::PLAYER)
         .unwrap();
-    player.contract_loan = Some(core::PlayerClubContract::new_loan(
+    player.contract_loan = Some(PlayerClubContract::new_loan(
         30_000,
         date + Duration::days(90),
         1,

@@ -36,6 +36,79 @@ For a rostered player the appearances, goals and average rating SHALL use the sa
 - **WHEN** the side that fielded the player is known for some matches and an older aggregate spans multiple sides with no reliable split
 - **THEN** the row uses attributable records and indicates incomplete coverage where needed, without assigning ambiguous games to his current side
 
+### Requirement: Squad view switch
+
+Every team Squad panel SHALL offer a compact **Details | Portraits** control at the upper right of its header. The existing Team squad page at `/{lang}/teams/{team_slug}` SHALL remain the default List view labeled Details. The Cards view labeled Portraits SHALL use `/{lang}/teams/{team_slug}/cards`. Both URLs SHALL keep the selected team and Squad tab active.
+
+#### Scenario: Open a team page after viewing cards
+
+- **WHEN** a reader opens `/en/teams/spartak-moscow`, even after visiting a Cards URL
+- **THEN** Details is selected and the existing table retains its columns, player order, links, status indicators, star ratings and season figures
+- **AND** the page contains no player card grid
+
+#### Scenario: Switch views for the same team
+
+- **WHEN** the reader selects Portraits on `/en/teams/spartak-moscow`
+- **THEN** the browser opens `/en/teams/spartak-moscow/cards` with Portraits selected and the grid in place of the table
+- **AND** selecting Details returns to `/en/teams/spartak-moscow`
+
+#### Scenario: Follow a direct link in another language
+
+- **WHEN** a reader opens or reloads `/en/teams/floriana/cards` and changes the language to Russian
+- **THEN** the English page shows Floriana's cards and the Russian page at `/ru/teams/floriana/cards` keeps the same team and view
+- **AND** the switch reads «Данные» and «Портреты» and the «Данные» link points to `/ru/teams/floriana`
+
+#### Scenario: Locate and operate the switch
+
+- **WHEN** either view is open, including at a viewport width of 360 CSS pixels
+- **THEN** both choices are visible without scrolling the table sideways and the inactive choice is transparent over the header
+- **AND** the uppercase labels have a thin vertical divider and no outer border
+- **AND** the current choice uses the darker Squad panel background and brighter text without an underline and is identified as current to assistive technology
+- **AND** a keyboard user can see focus and activate the other view
+
+#### Scenario: Request cards for an unknown team
+
+- **WHEN** the team slug in a Cards URL does not resolve
+- **THEN** the page returns the same not-found response as List
+
+### Requirement: Squad player cards
+
+Cards SHALL show each player from the same team's List exactly once for the same game state. Each card SHALL use the regular Staff roster layout with a large portrait, the player's display name, compact position text, age in years and a national flag when available. The grid SHALL omit status and captaincy markers, loan styling, ability and potential stars, condition, morale, financial details and match statistics.
+
+#### Scenario: Browse a squad by position
+
+- **WHEN** the squad includes a player covering multiple positions, an incoming loanee and a player on loan elsewhere
+- **THEN** each appears once under the group of their primary position, with the same name, position text and age as List
+- **AND** populated groups appear in goalkeeper, defender, midfielder and forward order with localized headings and counts
+- **AND** players retain their List order within each group and empty groups are absent
+
+#### Scenario: Recognize and open a player
+
+- **WHEN** a player has a working photograph
+- **THEN** the card shows the same photograph and credit as the player profile
+- **AND** selecting the card, portrait or name opens that player's profile in the current language
+- **AND** the national flag and photo credit have separate links to the country page and the photo source respectively
+
+#### Scenario: Show a player without a photograph
+
+- **WHEN** a player is generated or an imported player's photograph fails to load
+- **THEN** the card shows that player's generated profile portrait without a photo credit
+- **AND** the player's name and profile link remain usable
+
+#### Scenario: Browse cards on large and small screens
+
+- **WHEN** a reader views the grid on a desktop or at 360 CSS pixels wide
+- **THEN** the portraits match the regular Staff cards in size and proportions where space permits
+- **AND** cards wrap left to right with each group starting on a new line
+- **AND** a full-width caption bar sits directly below the portrait and above the player name
+- **AND** compact positions wrap on the left while the bold age and its localized short unit stay together on the right against a light background
+- **AND** long names and positions wrap without overlap or horizontal page scrolling
+
+#### Scenario: Empty squad
+
+- **WHEN** List has no players
+- **THEN** Cards shows a localized empty message with no position headings and the view switch remains available
+
 ### Requirement: Team academy page
 The system SHALL provide, for a Main or U18 team, an academy page summarizing the club's academy: level, tier,
 pathway reputation, development identity, recruitment priorities, pipeline counts by phase, and each academy
@@ -137,6 +210,63 @@ scouting, medical, directors/other), plus a goalkeeping department panel when th
 #### Scenario: No goalkeeping department reviewed yet
 - **WHEN** the club has not yet reviewed its goalkeeper room
 - **THEN** the system SHALL omit the goalkeeping panel from the page rather than showing an empty one
+
+### Requirement: Staff roster ordering
+
+The Staff tab SHALL show the selected squad in fixed department order. The first populated department SHALL appear immediately below the team navigation. The roster SHALL omit the extra Staff heading, overall count and sorting controls on all screen sizes.
+
+#### Scenario: Opening the roster with appointments in arbitrary order
+
+- **WHEN** a team has a manager, an assistant, coaches, scouts, medical staff and directors in any input order
+- **THEN** the head coach and assistant share the first row at the left
+- **AND** ownership and directors, coaching, scouting and medical staff follow in separate visible groups with headings and counts
+- **AND** each group begins on a new line and its cards wrap left to right with each line starting at the same left edge
+- **AND** empty departments are omitted
+- **AND** the manager precedes the assistant, the chief scout precedes scouts and the head of physio precedes physios
+- **AND** people with the same duties appear in surname, given name and stable staff identity order
+
+#### Scenario: Viewing staff portraits
+
+- **WHEN** a reader opens the roster
+- **THEN** every employee has a portrait with the player-page proportions and 1.5 times its width and height where space permits
+- **AND** imported employees use their own staff photograph when available
+- **AND** if a photograph is unavailable the frame shows the same neutral icon as the staff profile
+- **AND** selecting the card, portrait or name opens the staff profile directly in a new tab and preserves the roster order in the original tab
+- **AND** the nationality and photo credit links keep their own destinations
+
+#### Scenario: Missing birthday or single name
+
+- **WHEN** someone has no recorded birthday and someone else has a single display name
+- **THEN** the age is shown as unknown wherever the age is displayed
+- **AND** the single name is used as the display surname within the role
+
+#### Scenario: Viewing staff on a small screen
+
+- **WHEN** a reader uses the Staff tab at 360 CSS pixels wide or navigates with a keyboard
+- **THEN** the reader can reach each staff profile and read localized names and job titles without overlapping content or horizontal page scrolling
+
+#### Scenario: No eligible staff
+
+- **WHEN** the selected team has no contracted staff with an assigned position
+- **THEN** the roster shows the localized empty state without sorting controls or empty department headings
+
+#### Scenario: The club has reviewed its goalkeepers
+
+- **WHEN** a reader views the staff of a first team with a goalkeeper review
+- **THEN** the keeper standings, specialist and advice remain separate and unchanged
+- **AND** goalkeeper rows are never counted as staff appointments
+
+### Requirement: Team staff portrait captions
+
+The team Staff roster SHALL use the same caption bar as Squad portraits, with the localized appointment on the left and the member's age on the right.
+
+#### Scenario: Browse staff portraits
+
+- **WHEN** a reader opens the team Staff page
+- **THEN** every portrait has a role and age bar directly below the photo or fallback icon
+- **AND** a known age has a bold number and localized short unit, while a missing birthday produces the localized unknown label
+- **AND** long roles wrap without obscuring the age, name or links
+- **AND** the wide management cards retain their country, contract and wage details
 
 ### Requirement: Team statistics page
 The system SHALL provide, for a team, a page of season playing statistics per squad player (appearances, goals,

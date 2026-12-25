@@ -29,7 +29,7 @@ use crate::club::player::plan::PlayerPlan;
 use crate::club::player::rapport::PlayerRapport;
 use crate::club::player::squad::plan::ClosedPlayerPlan;
 use crate::club::player::statistics::{
-    AppearanceContext, MatchExperienceBackground, StuckCareerScan,
+    AppearanceContext, MatchExperienceBackground, RecruitmentCache, StuckCareerScan,
 };
 use crate::club::player::tick::PlayerTick;
 use crate::club::player::tick::PlayerTickOptions;
@@ -231,6 +231,7 @@ pub struct Player {
     pub relations: Relations,
 
     pub(crate) public_assessment: PublicAssessmentCache,
+    pub(crate) recruitment_cache: RecruitmentCache,
     pub statistics: PlayerStatistics,
     pub friendly_statistics: PlayerStatistics,
     /// Last friendly competition, retained as a hint for older counters.
@@ -494,6 +495,7 @@ impl Player {
             training_history: PlayerTrainingHistory::new(),
             relations: Relations::new(),
             public_assessment: Default::default(),
+            recruitment_cache: Default::default(),
             statistics: PlayerStatistics::default(),
             friendly_statistics: PlayerStatistics::default(),
             international_statistics: Vec::new(),

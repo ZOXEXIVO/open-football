@@ -69,9 +69,31 @@ pub enum StaffEventType {
     BoardPresentation,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StaffOrigin {
+    Generated,
+    Imported { birthday_known: bool },
+}
+
+impl StaffOrigin {
+    pub fn is_imported(self) -> bool {
+        matches!(self, Self::Imported { .. })
+    }
+
+    pub fn birthday_known(self) -> bool {
+        !matches!(
+            self,
+            Self::Imported {
+                birthday_known: false
+            }
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Staff {
     pub id: u32,
+    pub origin: StaffOrigin,
     pub full_name: FullName,
     pub country_id: u32,
     pub birth_date: NaiveDate,
@@ -715,6 +737,7 @@ impl Staff {
     ) -> Self {
         Staff {
             id,
+            origin: StaffOrigin::Generated,
             full_name,
             country_id,
             birth_date,
@@ -1966,6 +1989,7 @@ mod tests {
     use crate::club::mind::organs::memory::{ActorRef, EpisodeKind, MindEpisode};
     use crate::club::mind::verdict::MindOption;
     use crate::club::staff::mind::{StaffSubMind, WelfareMind};
+    use crate::club::staff::{StaffAppointment, StaffTitle};
 
     fn make_contracted_staff(id: u32, position: StaffPosition) -> Staff {
         let mut staff = StaffStub::build();
@@ -1977,6 +2001,28 @@ mod tests {
             StaffStatus::Active,
         ));
         staff
+    }
+
+    #[test]
+    fn appointment_changes_leave_the_person_intact() {
+        let mut staff = make_contracted_staff(10, StaffPosition::Physio);
+        assert!(!staff.origin.is_imported());
+        assert!(staff.origin.birthday_known());
+        staff.origin = StaffOrigin::Imported {
+            birthday_known: false,
+        };
+        let job = staff.contract.as_mut().unwrap();
+        assert!(job.appointment.is_none());
+        job.appointment = Some(StaffAppointment {
+            title: StaffTitle::Doctor,
+            squad: Some(TeamType::U20),
+        });
+        job.reassign(StaffPosition::HeadOfPhysio);
+        assert!(job.appointment.is_none());
+        staff.contract = make_contracted_staff(20, StaffPosition::Coach).contract;
+        assert!(staff.contract.unwrap().appointment.is_none());
+        assert!(staff.origin.is_imported() && !staff.origin.birthday_known());
+        assert_eq!(staff.id, 10);
     }
 
     #[test]

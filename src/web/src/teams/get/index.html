@@ -3,10 +3,20 @@
 
 {% block content %}
 <div class="fm-page">
-    <section class="fm-panel">
+    <section class="fm-panel sq-panel">
         <div class="fm-panel-head">
-            <h3>{{ i18n.t("squad") }}</h3>
+            <h3 id="squad-heading">{{ i18n.t("squad") }}</h3>
+            <nav class="sq-switch" aria-labelledby="squad-heading">
+                <a href="/{{ lang }}/teams/{{ team_slug }}"{% if !squad.is_cards() %} aria-current="page"{% endif %}>{{ i18n.t("squad_list") }}</a>
+                <span class="sq-switch-divider" aria-hidden="true"></span>
+                <a href="/{{ lang }}/teams/{{ team_slug }}/cards"{% if squad.is_cards() %} aria-current="page"{% endif %}>{{ i18n.t("squad_cards") }}</a>
+            </nav>
         </div>
+        {% match squad %}
+        {% when SquadContent::Cards with (groups) %}
+        {% include "teams/get/cards.html" %}
+        {% when SquadContent::List with (players) %}
+        <div class="sq-list">
         <table class="fm-squad">
             <thead>
                 <tr>
@@ -27,7 +37,7 @@
             </thead>
             <tbody>
                 {% for player in players %}
-                <tr data-player-id="{{ player.id }}" class="{% if player.is_loan %}sq-loan-in {% endif %}{% if player.is_loaned_out %}sq-loan-out {% endif %}{% if player.is_force_match_selection %}sq-force-pick{% endif %}">
+                <tr data-player-id="{{ player.identity.id }}" class="{% if player.is_loan %}sq-loan-in {% endif %}{% if player.is_loaned_out %}sq-loan-out {% endif %}{% if player.is_force_match_selection %}sq-force-pick{% endif %}">
                     <td class="sq-inf">
                         <div class="fm-badge-deck">
                             {% if player.injured %}
@@ -51,17 +61,17 @@
                         </div>
                     </td>
                     <td class="sq-name">
-                        <a href="/{{ lang }}/players/{{ player.slug }}">
-                            {% if !player.first_name.is_empty() %}{{ player.first_name }}&nbsp;{% endif %}{{ player.last_name }}
+                        <a href="/{{ lang }}/players/{{ player.identity.slug }}">
+                            {% if !player.identity.first_name.is_empty() %}{{ player.identity.first_name }}&nbsp;{% endif %}{{ player.identity.last_name }}
                         </a>{% if player.is_captain %}&nbsp;<span class="sq-cap-dot" title="{{ i18n.t("captain") }}"></span>{% endif %}{% if player.is_vice_captain %}&nbsp;<span class="sq-vice-dot" title="{{ i18n.t("vice_captain") }}"></span>{% endif %}
                     </td>
-                    <td class="sq-pos">{{ player.position }}</td>
+                    <td class="sq-pos">{{ player.identity.position }}</td>
                     <td class="sq-nat">
-                        <a href="/{{ lang }}/countries/{{ player.country_slug }}">
-                            <span class="flag flag-{{ player.country_code }}" title="{{ player.country_name }}"></span>
+                        <a href="/{{ lang }}/countries/{{ player.identity.country_slug }}">
+                            <span class="flag flag-{{ player.identity.country_code }}" title="{{ player.identity.country_name }}"></span>
                         </a>
                     </td>
-                    <td class="sq-age">{{ player.age }}</td>
+                    <td class="sq-age">{{ player.identity.age }}</td>
                     <td>
                         {% call rating_stars::render(player.current_ability, i18n, false) %}{% endcall %}
                     </td>
@@ -83,6 +93,8 @@
                 {% endfor %}
             </tbody>
         </table>
+        </div>
+        {% endmatch %}
     </section>
 </div>
 {% endblock %}

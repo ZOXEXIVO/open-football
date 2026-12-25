@@ -647,6 +647,8 @@ fn approach_rejects_when_source_target_no_longer_manager() {
 
 #[test]
 fn run_repairs_empty_main_team_into_caretaker_with_open_search() {
+    use crate::transfers::scouting::desk::StaffIdSequence;
+    StaffIdSequence::seed(2_000_594_431);
     let today = NaiveDate::from_ymd_opt(2030, 6, 1).unwrap();
     let club = Fx::make_club_with_main(1, Vec::new());
     let mut data = Fx::make_data(today, vec![club]);
@@ -663,10 +665,10 @@ fn run_repairs_empty_main_team_into_caretaker_with_open_search() {
         1,
         "head-coach seat is unique"
     );
-    // Synthetic caretaker lives in the dedicated high-id range.
+    // Emergency cover shares the same reserved IDs as other staff hires.
     let id = Fx::caretaker_id(&data, 1).unwrap();
     assert!(
-        id >= 900_000_000,
+        id > 2_000_594_431,
         "expected emergency caretaker id, got {id}"
     );
     let club = data.club(1).unwrap();

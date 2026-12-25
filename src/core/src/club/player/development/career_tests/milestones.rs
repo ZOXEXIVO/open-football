@@ -1,6 +1,7 @@
 //! A single weekly observation supplies the score and all its skills.
 //! Only keep first crossings, the first best week and requested anniversaries.
 use super::*;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, to_vec};
 use std::fs::OpenOptions;
 use std::io::Write;
@@ -8,7 +9,46 @@ use std::sync::Mutex;
 
 type Values = [f32; SKILL_COUNT];
 
+/// Keep the original target with each index so a later fit cannot change
+/// either the denominator or the gap used for the ordinary comparison.
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+pub(super) struct Judgement(pub Vec<(usize, f32)>);
+
+impl Judgement {
+    fn select(opening: &Values, targets: &Values, prices: &Values) -> Self {
+        let count = prices.iter().filter(|&&w| w > 0.).count();
+        let mean = prices.iter().sum::<f32>() / count.max(1) as f32;
+        Self(
+            SkillKey::JUDGEMENT
+                .into_iter()
+                .filter_map(|k| {
+                    let i = k.idx();
+                    let gap = targets[i] - opening[i];
+                    (prices[i] > mean
+                        && opening[i] > 0.
+                        && opening[i] < 9.
+                        && gap > 0.
+                        && gap <= 1.)
+                        .then_some((i, targets[i]))
+                })
+                .collect(),
+        )
+    }
+
+    pub(super) fn mean(&self, opening: &Values, actual: &Values) -> Option<f32> {
+        (!self.0.is_empty()).then(|| {
+            self.0
+                .iter()
+                .map(|&(i, _)| actual[i] - opening[i])
+                .sum::<f32>()
+                / self.0.len() as f32
+        })
+    }
+}
+
 struct Snapshot {
+    groups: Option<Amounts>,
+    pace: Option<Amounts>,
     date: NaiveDate,
     position: PlayerPositionType,
     score: u8,
@@ -20,14 +60,28 @@ struct Snapshot {
 }
 
 impl Snapshot {
+    /// Quote the allowance on a copy. Reading an anniversary cannot
+    /// advance a group's last training day or consume its carry.
+    fn allowance(p: &Player, date: NaiveDate) -> Option<Amounts> {
+        let a = p.development.allocation.as_ref()?;
+        let total: f64 = a.initial.iter().sum();
+        let football = p.development.football.share();
+        Some(array::from_fn(|i| {
+            let mut pace = a.pace[i];
+            let share = if total > 0. { a.initial[i] / total } else { 0. };
+            pace.allowance(date, share, a.remaining[i], football)
+        }))
+    }
+
     fn read(p: &Player, date: NaiveDate, minutes: u32) -> Self {
         let age = DateUtils::age_in_years(p.birth_date, date);
         let position = p.position();
-        let pa = p.player_attributes.potential_ability;
-        let targets = SkillBlueprint::targets(&p.development.weights(p), position, pa);
+        let targets = p.development.targets(p);
         let training = PositionalSkillCeilings::for_training(p, age);
         let matches = PositionalSkillCeilings::for_player(p, age);
         Self {
+            groups: p.development.remaining(),
+            pace: Self::allowance(p, date),
             date,
             position,
             minutes,
@@ -60,7 +114,7 @@ impl Snapshot {
         let mean = |v| (!eligible.is_empty()).then(|| v / eligible.len() as f32);
         json!({
             "date":self.date,"position":self.position,"minutes":self.minutes,
-            "score":self.score,"values":&self.skills[..],"targets":&self.targets[..],
+            "groups":self.groups,"pace":self.pace,"score":self.score,"values":&self.skills[..],"targets":&self.targets[..],
             "training":&self.training[..],"matches":&self.matches[..],
             "gain":&gain[..],"displayed":&displayed[..],"closed":&closed[..],
             "mean":mean(sum),"half":mean(half as f32)
@@ -71,6 +125,7 @@ impl Snapshot {
 pub(super) struct Milestones {
     opening: Snapshot,
     pa: u8,
+    pub(super) judgement: Judgement,
     keys: Vec<usize>,
     eligible: Vec<usize>,
     observed: usize,
@@ -90,6 +145,7 @@ impl Milestones {
         let opening = Snapshot::read(player, start, 0);
         let position = opening.position;
         let prices = PlayerSkills::ability_weights(position);
+        let judgement = Judgement::select(&opening.skills, &opening.targets, prices);
         let mean = prices.iter().sum::<f32>() / prices.iter().filter(|&&w| w > 0.).count() as f32;
         let keys: Vec<_> = SkillKey::ALL
             .into_iter()
@@ -116,6 +172,7 @@ impl Milestones {
         }
         Self {
             opening,
+            judgement,
             keys,
             eligible,
             pa: player.player_attributes.potential_ability,
@@ -162,7 +219,11 @@ impl Milestones {
 
     pub(super) fn write(&self, path: &str, career: &Career) {
         static OUTPUT: Mutex<()> = Mutex::new(());
-        let report = |s: &Snapshot| s.report(&self.opening, &self.eligible);
+        let report = |s: &Snapshot| {
+            let mut row = s.report(&self.opening, &self.eligible);
+            row["judgement_mean"] = json!(self.judgement.mean(&self.opening.skills, &s.skills));
+            row
+        };
         let x = &self.opening;
         let mut retained = x.targets;
         for (v, initial) in retained.iter_mut().zip(x.skills) {
@@ -170,10 +231,10 @@ impl Milestones {
         }
         let score = |v| SkillBlueprint::score(x.position, v);
         let row = json!({
-            "id":career.player.id, "pa":self.pa, "path":path, "role":format!("{:?}",career.role),
+            "groups":x.groups,"pace":x.pace,"timing":career.player.development.timing.years(),"id":career.player.id, "pa":self.pa, "path":path, "role":format!("{:?}",career.role),
             "position":x.position, "start":x.date, "opening":&x.skills[..],"targets":&x.targets[..],
             "raw":score(&x.skills), "target_score":score(&x.targets), "retained":score(&retained),
-            "keys":self.keys, "eligible":self.eligible, "weeks":self.observed, "missing":self.missing,
+            "judgement":self.judgement, "keys":self.keys, "eligible":self.eligible, "weeks":self.observed, "missing":self.missing,
             "at90":self.crossed[0].as_ref().map(report),"at98":self.crossed[1].as_ref().map(report),
             "at_pa":self.crossed[2].as_ref().map(report),"peak":self.best.as_ref().map(report),
             "years":self.years.iter().map(|(year,s)| (*year,report(s))).collect::<BTreeMap<_,_>>(),
@@ -189,6 +250,55 @@ impl Milestones {
             .unwrap();
         file.write_all(&bytes).unwrap();
     }
+}
+
+#[test]
+fn an_unmeasured_balance_is_unknown_and_keeps_raw_movement() {
+    let _seed = RandomEngine::hold_seed_for_test(17);
+    let date = Cohort::start();
+    let mut p = Prospect::academy(818, PlayerPositionType::Striker, 150, 80, 20.);
+    p.development.allocation = None;
+    let opening = Snapshot::read(&p, date, 0);
+    p.skills.mental.decisions += 0.2;
+    let later = Snapshot::read(&p, date + Duration::weeks(2), 0);
+    let row = later.report(&opening, &[]);
+    assert!(row["groups"].is_null() && row["pace"].is_null());
+    assert!((row["gain"][SkillKey::Decisions.idx()].as_f64().unwrap() - 0.2).abs() < 0.0001);
+    p.draw_blueprint(date);
+    let before = p.development.allocation.clone();
+    assert!(Snapshot::allowance(&p, date + Duration::weeks(8)).is_some());
+    assert_eq!(p.development.allocation, before);
+}
+
+#[test]
+fn narrow_gaps_use_strict_prices_and_the_original_target() {
+    let [a, b, c, d, e, f, g, h] = SkillKey::JUDGEMENT.map(|k| k.idx());
+    let mut prices = [0.; SKILL_COUNT];
+    let mut opening = [6.; SKILL_COUNT];
+    let mut targets = [7.; SKILL_COUNT];
+    for i in [a, b, c, d, e, f, g, h] {
+        prices[i] = 3.;
+    }
+    prices[a] = 2.;
+    for price in &mut prices[..7] {
+        *price = 1.;
+    }
+    targets[b] = 6.;
+    opening[c] = 9.;
+    targets[c] = 10.;
+    opening[d] = 0.;
+    targets[d] = 1.;
+    targets[e] = 7.01;
+    targets[f] = 5.;
+    let fixed = Judgement::select(&opening, &targets, &prices);
+    assert_eq!(fixed.0, [(g, 7.), (h, 7.)]);
+    targets[g] = 10.;
+    assert_ne!(Judgement::select(&opening, &targets, &prices), fixed);
+    let mut end = opening;
+    end[g] += 0.1;
+    end[h] += 0.5;
+    assert!((fixed.mean(&opening, &end).unwrap() - 0.3).abs() < 1e-6);
+    assert_eq!(Judgement::default().mean(&opening, &end), None);
 }
 
 #[test]

@@ -13,8 +13,6 @@ pub mod personal;
 pub mod relations;
 pub mod transfers;
 
-pub use get::PlayerStatusDto;
-
 use crate::player::events::PlayerEventsCounter;
 use crate::player::newspaper::PlayerNewsCounter;
 use crate::shared::default_handler::{COMPUTER_NAME, CPU_BRAND, CPU_CORES, CSS_VERSION};
