@@ -1,4 +1,3 @@
-use crate::PlayerFieldPositionGroup;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
     ActivityIntensity, DefenderCondition, DefenderRead, DefensiveSlot,
@@ -168,7 +167,7 @@ impl BuildUp {
         Self {
             player_pos,
             to_goal,
-            prefer_safe: ctx.team().prefers_keeping_the_ball(),
+            prefer_safe: ctx.team().prioritises_recycling(),
             // Count how many opponents are within pressing range of us —
             // if we're being hunted, shorten the decision window and accept
             // a backward outlet rather than try to play through the press.
@@ -392,11 +391,11 @@ impl DefenderRunningState {
 
         // A ready outlet lets a side protecting a lead recycle immediately.
         // A ball that still needs a first touch must be controlled first.
-        if ctx.team().prefers_keeping_the_ball()
+        if ctx.team().prioritises_recycling()
             && !self.is_opponent_closing_fast(ctx)
             && !ctx.team().counter_window()
             && !ctx.ball().preparing_to_pass()
-            && let Some(safe_target) = self.find_safe_backward_pass(ctx)
+            && let Some(safe_target) = ctx.player().passing().recycling_target()
         {
             return Some(StateChangeResult::with_defender_state_and_event(
                 DefenderRead::released(ctx),
@@ -1101,66 +1100,6 @@ impl DefenderRunningState {
             required += 1;
         }
         required
-    }
-
-    /// Find a safe backward/lateral pass target for tempo control.
-    /// Prefers: GK, other defenders, defensive midfielders — prioritizes safety over progression.
-    fn find_safe_backward_pass(&self, ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
-        let player_pos = ctx.player.position;
-        let own_goal = ctx.ball().direction_to_own_goal();
-
-        let mut best: Option<(MatchPlayerLite, f32)> = None;
-
-        for teammate in ctx.players().teammates().nearby(250.0) {
-            let dist = (teammate.position - player_pos).magnitude();
-            if dist < 15.0 {
-                continue;
-            } // too close
-
-            let Some(odds) = ctx.player().clear_pass(teammate.id) else {
-                continue;
-            };
-
-            // Must not be under heavy pressure
-            let opp_near = ctx.tick_context.grid.opponents(teammate.id, 12.0).count();
-            if opp_near >= 2 {
-                continue;
-            }
-
-            let group = teammate.tactical_positions.position_group();
-            let mut score = 0.0f32;
-
-            // Strongly prefer goalkeeper and defenders (backward passes)
-            match group {
-                PlayerFieldPositionGroup::Goalkeeper => score += 50.0,
-                PlayerFieldPositionGroup::Defender => score += 35.0,
-                PlayerFieldPositionGroup::Midfielder => score += 15.0,
-                _ => score += 0.0,
-            }
-
-            // Prefer players closer to own goal (backward direction)
-            let teammate_to_own_goal = (own_goal - teammate.position).magnitude();
-            let self_to_own_goal = (own_goal - player_pos).magnitude();
-            if teammate_to_own_goal < self_to_own_goal {
-                score += 20.0; // backward pass
-            }
-
-            // Prefer open teammates
-            if opp_near == 0 {
-                score += 15.0;
-            }
-            let score = odds.price(score);
-
-            if let Some((_, best_score)) = &best {
-                if score > *best_score {
-                    best = Some((teammate, score));
-                }
-            } else {
-                best = Some((teammate, score));
-            }
-        }
-
-        best.map(|(t, _)| t)
     }
 }
 

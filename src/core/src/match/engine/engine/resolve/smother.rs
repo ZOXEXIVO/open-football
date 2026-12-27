@@ -1,7 +1,7 @@
 //! A carrier stays in control until contact. Both physics paths settle the
 //! encounter after applying this step's releases and before sampling poses.
-use crate::r#match::engine::ball::ball::KeeperResult;
 use crate::r#match::engine::ball::ball::contest::body::KeeperBody;
+use crate::r#match::engine::ball::ball::{Ball, KeeperResult};
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::events::{EventCollection, EventDispatcher};
 use crate::r#match::goalkeepers::states::shared::{KeeperSmother, SmotherAttempt, SmotherOutcome};
@@ -98,6 +98,15 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let fouls = field.players[index].fouls_committed;
         events.add_player_event(event);
         EventDispatcher::dispatch(events, field, context, data, true);
+        if matches!(outcome, SmotherOutcome::Blocked(_))
+            && field.ball.last_touch_player_id == Some(id)
+            && field.ball.current_owner.is_none()
+        {
+            // A low parry has the same short separation as a tackle
+            // that knocks the ball loose. It is soon playable again.
+            field.ball.flags.in_flight_state = Ball::KNOCK_SEPARATION;
+            field.ball.claim_cooldown = 0;
+        }
         #[cfg(feature = "match-logs")]
         match outcome {
             SmotherOutcome::Gathered

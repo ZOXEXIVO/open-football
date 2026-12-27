@@ -48,6 +48,57 @@ The same rule SHALL apply on every part of the pitch and to every player who clo
 - **WHEN** an equally matched wide carrier and closer meet in the same situation at a low and at a high level of football
 - **THEN** the closer steers for the same position at both levels
 
+### Requirement: The side closes a run while it can still be met
+
+When an opponent carries the ball toward the defending goal in open play, the defending side SHALL assess who can meet that run at each defensive assignment. A player can meet the run if he is eligible to close and can get within challenge range of the carrier's projected path while it remains in play over the next two seconds. The assessment SHALL account for direction, pace, the player's ability to turn and accelerate, readiness to challenge and time to react to a change of job. It SHALL use only information available at that instant.
+
+If the side is already containing the carrier or the closer remains nearly as well placed to meet the run as the best alternative, the side SHALL keep him on the job. Otherwise, when at least one player can meet the run, the assignment SHALL name one such player at that assessment. Being closest now or having had the job before SHALL NOT give an unreachable player priority over a player who can meet the run. The same rule SHALL apply to defenders, midfielders and forwards eligible to close, on either side of the pitch and throughout the match.
+
+#### Scenario: The closest player is losing a central race
+- **WHEN** a carrier runs straight at goal outside the area, the nearest opponent trails at an increasing gap and cannot get within challenge range, and a defender ahead and to one side can step across in time
+- **THEN** the defending side gives that defender the closing job at the next assignment while the opportunity is open
+- **AND** it does so even if the carrier has yet to reach the edge of the area and the trailing player was the previous closer
+
+#### Scenario: A marker is the last player who can intervene
+- **WHEN** a defender marking an off-ball runner outside the area becomes the only eligible player who can meet the carry and no team-mate has it contained
+- **THEN** the assignment releases him to close, gives him no simultaneous marking job and allocates the remaining cover and marks among available team-mates under the existing priorities
+
+#### Scenario: An effective midfielder can keep the job
+- **WHEN** a midfielder is on course to meet the run, a defender is only marginally better placed and no local challenge or emergency applies
+- **THEN** the midfielder keeps closing and the defender keeps his own job
+- **AND** small variations in the two players' distances do not repeatedly switch their duties
+
+#### Scenario: An attack changes direction after the first press
+- **WHEN** a carrier beats the assigned closer or cuts inside from the flank, leaving that closer unable to meet the new path, and another eligible player can get there
+- **THEN** the next assignment gives the job to a player who can meet the new path, even if the original closer is still nearest
+- **AND** after the handover the original closer follows his new job unless an existing local challenge or emergency applies
+
+#### Scenario: The side is stretched after a turnover
+- **WHEN** an opponent takes possession and advances with no closer assigned and an eligible player can get across before the carrier passes him
+- **THEN** the first defensive assignment for the new possession names a reachable closer irrespective of the player's previous attacking job
+
+#### Scenario: A clean break beats the whole side
+- **WHEN** no eligible outfielder can reach the projected carry in time
+- **THEN** the side continues its normal pursuit, cover and recovery under the limits of each player's movement and availability
+- **AND** it reassesses the run at subsequent assignments without granting extra pace, bypassing recovery or sending the whole line to chase
+
+### Requirement: A handover changes the path of the new closer
+
+A player who reads the closing assignment and is free to act SHALL move to engage the carrier on his first available decision with that job. While the path stays reachable, his movement SHALL take him toward the existing closing position or a legal challenge. With the carrier already contained he SHALL be free to hold the delivery line. A handover SHALL preserve normal reaction time, committed actions, the restrictions on local intervention and the existing rules for box emergencies. The assignment alone SHALL NOT force a tackle or a successful dispossession.
+
+#### Scenario: A defender running alongside changes his line
+- **WHEN** an uncommitted defender reads a change from marking, covering or recovering to closing and has room to cut across an unobstructed straight carry
+- **THEN** his next movement under that decision brings him across toward the carrier's path once he can turn
+- **AND** he does not continue following his previous runner or return to his old position first
+
+#### Scenario: Holding a dangerous passing lane is effective
+- **WHEN** a closer contains a wide carrier at the byline on the line of a cutback and a defender is guarding a receiver in the box
+- **THEN** the closer can stay on the delivery line and the defender keeps guarding the receiver unless an existing emergency calls him away
+
+#### Scenario: The carrier releases the ball during a handover
+- **WHEN** the carrier shoots, passes or loses control before the new closer acts
+- **THEN** the defending players answer the new ball situation and do not pursue the previous carry on a stale instruction
+
 ### Requirement: Short-handed team shape
 When a team is reduced below eleven players by a sending-off or an injury with no change available, the team SHALL re-anchor its shape to a formation for the remaining number of players chosen by the coach's situational logic (sacrificing the role the situation can most afford), SHALL keep that shape across the half-time and extra-time ends swap, and the coach's commitment reading SHALL read the player-count deficit through both sides' chances of scoring.
 

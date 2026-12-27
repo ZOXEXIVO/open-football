@@ -6007,9 +6007,11 @@ impl ShotBarPopulation {
 /// | 0.880 | 11.5 | 2.06 | 0.113 |
 /// | 0.840 | 13.2 | 2.36 | 0.111 |
 ///
-/// 0.820 rather than 0.840 because the 200-match realism batch read 2.305
-/// goals at 0.840, on the band's floor.
-const SHOT_BAR_BASE: f32 = 0.820;
+/// More first touches are playable under pressure. At 0.735 the
+/// forwards often took the first half-chance, with the two teams
+/// shooting 31.45 times for 3.69 xG per match in a 200-game batch.
+/// Ask for a better opening while keeping finishing and xG independent.
+const SHOT_BAR_BASE: f32 = 0.785;
 
 /// `SHOT_BAR_BASE`, with `OF_SHOT_BAR` allowed to override it.
 ///
@@ -7102,14 +7104,16 @@ impl<'a> ForwardShot<'a> {
         // range. Whether you can HIT it from there is the part that varies by
         // player, and `reach` already carries it.
         let speculative = ((self.distance - 88.0) / 212.0).clamp(0.0, 1.0);
-        let box_relief = BOX_RELIEF
-            * if self.distance <= 184.0 {
-                // The box edge. See `BOX_RELIEF`.
-                1.0
-            } else {
-                0.0
-            };
+        let box_relief = Self::box_relief(self.distance);
         (speculative * LONG_RANGE_RELIEF).max(box_relief)
+    }
+
+    /// Fade the edge-of-box allowance over six metres. One stride
+    /// across the 23 m line should not switch off the entire allowance.
+    fn box_relief(distance: f32) -> f32 {
+        const EDGE: f32 = 184.0;
+        const FADE: f32 = 48.0;
+        BOX_RELIEF * ((EDGE + FADE - distance) / FADE).clamp(0.0, 1.0)
     }
 
     /// Point blank is a fact about the pitch, not about the man.
@@ -7139,15 +7143,10 @@ impl<'a> ForwardShot<'a> {
             .map(|(target, _)| target);
         let generosity = (0.78 + self.decisions * 0.14).clamp(0.78, 0.92);
         let opp_goal = self.ctx.player().opponent_goal_position();
-        // "Free" at 12u is 1.5 m — a team-mate with a defender two metres off
-        // him failed it. 24u (3 m) is the distance at which a pass is
-        // actually playable.
-        //
-        // ⚠ "BETTER PLACED" HAS TO MEAN BETTER, NOT A RATIO. An absolute
-        // margin on top of the ratio: four metres is the difference that
-        // makes somebody genuinely better placed; below that the two of you
-        // are in the same position and the man with the ball shoots.
-        const BETTER_PLACED_MARGIN: f32 = 96.0; // 12 m
+        // A free team-mate six metres closer to goal can turn a shot
+        // from the edge of the box into a finish from near the penalty
+        // spot. Require three metres of space to take the pass.
+        const BETTER_PLACED_MARGIN: f32 = 48.0;
         let better_placed = outlet.is_some_and(|target| {
             let their_distance = (opp_goal - target.position).magnitude();
             their_distance < self.distance * generosity
@@ -7435,7 +7434,16 @@ impl ShotDecision {
 
 #[cfg(test)]
 mod shot_bar_population_tests {
-    use super::ShotBarPopulation;
+    use super::{BOX_RELIEF, ForwardShot, ShotBarPopulation};
+
+    #[test]
+    fn crossing_the_shooting_band_edge_does_not_remove_the_whole_allowance() {
+        let edge = ForwardShot::box_relief(184.0);
+        let step = ForwardShot::box_relief(185.0);
+        assert_eq!(edge, BOX_RELIEF);
+        assert!(step < edge && step > 0.95 * edge);
+        assert_eq!(ForwardShot::box_relief(240.0), 0.0);
+    }
 
     /// Reproduces [`ShotBarPopulation::scale`] without a
     /// `StateProcessingContext`, which cannot be fixtured here. Kept

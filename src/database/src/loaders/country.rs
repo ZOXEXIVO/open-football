@@ -195,6 +195,23 @@ mod tests {
         assert_eq!(cup_name("afghanistan"), None);
     }
 
+    #[test]
+    fn every_player_flag_has_a_country() {
+        use std::collections::HashSet;
+
+        let db = CompiledDatabase::get();
+        let ids: HashSet<_> = db.countries.iter().map(|country| country.id).collect();
+        assert_eq!(ids.len(), db.countries.len());
+        for player in &db.players {
+            assert!(
+                ids.contains(&player.country_id),
+                "player {} has an unknown nationality {}",
+                player.id,
+                player.country_id
+            );
+        }
+    }
+
     /// Slugs go into URLs, so the data's display text ("south africa",
     /// "st. vincent / grenadines") must come out URL-safe — and folding must
     /// not merge two countries the data tells apart.
@@ -222,7 +239,18 @@ mod tests {
             .map(|c| c.slug.as_str())
             .collect();
         let folded: HashSet<&str> = countries.iter().map(|c| c.slug.as_str()).collect();
+        assert_eq!(
+            raw.len(),
+            countries.len(),
+            "two countries share a squad URL"
+        );
         assert_eq!(folded.len(), raw.len(), "folding merged two country slugs");
+        let codes: HashSet<&str> = countries.iter().map(|c| c.code.as_str()).collect();
+        assert_eq!(
+            codes.len(),
+            countries.len(),
+            "two countries share a flag code"
+        );
 
         let slug_of = |code: &str| {
             countries

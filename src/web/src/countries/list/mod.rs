@@ -95,7 +95,7 @@ impl ContinentDto {
         let mut countries: Vec<CountryDto> = continent
             .countries
             .iter()
-            .filter(|c| !c.leagues.leagues.is_empty())
+            .filter(|c| c.has_domestic_leagues())
             .map(|country| CountryDto {
                 slug: country.slug.clone(),
                 code: country.code.clone(),

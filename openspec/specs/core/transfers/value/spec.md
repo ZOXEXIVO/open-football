@@ -85,3 +85,33 @@ The owner SHALL compare the player's value at the start of the active spell with
 - **WHEN** a returning player starts another spell at 300,000 and remains worth 300,000
 - **THEN** appreciation in the first spell gives the next buyer no automatic acceptance
 - **AND** a historical spell with no comparable starting value uses ordinary sale rules even when the current estimate is available
+
+### Requirement: The borrower sets a fee limit for keeping a loanee
+
+Before making a discretionary bid to keep a loanee, the borrowing club SHALL set a finite maximum fee based on the contribution it expects in the proposed permanent role, its confidence, the minutes available, the alternative for those minutes, the full proposed annual wage and its ordinary board spending policy. The fee SHALL also fit available funds for the arrival. Unallocated transfer funds, the owner's asking price and appreciation during the loan SHALL NOT by themselves establish value to the borrower. A missing or non-positive valuation by the borrower SHALL preclude a paid bid.
+
+The opening offer and every increase SHALL respect that maximum after rounding and include all guaranteed instalments once. An owner willing to sell at a particular fee SHALL NOT oblige the borrower to offer it. Existing option and obligation terms and signed prices SHALL remain binding under their existing conditions.
+
+#### Scenario: A wealthy borrower would pay much less than the owner requires
+
+- **WHEN** the borrower can spend 15M but values a permanent role at most at 400,000, and the owner will only release the player at his increased valuation of 6.7M
+- **THEN** the borrower makes no offer and commits no funds
+- **AND** a higher available transfer budget alone cannot make the deal worthwhile with the same board valuation
+
+#### Scenario: The player is worth keeping at the increased valuation
+
+- **WHEN** the owner values a loanee at 200,000 at departure and 300,000 at review, the borrower's maximum is 300,000 and all other conditions for the sole preferred candidate are met
+- **THEN** the borrower can offer exactly 300,000 and the owner's mandatory fee acceptance still applies if the valuation holds
+- **AND** a signed deal retains that fee if the player subsequently loses value before registration
+
+#### Scenario: The owner negotiates an ordinary sale
+
+- **WHEN** a willing owner quotes 400,000 for an unlisted loanee without a known increase in value and the borrower has a maximum of 420,000
+- **THEN** the opening bid cannot exceed 420,000 even if the usual premium would raise it above that figure
+- **AND** if the seller insists on more than 420,000 the borrower ends talks without breaching its limit through a counteroffer, rounding, deferred payments or deadline pressure
+
+#### Scenario: A cheap loan would become an expensive contract
+
+- **WHEN** the loan wage is fully subsidised and the player's full proposed permanent wage leaves no positive fee justified for the role
+- **THEN** the borrower makes no paid offer even with ample wage and transfer budgets
+- **AND** changing only the loan subsidy while holding the permanent terms, assessment and available funds fixed leaves the maximum fee unchanged

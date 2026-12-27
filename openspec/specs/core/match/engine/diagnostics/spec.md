@@ -159,6 +159,52 @@ Every per-state table in the defender diagnostics SHALL be sized from the state 
 - **WHEN** a defender enters a state whose id is higher than every id that existed before this change
 - **THEN** every defender census counts that state under its own name, and no census panics or drops it
 
+### Requirement: A full match accounts for every opportunity to close a carry
+
+With `match-logs` enabled the engine SHALL follow both sides' live, controlled outfield carries from the start to the end of the match, including added time. Coverage SHALL be independent of replay capture, highlights, shots, proximity to goal and whether any defender ever starts to engage. Each carry SHALL end on release, loss of control, a change of owner, a stoppage, or the end of a period. A change of ends SHALL reverse the direction used to measure forward progress.
+
+The report SHALL identify when the side had an eligible player able to meet a forward run, independently of whom the side assigned. It SHALL distinguish effective pressure or containment, a response still within the allowed reaction time, no reachable player, no closer assigned, a beaten or unreachable closer retained, a delayed change of job, a failure to act on a job and a failure of the resulting movement. Where evidence is insufficient the report SHALL identify the uncertainty. A state name, distance alone or the final outcome of the attack SHALL NOT decide that pressure was effective or that a lapse occurred.
+
+#### Scenario: An attack with no engagement ends in a pass
+- **WHEN** a team has a reachable opportunity to close a carry but nobody moves to engage before the carrier passes and there is no highlight
+- **THEN** the carry, its opportunity and the time without a response appear in the report, including whether anyone was assigned
+
+#### Scenario: A nominal press never reaches the run
+- **WHEN** the side leaves a trailing player in a pressing state while the carrier pulls away and another player can step across in time
+- **THEN** the report distinguishes the missed handover from a case in which the right player got the job but continued to track his man
+
+#### Scenario: A defender reads a change late
+- **WHEN** the assignment changes and a player continues to see his old job for the normal reaction interval
+- **THEN** the report separates that interval from any further delay after his first available decision with the new job
+- **AND** routine reaction time alone does not count as a lapse
+
+#### Scenario: The defence did what was possible
+- **WHEN** the carrier is contained on the delivery line, escapes a legal challenge or outruns all eligible players
+- **THEN** the report identifies the corresponding response or lack of opportunity, without counting an avoidable lapse solely because the attack continues
+
+#### Scenario: Play is interrupted and restarts in the opposite direction
+- **WHEN** a carry ends, the ball travels free, play stops and the other side starts a new carry after the break
+- **THEN** the old interval closes, the flight and stoppage add no exposure time, and the new interval measures progress toward the correct goal
+
+### Requirement: A defensive lapse can be traced and compared across matches
+
+The diagnostic report SHALL give per-side totals for advancing carries, reachable opportunities, elapsed opportunity time, counts and duration of avoidable gaps by cause, and time to the first effective response. It SHALL allow comparison by match period, pitch area and phase of play, and make the denominator and unanswered opportunities visible. Overlapping players or repeated decisions about the same run SHALL NOT multiply the time charged to a team.
+
+For a selected interval the report SHALL allow a reviewer to reconstruct the match clock, ball ownership and trajectory, attacking direction, and the relevant outfield players' positions, velocities, roles, eligibility, distance to the carrier, assigned and perceived jobs and targets, resolved states and movement. It SHALL distinguish decisions from intervening movement and indicate why the opportunity or the carry ended. Observation SHALL preserve seeded play and work with full, highlights-only and disabled recording.
+
+#### Scenario: A reviewer follows a handover
+- **WHEN** a reviewer inspects an interval in which the closest opponent falls behind and a marker could step across
+- **THEN** the reviewer can tell when each player could arrive, who was asked to close, when each received the change, who stayed with a runner and how the actual gaps changed through the release
+
+#### Scenario: A run crosses a reporting boundary
+- **WHEN** the same unanswered opportunity spans two reporting periods and several players are in reach
+- **THEN** it counts once for the defending side and its elapsed time is split at the boundary with no omitted or duplicated time
+
+#### Scenario: The same match is played with different recording settings
+- **WHEN** the same seeded fixture runs with full recording, highlights only and no recording
+- **THEN** the defensive totals and timings agree across those runs
+- **AND** with observation enabled or disabled, the same fixture produces the same play and outcome
+
 ### Requirement: Midfielder action census
 Under the `match-logs` feature the engine SHALL report, per match, how midfielders move, what job each of them has, and how each contact they are part of is decided. The report SHALL include:
 - distance covered, the share of time in each speed band and the number of sprints, by position in the midfield, split by which side has the ball, by live and dead ball, and by state;

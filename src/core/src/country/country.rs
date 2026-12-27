@@ -388,6 +388,10 @@ impl Country {
         self.clubs.iter().any(|c| c.id == club_id)
     }
 
+    pub fn has_domestic_leagues(&self) -> bool {
+        self.leagues.leagues.iter().any(|league| !league.friendly)
+    }
+
     /// Get season dates from the country's primary (tier-1, non-friendly) league.
     /// Falls back to May 31 / Aug 20 if no league is found.
     pub fn season_dates(&self) -> SeasonDates {
@@ -788,6 +792,12 @@ impl Country {
         let current_date = ctx.simulation.date.date();
         let mut results =
             CountryMatchdayResults::route(self, &ctx, current_date, pending, match_results);
+        // National squads play at world level. With no domestic game, the
+        // club and transfer results cannot contribute to country reputation.
+        if self.clubs.is_empty() && self.leagues.leagues.is_empty() {
+            self.on_international_competitions(current_date);
+            return results;
+        }
         let clubs_results = CountryTicks::run(self, ctx, current_date, &results.league_results);
         let lookup = CountryClubFanout::reconcile(self);
         results.processed_match_results = CountryLeagueFanout::run(

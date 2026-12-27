@@ -18,11 +18,11 @@ impl DefensiveSlot {
     /// How far the far-side defender tucks back with the ball fully on the
     /// other flank (~7.5 m), scaled by how far across the ball is.
     pub const FAR_SIDE_DROP: f32 = 60.0;
-    /// How far a full-back steps up with the ball on his touchline (~1.9 m),
+    /// How far a full-back steps up with the ball on his touchline (~6.75 m),
     /// less the nearer the middle it is, so his slot does not jump as the
     /// ball crosses it. He is wide because of where he plays, not where he
     /// happens to stand.
-    pub const FULL_BACK_PUSH: f32 = 15.0;
+    pub const FULL_BACK_PUSH: f32 = 54.0;
     /// How far the line drops off a carrier with time on the ball and the
     /// space behind it in his range, at most (6 m).
     const MAX_DROP: f32 = 48.0;
@@ -98,12 +98,23 @@ impl DefensiveSlot {
         } else {
             0.0
         };
-        let x = depth + forward * (push - stagger - Self::drop(ctx));
+        // Follow a settled attack into supporting distance and retreat
+        // with a pass back towards the keeper. The far side stays deeper
+        // to cover a turnover. The line's step and drop limits still apply.
+        let support = if defending {
+            0.0
+        } else {
+            let ahead = (ball.x - depth) * forward;
+            let near = (ball_across * my_across.signum()).clamp(-1.0, 1.0);
+            let behind_ball = if full_back { 64.0 } else { 136.0 };
+            ((ahead - behind_ball) * 0.55 + near * 24.0).clamp(-32.0, 52.0)
+        };
+        let x = depth + forward * (support + push - stagger - Self::drop(ctx));
 
         // Width: the squeezed line, shifted toward the ball.
         let compactness = ctx.team().compactness_target();
         let y = DefensiveLine::compact_slot_y(ctx)
-            + (ball.y - field_centre_y) * (0.08 + compactness * 0.18);
+            + (ball.y - field_centre_y) * (0.21 + compactness * 0.29);
 
         let shaped = DefensiveLine::hold_shape(ctx, Vector3::new(x, y, 0.0));
         match LineStep::depth(ctx, shaped.x) {

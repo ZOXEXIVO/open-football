@@ -246,12 +246,6 @@ impl NationalSquadBuilder {
             level, country_name, date
         );
 
-        let country_ids: Vec<(u32, String)> = continents
-            .iter()
-            .flat_map(|c| c.countries.iter())
-            .map(|c| (c.id, c.name.clone()))
-            .collect();
-
         let policy = match level {
             NationalTeamLevel::Senior => NationalSelectionPolicy::senior(),
             NationalTeamLevel::Under21 => NationalSelectionPolicy::under21(),
@@ -283,7 +277,13 @@ impl NationalSquadBuilder {
             };
             team.country_name = name;
             team.reputation = rep;
-            team.call_up_squad_with_policy(candidates, date, cid, &country_ids, &policy);
+            team.call_up_squad_with_policy(
+                candidates,
+                date,
+                cid,
+                &country.generator_data.national_team_names,
+                &policy,
+            );
         }
 
         match level {

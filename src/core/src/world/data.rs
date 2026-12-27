@@ -181,14 +181,9 @@ impl SimulatorData {
 
     /// Build a SimulatorData populated from `continents`.
     ///
-    /// **`country_info` lifecycle:** the constructor seeds the nationality
-    /// lookup map only with countries that participate in the simulation
-    /// (i.e. countries whose continents are passed in). Some nationalities
-    /// belong to countries that have no active leagues — those need to be
-    /// added explicitly via [`add_country_info`] by the database loader
-    /// before the first `simulate()` call. A nationality lookup that misses
-    /// returns `None` silently, so a forgotten generator step manifests as
-    /// blank flags / empty country names in the UI rather than a panic.
+    /// Every country in these continents supplies a nationality, including
+    /// those with only national teams. A loader that skips continents can
+    /// register their nationalities with [`Self::add_country_info`].
     pub fn new(
         date: NaiveDateTime,
         continents: Vec<Continent>,

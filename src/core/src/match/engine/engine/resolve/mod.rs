@@ -10,6 +10,8 @@
 //!   station lifecycle from arming to sweep.
 //! * [`claim`] — a keeper's claim of a high ball he came for, decided once
 //!   and carried out when it reaches him.
+//! * `contact` — bodies closing on a player in control of the ball,
+//!   before the ball follows his next stride.
 //! * [`cross`] — the aerial contest for every lofted delivery, a corner's
 //!   included.
 //! * [`delivery`] — the arm the contest finishes through: flying the ball
@@ -22,6 +24,7 @@
 //! the save credit are both tracked run to run.
 
 pub mod claim;
+mod contact;
 pub mod cross;
 pub mod delivery;
 pub mod save_credit;

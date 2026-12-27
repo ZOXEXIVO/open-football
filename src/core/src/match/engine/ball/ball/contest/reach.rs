@@ -79,6 +79,34 @@ pub enum BlockContact {
 pub struct PlayerReach;
 
 impl PlayerReach {
+    // A planted foot reaches 80 cm. A step into the pass adds up to
+    // 15 cm, at the cost of a difficult first touch.
+    pub(super) const STRETCH: f32 = LOOSE_CLAIM_DISTANCE + 2.6;
+
+    /// An expecting receiver can extend a boot for a low pass slipping
+    /// past him. Wait until the closest approach so a straight pass to
+    /// feet still travels the whole way and opponents can contest it.
+    pub fn can_receive(ball: &Ball, player: &MatchPlayer) -> bool {
+        if Self::can_touch(ball, player) {
+            return true;
+        }
+        if !player.can_play_ball()
+            || ball.position.z > 0.6
+            || ball.pending_cross_type.is_some()
+            || ball.pending_pass_was_cross
+        {
+            return false;
+        }
+        let offset = (ball.position - player.position).xy();
+        let step = (ball.velocity - player.velocity).xy();
+        let closing = player.velocity.xy().dot(&offset);
+        let stride = (closing / (Self::STRETCH * 0.12)).clamp(0.0, 1.0);
+        let reach = Self::STRETCH - 1.2 * (1.0 - stride);
+        offset.norm_squared() <= reach.powi(2)
+            && step.norm_squared() > 0.01
+            && 2.0 * offset.dot(&step).abs() <= step.norm_squared()
+    }
+
     /// How far across the grass a head reaches: 0.75 m, for every role.
     pub const HEAD_REACH: f32 = 6.0;
 

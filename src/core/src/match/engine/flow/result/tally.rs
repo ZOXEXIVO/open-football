@@ -11,6 +11,8 @@ use crate::r#match::engine::player::events::players::FoulSource;
 use crate::r#match::engine::player::injury::{InjuryCause, InjuryGrade};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::result::team_census::TeamCensusTally;
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::diagnostics::carry_census::CarryReport;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,6 +139,9 @@ pub struct MatchTally {
     #[cfg(feature = "match-logs")]
     #[serde(default)]
     pub delivery: DeliveryTally,
+    #[cfg(feature = "match-logs")]
+    #[serde(skip)]
+    pub carries: CarryReport,
 }
 
 /// A keeper's spells on the ground without the ball: how many, how many

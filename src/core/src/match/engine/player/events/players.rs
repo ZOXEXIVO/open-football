@@ -105,7 +105,9 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::{
 };
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::ops::xg::ShotType;
-use crate::r#match::shared_states::{BlockChallenge, ChallengeKind, TackleOutcome};
+use crate::r#match::shared_states::{
+    BlockChallenge, ChallengeKind, TackleEngagement, TackleOutcome,
+};
 use crate::r#match::{
     ChanceDetail, GoalDetail, GoalPosition, HighlightSelector, MatchContext, MatchField,
     MatchPlayer, OffsideLine, OffsideSnapshot, PassOriginRestart, PlayerSide,
@@ -659,7 +661,6 @@ struct PassShape {
     declared_cross: Option<CrossType>,
     was_cross: bool,
     booked_cross: bool,
-    #[cfg_attr(not(feature = "match-logs"), allow(dead_code))]
     lofted: bool,
 }
 
@@ -1620,9 +1621,7 @@ impl PlayerEventDispatcher {
         // event. Per-player cooldown prevents a single
         // shadowing defender from generating one pressure per
         // tick across a multi-second press burst. Pressers are
-        // stashed on the ball so the interception handler can
-        // promote them to "successful pressure" if the same
-        // pass is intercepted within the response window.
+        // stashed until this delivery is completed, lost or expires.
         Self::credit_pressures_on_pass(passer_id, passer_position, passer_team, field, context);
         let shape = Self::strike_pass_shape(
             pass_event_model,
@@ -1645,13 +1644,10 @@ impl PlayerEventDispatcher {
             shape.lofted,
             pass_target,
         );
-        // A modelled cross arms the open-play aerial contest: the
-        // delivery is aimed at a patch of the box, so it must be
-        // contestable rather than reserved for one named receiver
-        // (see `resolve_cross_contest`). Ground deliveries resolve
-        // through the normal reception path and stay disarmed.
-        field.ball.cross_contest_resolved =
-            !declared_cross.map(|ct| ct.is_lofted()).unwrap_or(false);
+        // A wide pass lifted over traffic into the box has the same
+        // dropping-ball contest as a deliberate cross. The delivery
+        // subtype only affects how that contest is played.
+        field.ball.cross_contest_resolved = !(was_cross && shape.lofted);
         field.ball.pending_cross_type = declared_cross;
         // Who closed the crosser, in which state, and whether he
         // stood on the delivery's line — `CrossPriceCensus`.
@@ -2745,25 +2741,19 @@ impl PlayerEventDispatcher {
                 .record_negative(player_id, NegativeEvent::Mistake, tick);
         }
         if let Some(scoring_team) = scorer_team_id {
-            let is_home_scoring = scoring_team == field.home_team_id;
-            // Goal momentum delta for the scoring side. Auto-goals also
-            // shift momentum toward the side that profited.
-            let scoring_side_is_home = if is_auto_goal {
-                !is_home_scoring
-            } else {
-                is_home_scoring
-            };
+            // Both the team boost and the keeper's reaction follow the
+            // scoreboard. An own goal belongs to the conceding player.
+            let scoring_side_is_home = (scoring_team == field.home_team_id) != is_auto_goal;
             context
                 .psychology
                 .record_team_event(scoring_side_is_home, 0.35, tick);
-            // Conceding side's keeper takes a confidence hit.
             let conceding_gk_id = field
                 .players
                 .iter()
                 .find(|p| {
-                    p.team_id != scoring_team
-                        && p.tactical_position.current_position.position_group()
-                            == PlayerFieldPositionGroup::Goalkeeper
+                    !p.off_pitch
+                        && (p.team_id == field.home_team_id) != scoring_side_is_home
+                        && p.tactical_position.current_position.is_goalkeeper()
                 })
                 .map(|p| p.id);
             if let Some(gk_id) = conceding_gk_id {
@@ -2929,11 +2919,9 @@ impl PlayerEventDispatcher {
         Some(MatchZone::classify(position, side, field_w, own, opp))
     }
 
-    /// Pressing radius — defenders within this distance of the
-    /// passer at pass-emit time are credited with a pressure event.
-    /// 8u in field coordinates (~1m at the engine's 1u≈0.125m scale —
-    /// close-range pressing distance).
-    pub(crate) const PRESSURE_RADIUS_SQ: f32 = 8.0 * 8.0;
+    /// A player able to tackle the passer at release is applying pressure.
+    pub(crate) const PRESSURE_RADIUS_SQ: f32 =
+        TackleEngagement::CONTACT * TackleEngagement::CONTACT;
     /// Per-player cooldown between pressure events (in ticks ≈ 100/s).
     /// 200 ticks ≈ 2 seconds. Without this a single defender shadowing
     /// the carrier across a buildup phase would post 50+ pressures per
@@ -3027,7 +3015,7 @@ impl PlayerEventDispatcher {
             if player.id == passer_id || player.team_id == passer_team {
                 continue;
             }
-            if player.off_pitch {
+            if player.off_pitch || !player.can_play_ball() {
                 continue;
             }
             let dx = player.position.x - passer_position.x;
@@ -3120,10 +3108,6 @@ impl PlayerEventDispatcher {
             .zip(field.get_player(receiver_id))
             .is_some_and(|(origin, receiver)| Self::is_cutback(origin, receiver, field));
         field.ball.clear_pending_pass_metadata();
-        // Pass completed — the pressers at emit time did NOT force a
-        // turnover, so don't credit a successful pressure. Clear the
-        // snapshot so it can't be reused by an unrelated future event.
-        field.ball.pressers_at_pass_count = 0;
     }
 
     /// A ball pulled back from the byline: played from within twelve
@@ -3524,7 +3508,7 @@ impl PlayerEventDispatcher {
     ///
     /// `OF_PASS_PRESS_GAIN=<f32>` overrides for titration; `0` disables
     /// exactly (no addition, no extra RNG draws, bit-identical stream).
-    const PASS_PRESS_ERROR_GAIN: f32 = 3.0;
+    const PASS_PRESS_ERROR_GAIN: f32 = 2.0;
 
     fn pass_press_gain() -> f32 {
         static GAIN: OnceLock<f32> = OnceLock::new();
@@ -3782,38 +3766,33 @@ impl PlayerEventDispatcher {
             .map(|p| p.velocity)
             .unwrap_or(Vector3::zeros());
 
-        // Lead pass: target where the receiver will be when the ball
-        // arrives. Ground-pass flight time is `distance * 0.015 * 1.15`
-        // ÷ friction ≈ 70-95 ticks across short/medium passes. Elite
-        // passers predict this correctly; poor passers under- or
-        // over-estimate, so the lead itself is skill-dependent.
-        //
-        // Flight-time estimate: we aim `lead_ticks` ahead along the
-        // receiver's current velocity, where `lead_ticks` = a fraction
-        // of true flight time determined by vision + passing quality.
+        // Project a short pass along the receiver's current stride.
+        // On longer deliveries limit that forecast to about one second,
+        // since a runner can change direction before the ball arrives.
         //
         // A delivery aimed at a SPACE (a cross into a zone of the box)
         // skips this entirely: the aim point already encodes where the
         // runner is going, so leading it a second time would push the ball
         // through the back of the six-yard box.
         let pass_distance_est = (receiver_pos - passer_position).magnitude();
-        let flight_time_est = (pass_distance_est * 0.85).clamp(25.0, 95.0);
+        let flight_time_est = (pass_distance_est * 0.95).clamp(25.0, 105.0);
         // Vision = how well we anticipate the receiver's run.
         // Passing = technical precision on the pass itself.
         let anticipation = (skills.vision * 0.6 + skills.passing * 0.4).clamp(0.0, 1.0);
-        // Skilled passers lead fully; poor passers lead most of the way.
-        // Widened base from 0.40 → 0.60 after the pass-accuracy audit
-        // showed average-anticipation passers were under-leading by
-        // enough that receivers arrived at the ball 3-6u short — just
-        // outside the tightest receiver claim windows, enough passes
-        // failed to push team accuracy to 72% instead of the 85% target.
+        // Vision and passing determine how much of the run he anticipates.
         let lead_fraction = 0.60 + anticipation * 0.35; // 0.60..0.95
         let lead_ticks = if event_model.target_is_space {
             0.0
         } else {
             flight_time_est * lead_fraction * Self::pass_lead_scale()
         };
-        let ideal_target = receiver_pos + receiver_velocity * lead_ticks;
+        let mut ideal_target = receiver_pos + receiver_velocity * lead_ticks;
+        // A wide runner will check at the line. Leave room for his first
+        // touch on the inside, before applying execution error and spin.
+        if event_model.cross_type.is_none() {
+            let room = (0.07 * pass_distance_est).min(16.0);
+            ideal_target.y = ideal_target.y.clamp(room, field.size.height as f32 - room);
+        }
 
         // Always use passer's position as pass origin — ball position may lag behind
         let pass_origin = passer_position;
@@ -4435,10 +4414,8 @@ impl PlayerEventDispatcher {
             aim.passer_position,
             context.current_tick(),
         );
-        // A deliberate kick by a field player arms the back-pass
-        // prohibition against his own keeper. A keeper's own distribution
-        // does not — that is the second-touch rule above, and
-        // `is_backpass_to` excludes him from his own bar anyway.
+        // A missed pass intended for another outfielder can run through
+        // to the keeper. A direct throw from his side still bars handling.
         if !passer_is_goalkeeper {
             #[cfg(feature = "match-logs")]
             {
@@ -4448,11 +4425,18 @@ impl PlayerEventDispatcher {
                     TouchKind::Pass
                 });
             }
-            field.ball.note_deliberate_kick(
-                event_model.from_player_id,
-                aim.passer_team_id,
-                context.current_tick(),
-            );
+            let from = event_model.from_player_id;
+            let team = aim.passer_team_id;
+            let tick = context.current_tick();
+            if field.ball.throw_in_taker == Some(from)
+                || field
+                    .get_player(event_model.to_player_id)
+                    .is_some_and(|p| p.tactical_position.current_position.is_goalkeeper())
+            {
+                field.ball.note_deliberate_kick(from, team, tick);
+            } else {
+                field.ball.record_touch(from, team, tick, true);
+            }
         }
 
         // Record the passer in recent passers history before clearing
@@ -4467,6 +4451,7 @@ impl PlayerEventDispatcher {
 
         field.ball.previous_owner = field.ball.current_owner;
         field.ball.current_owner = None;
+        field.ball.controlled_by = None;
         field.ball.pass_target_player_id = Some(event_model.to_player_id);
 
         // In-flight protection window — keeps the intended receiver's
@@ -5082,12 +5067,38 @@ impl PlayerEventDispatcher {
             // Opponent won the pass — accuracy window ends. A pass that went
             // astray is the passer's giveaway; one he read and collected is
             // still a turnover.
+            Self::credit_pressure_regain(player_id, field, context);
             let astray = field.ball.pass_went_astray();
             field.ball.clear_pending_pass_metadata();
             if astray {
                 Self::lose_ball(passer_id, LapseFamily::Pass, field, context);
             } else {
                 Self::note_turnover(passer_id, field, context);
+            }
+        }
+    }
+
+    /// The pressed pass can be cut out or collected loose by a teammate
+    /// of the presser. Only promote pressures actually awarded at release.
+    fn credit_pressure_regain(winner: u32, field: &mut MatchField, context: &MatchContext) {
+        let count = field.ball.pressers_at_pass_count as usize;
+        let age = context
+            .current_tick()
+            .saturating_sub(field.ball.pending_pass_set_tick);
+        if count == 0 || age > 4_000 / MATCH_TIME_INCREMENT_MS {
+            return;
+        }
+        let Some(team) = field.get_player(winner).map(|p| p.team_id) else {
+            return;
+        };
+        let position = field.ball.position;
+        let pressers = field.ball.pressers_at_pass;
+        for &id in pressers.iter().take(count) {
+            if let Some(presser) = field.get_player_mut(id).filter(|p| p.team_id == team) {
+                presser.statistics.add_successful_pressure();
+                if let Some(zone) = Self::zone_for_player(presser, position, context) {
+                    presser.statistics.note_pressure_won_zone(zone);
+                }
             }
         }
     }
@@ -5966,7 +5977,7 @@ impl PlayerEventDispatcher {
         // survived — and those were the short ones. With shots now
         // living their full flight, on-frame-at-strike measured 63%
         // against a real ~52% (Opta: ~33% on target plus ~19% blocked).
-        let wide_base = Self::shot_wide_base(horizontal_distance);
+        let (wide_base, _) = Self::shot_miss_bases(horizontal_distance);
         // ── WHO STRUCK IT ─────────────────────────────────────────────
         //
         // The two forced-miss rolls set the population on-target rate
@@ -6096,22 +6107,23 @@ impl PlayerEventDispatcher {
         }
     }
 
-    /// The distance ladder for the wide-miss roll: close shots rarely
-    /// miss the frame, long ones often do.
-    fn shot_wide_base(horizontal_distance: f32) -> f32 {
-        if horizontal_distance < 30.0 {
-            0.132
-        } else if horizontal_distance < 60.0 {
-            0.247
-        } else if horizontal_distance < 100.0 {
-            0.357
+    /// Base probabilities of missing wide and high. Keep the two rolls
+    /// on the same distance curve. A shot from the penalty spot used to
+    /// become a long shot just 1.5 m further back, with both probabilities
+    /// jumping on the same step. Interpolate through 3, 6, 11 and 22 m.
+    fn shot_miss_bases(distance: f32) -> (f32, f32) {
+        let (start, end, near, far) = if distance < 48.0 {
+            (24.0, 48.0, (0.132, 0.067), (0.247, 0.132))
+        } else if distance < 88.0 {
+            (48.0, 88.0, (0.247, 0.132), (0.357, 0.178))
         } else {
-            0.483
-        }
+            (88.0, 176.0, (0.357, 0.178), (0.483, 0.253))
+        };
+        let t = ((distance - start) / (end - start)).clamp(0.0, 1.0);
+        (near.0 + t * (far.0 - near.0), near.1 + t * (far.1 - near.1))
     }
 
-    /// The finishing-quality diagnostic split at the strike. Diagnostic
-    /// only, but it is what the accuracy calibration is read from.
+    /// Record the accuracy adjustments at the point of the strike.
     #[cfg(feature = "match-logs")]
     fn note_shot_edge(
         shoot_event_model: &ShootingEventContext,
@@ -6214,30 +6226,7 @@ impl PlayerEventDispatcher {
     ) -> bool {
         const ACCURACY_SCUFF: f32 = 0.14;
         let horizontal_distance = setup.horizontal_distance;
-        // Over-the-bar miss chance: distance-dependent. Real football
-        // data: close-range shots go over ~5%, long range ~20%. Earlier
-        // 0.04/0.08/0.14/0.20 bases + 0.20 accuracy scaling were OK when
-        // over-bar shots were silently counted on-target (the counting
-        // bug just fixed). Now that over-bar shots correctly do nothing,
-        // the same bases produce too many accuracy-less misses. Cut
-        // bases ~40% and scaling 0.20 → 0.12 so the on-target rate can
-        // recover toward the real ~33%.
-        // Bases cut ~40% (0.015/0.030/0.055/0.080) 2026-08-08, alongside
-        // `wide_base` — the two forced-miss rolls are the same class and
-        // together they, not the aim band, set the population on-target
-        // rate.
-        // Re-raised 2026-08-11 alongside `wide_base`, same reasoning and
-        // the same ratio — the two forced-miss rolls are one lever and
-        // must move together or the wide/over split distorts.
-        let over_bar_base = if horizontal_distance < 30.0 {
-            0.067
-        } else if horizontal_distance < 60.0 {
-            0.132
-        } else if horizontal_distance < 100.0 {
-            0.178
-        } else {
-            0.253
-        };
+        let (_, over_bar_base) = Self::shot_miss_bases(horizontal_distance);
         // Same centred quality term as `wide_miss_chance` — one accuracy
         // axis for both rolls rather than two half-axes, and the same
         // reason the additive pair it replaces (0.025 + 0.025, reading
@@ -6579,15 +6568,8 @@ impl PlayerEventDispatcher {
         field: &MatchField,
         rng: &MatchRng,
     ) -> ShotLaunch {
-        // Shot velocity cap. Field is 840u = 105m, so 1u = 0.125m, and at
-        // 100-tick/s simulation a cap of 5.6 u/tick meant 70 m/s (~252 km/h)
-        // — about 2× the real-world top shot speed (~35 m/s = 2.8 u/tick).
-        // Keepers covering 1.16 u/tick laterally had only 9 ticks of shot
-        // flight from 50u out (~10u of coverage) against a 29u half-goal:
-        // any shot aimed outside the central 15u bypassed the save check.
-        // Calibrated to real-world peak shot speed — elite piledrivers now
-        // arrive in ~18 ticks instead of ~9, matching the ~3.75× shot/player
-        // speed ratio observed in real football (vs. the engine's prior ~10×).
+        // Safety ceiling of 40 m/s on a flat strike. Ordinary shots must
+        // retain their power differences below it.
         const MAX_SHOT_VELOCITY: f32 = 3.2;
         let profile = &setup.profile;
         let dead_ball = placement.dead_ball;
@@ -6599,15 +6581,10 @@ impl PlayerEventDispatcher {
         let accuracy_edge = placement.accuracy_edge;
         let finisher_head = placement.finisher_head;
 
-        // Skill-based power multiplier — sourced from the unified
-        // profile's `power_skill` so a low-strength / low-technique
-        // shot can't accidentally inherit the same power as an elite.
-        let power_multiplier = 0.95 + (profile.power_skill * 0.35); // Range: 0.95 to 1.30
-
         // Calculate horizontal velocity with skill-based power
         let shot_vector = actual_target - field.ball.position;
         let horizontal_direction = Vector3::new(shot_vector.x, shot_vector.y, 0.0).normalize();
-        let base_horizontal_velocity = setup.force * power_multiplier * 1.6;
+        let base_horizontal_velocity = profile.launch_pace(setup.force);
 
         // Add power randomness (better players have more consistent power)
         let power_consistency = 0.96 + (technique_skill * 0.08); // 0.96 to 1.04
@@ -8381,18 +8358,14 @@ impl PlayerEventDispatcher {
             0.0
         };
 
-        // Second-booking reluctance: real referees demand a clearly
-        // card-worthy offence before showing a booked player the
-        // second yellow — game management, not box-ticking. Without
-        // this, mechanically-booked repeat foulers pushed reds to
-        // ~0.65/match (real ~0.15) once the foul-rate fix landed.
-        // Damping deepened 0.40 -> 0.15. The note above records reds
-        // hitting 0.65/match the last time the foul rate rose; fouls have
-        // since roughly doubled again (a second, non-tackle foul source
-        // was added), and 0.40 put them straight back at 0.60. A booked
-        // player picking up a second is genuinely rare — real football
-        // sends off ~0.15-0.20 a match against ~7 bookings.
-        let booked_damp = if player.yellow_cards >= 1 { 0.06 } else { 1.0 };
+        // A marginal second caution is less likely. Retain the greater
+        // risk for a reckless challenge and leave straight reds alone.
+        let booked_damp = match severity {
+            _ if player.yellow_cards == 0 => 1.0,
+            FoulSeverity::Normal => 0.12,
+            FoulSeverity::Reckless => 0.26,
+            FoulSeverity::Violent => 1.0,
+        };
 
         let aggressor_factor = (aggression * 0.40 - composure * 0.12 - teamwork * 0.08
             + dirtiness * 0.18
@@ -8405,33 +8378,10 @@ impl PlayerEventDispatcher {
                 (0.04 + aggressor_factor * 0.18 + persistent * 0.6).clamp(0.02, 0.18),
                 0.0_f32,
             ),
-            // ⚠ RECKLESS IS A CAUTION. In the Laws that word is the
-            // DEFINITION of a yellow card — "acts with disregard to the
-            // danger to, or consequences for, an opponent" — and the
-            // sending-off tier is the separate one above it, "using
-            // excessive force or endangering the safety of an opponent",
-            // which this engine models as `Violent`. A straight red for
-            // the last genuine red offence, denying an obvious goalscoring
-            // opportunity, is modelled separately again in
-            // `officiating::management::professional_foul`.
-            //
-            // So a direct-red band on THIS tier is a third route to a
-            // sending-off that the Laws do not have, and it was producing
-            // most of them. Measured with the `CARD SOURCE CENSUS`:
-            // **REDS 0.395/match = second-yellow 0.090 + direct-reckless
-            // 0.285 + direct-violent 0.020** against a real 0.15-0.20.
-            // 6.79 reckless fouls are whistled a match and each carried a
-            // 1-8% red, so this one band out-produced every legitimate
-            // route combined — 72% of all red cards in the game.
-            //
-            // The ceiling had already been cut 0.18 → 0.08 in the 2026-06
-            // discipline round on exactly this reasoning ("reckless is
-            // yellow-card territory... direct reds from a reckless (not
-            // violent) challenge are rare"); it needed to go to a token
-            // tail, not a smaller tax. What survives is the borderline
-            // case a referee upgrades on the day.
+            // A reckless challenge normally earns a caution. A direct
+            // dismissal remains much rarer than for violent conduct.
             FoulSeverity::Reckless => (
-                (0.45 + aggressor_factor * 0.30 + persistent * 0.8).clamp(0.30, 0.85),
+                (0.62 + aggressor_factor * 0.30 + persistent * 0.8).clamp(0.30, 0.85),
                 (0.005 + aggressor_factor * 0.018 + persistent * 0.1).clamp(0.002, 0.020),
             ),
             FoulSeverity::Violent => (0.10_f32, (0.70 + aggressor_factor * 0.30).clamp(0.60, 1.0)),
@@ -9155,6 +9105,7 @@ impl PlayerEventDispatcher {
         // Clear ownership - ball is now loose
         field.ball.previous_owner = field.ball.current_owner;
         field.ball.current_owner = None;
+        field.ball.controlled_by = None;
         field.ball.pass_target_player_id = None;
         // A defender or keeper hoofing it away ends the attacking phase,
         // so the chain goes. But `ClearBall` is also how an attacking
@@ -9922,6 +9873,19 @@ mod shot_aim_tests {
     use super::{GOAL_MOUTH_HALF_WIDTH, PlayerEventDispatcher};
     use crate::r#match::{GoalPosition, PlayerSide};
     use nalgebra::Vector3;
+
+    #[test]
+    fn both_miss_risks_grow_gradually_across_the_box() {
+        let mut previous = PlayerEventDispatcher::shot_miss_bases(0.0);
+        for units in 1..=240 {
+            let next = PlayerEventDispatcher::shot_miss_bases(units as f32);
+            assert!((0.0..0.006).contains(&(next.0 - previous.0)));
+            assert!((0.0..0.006).contains(&(next.1 - previous.1)));
+            previous = next;
+        }
+        let spot = PlayerEventDispatcher::shot_miss_bases(88.0);
+        assert!(spot.0 < previous.0 && spot.1 < previous.1);
+    }
 
     /// 840u × 545u, the pitch the shot model is calibrated against.
     fn goals() -> GoalPosition {

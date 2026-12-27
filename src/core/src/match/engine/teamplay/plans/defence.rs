@@ -95,6 +95,8 @@ pub struct DefensivePlan {
     pub(super) len: usize,
     /// The opponent carrying the ball, if any.
     pub carrier: Option<u32>,
+    /// Keep a continuing assignment's reading delay from restarting.
+    pub(super) press_since: u64,
     /// **"Pick him up!"** — the opponent the goalkeeper has called out.
     ///
     /// The keeper is the only man on the pitch with all twenty-one in
@@ -147,6 +149,7 @@ impl DefensivePlan {
             duties: [(0, DefensiveDuty::HoldZone); MAX_UNIT],
             len: 0,
             carrier: None,
+            press_since: 0,
             keeper_call: None,
             active: false,
             line_step: None,
@@ -247,6 +250,22 @@ impl DefensivePlan {
 
     /// Recompute both sides' plans in place, on the tactical cadence.
     pub fn refresh(home: &mut Self, away: &mut Self, inputs: &DefenceRefreshInputs<'_>) {
+        Self::refresh_at(
+            home,
+            away,
+            inputs,
+            inputs.field.ball.current_tick_cached,
+            1.0,
+        );
+    }
+
+    pub(crate) fn refresh_at(
+        home: &mut Self,
+        away: &mut Self,
+        inputs: &DefenceRefreshInputs<'_>,
+        tick: u64,
+        grip: f32,
+    ) {
         let field = inputs.field;
         let owner_team = field
             .ball
@@ -272,6 +291,8 @@ impl DefensivePlan {
                 field,
                 team_id,
                 keeper_voice,
+                tick,
+                grip,
             }
             .assign(plan, owner_team);
             #[cfg(feature = "match-logs")]

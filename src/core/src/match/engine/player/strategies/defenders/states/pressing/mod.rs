@@ -97,7 +97,7 @@ impl StateProcessingHandler for DefenderPressingState {
             let intercept_target = if MatchContext::cross_line_off() {
                 Self::goal_side_target(ctx, opponent.position, opp_speed)
             } else {
-                ClosingPoint::for_carrier(ctx, &opponent)
+                ClosingPoint::pressing(ctx, &opponent)
             };
 
             // Steer rather than assign — see `MidfielderPressingState` for
@@ -127,6 +127,10 @@ impl StateProcessingHandler for DefenderPressingState {
             };
 
             return Some(pressing_velocity + separation);
+        }
+
+        if let Some(closing) = ClosingPoint::press_reception(ctx) {
+            return Some(closing);
         }
 
         // Loose ball nearby — pursue it. `Intercept` onto the shared

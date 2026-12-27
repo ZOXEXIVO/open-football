@@ -3,6 +3,7 @@ use crate::r#match::midfielders::states::shared::{
     ActivityIntensity, MidfielderCondition, MidfielderRead,
 };
 use crate::r#match::midfielders::states::{MidfielderRunningState, MidfielderState};
+use crate::r#match::player::strategies::shared::players::ops::box_movement::BoxMovement;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
     SteeringBehavior,
@@ -65,9 +66,13 @@ impl MidfielderAttackSupportingState {
             return MidfielderRunningState::default().carry(ctx);
         }
         let team = ctx.team();
-        let target = if let Some(place) = team.my_box_slot_target() {
-            place
-        } else if team.attack_plan().far_runner == Some(ctx.player.id) {
+        // A box assignment is a run timed to the delivery. Following
+        // just its anchor parks every supporting midfielder on his mark
+        // and holds him at the offside line even after the cross.
+        if let Some(slot) = team.my_box_slot() {
+            return BoxMovement::steer(ctx, slot);
+        }
+        let target = if team.attack_plan().far_runner == Some(ctx.player.id) {
             let goal = ctx.player().opponent_goal_position();
             let forward = ctx.player.side.map_or(0.0, |side| side.forward_dir_x());
             Vector3::new(

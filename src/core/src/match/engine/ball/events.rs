@@ -9,6 +9,7 @@ use crate::r#match::engine::psychology::LapseFamily;
 use crate::r#match::engine::zones::Progression;
 use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::player::events::PlayerEvent;
+use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 use log::debug;
 use nalgebra::Vector3;
@@ -210,6 +211,8 @@ impl BallEventDispatcher {
                 )));
             }
             BallEvent::CarryEnded(carrier_id, start, end, opponents) => {
+                #[cfg(feature = "match-logs")]
+                context.carry_census.borrow_mut().released(carrier_id);
                 Self::credit_carry(carrier_id, start, end, opponents, field, context);
             }
             BallEvent::FirstTouchFailed(receiver_id, passer_id, is_miscontrol) => {
@@ -322,7 +325,8 @@ impl BallEventDispatcher {
         #[cfg(feature = "match-logs")]
         CREDIT_TARGET.fetch_add(1, Ordering::Relaxed);
         PlayerEventDispatcher::credit_completed_pass(receiver_id, passer_id, field, context);
-        PlayerEventDispatcher::maybe_record_first_touch_loss(receiver_id, field, context);
+        // A targeted reception already passed the physical first-touch
+        // check. A spill would have emitted FirstTouchFailed instead.
         out.add(Event::PlayerEvent(PlayerEvent::ClaimBall(receiver_id)));
     }
 
@@ -332,42 +336,8 @@ impl BallEventDispatcher {
         context: &MatchContext,
         out: &mut EventCollection,
     ) {
-        // Credit the interceptor. Opponent touch ends the pass
-        // window — accuracy was NOT earned.
         let ball_pos = field.ball.position;
-        let pending_passer = field.ball.pending_pass_passer;
-        let astray = field.ball.pass_went_astray();
-        field.ball.clear_pending_pass_metadata();
-
-        if let Some(passer) = pending_passer {
-            if astray {
-                PlayerEventDispatcher::lose_ball(passer, LapseFamily::Pass, field, context);
-            } else {
-                PlayerEventDispatcher::note_turnover(passer, field, context);
-            }
-            // Successful pressure: opponents who were within
-            // the pressing radius at pass-emit time get
-            // promoted from raw `pressures` to
-            // `successful_pressures` because their close
-            // presence forced the turnover. Final-third wins
-            // also tag the press-zone counter.
-            let press_count = field.ball.pressers_at_pass_count as usize;
-            let pressers = field.ball.pressers_at_pass;
-            for &pid in pressers.iter().take(press_count) {
-                if let Some(presser) = field.get_player_mut(pid) {
-                    presser.statistics.add_successful_pressure();
-                    if let Some(zone) =
-                        PlayerEventDispatcher::zone_for_player(presser, ball_pos, context)
-                    {
-                        presser.statistics.note_pressure_won_zone(zone);
-                    }
-                }
-            }
-        }
-        // Pressure snapshot consumed — clear so a later
-        // unrelated interception doesn't reuse it.
-        field.ball.pressers_at_pass_count = 0;
-
+        PlayerEventDispatcher::resolve_pending_pass_on_control(interceptor_id, field, context);
         if let Some(player) = field.get_player_mut(interceptor_id) {
             let zone = PlayerEventDispatcher::zone_for_player(player, ball_pos, context);
             player.statistics.interceptions += 1;
@@ -575,7 +545,8 @@ impl BallEventDispatcher {
                 let offset = (pos - start).xy();
                 let along = offset.dot(&direction);
                 (3.0..=length - 4.0).contains(&along)
-                    && (offset - direction * along).norm_squared() < 8.0 * 8.0
+                    && (offset - direction * along).norm_squared()
+                        < TackleEngagement::CONTACT.powi(2)
             })
             .take(3)
             .count() as u16
@@ -636,6 +607,18 @@ mod tests {
             opps.iter().copied(),
         );
         assert_eq!(r, 0);
+    }
+
+    #[test]
+    fn a_challenger_one_stride_wide_can_be_beaten() {
+        assert_eq!(
+            BallEventDispatcher::count_beaten_on_carry_path(
+                v(10.0, 100.0),
+                v(40.0, 100.0),
+                [v(25.0, 109.0)].into_iter()
+            ),
+            1,
+        );
     }
 
     #[test]

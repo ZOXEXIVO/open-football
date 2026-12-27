@@ -39,6 +39,7 @@ pub struct CountryStaffTemplate {
     pub active_tab: &'static str,
     pub country_slug: String,
     pub team_suffix: &'static str,
+    pub has_leagues: bool,
     pub staff: Vec<NationalStaffDto>,
 }
 
@@ -164,6 +165,7 @@ impl CountryStaffPage {
             lang: route_params.lang.clone(),
             i18n,
             active_tab: "staff",
+            has_leagues: country.has_domestic_leagues(),
             country_slug: route_params.country_slug.clone(),
             team_suffix,
             staff,

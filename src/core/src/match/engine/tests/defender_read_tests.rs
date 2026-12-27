@@ -6,7 +6,6 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
-use crate::PlayerFieldPositionGroup;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
     DefenderRead, DefensiveLine, DefensiveRecovery, DefensiveSlot, LineStep,
@@ -43,6 +42,7 @@ use crate::r#match::{
     GameTickContext, MatchContext, MatchField, MatchPlayerCollection, MatchRng, MovementEffort,
     PlayerSide, StateChangeResult, StateProcessingContext, StateProcessingHandler,
 };
+use crate::{PlayerFieldPositionGroup, PlayerPositionType};
 use nalgebra::Vector3;
 
 const HOME: u32 = 1;
@@ -534,6 +534,25 @@ fn tight_near_goal_off_in_midfield() {
 // ── The slot ────────────────────────────────────────────────────────────
 
 #[test]
+fn the_line_can_move_up_to_cover_a_pass_and_settle_near_its_slot() {
+    use crate::r#match::shared_states::ShapeTempo;
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(AWAY_MR, 450.0, 272.0)
+        .on_the_ball(AWAY_MR)
+        .plan(AWAY);
+    pitch.stand(DCL, 300.0, 272.0);
+    pitch.put_in(DCL, DefenderState::HoldingLine);
+    pitch.with_ctx(DCL, |ctx| {
+        let near = ShapeTempo::defending(ctx, ctx.player.position + Vector3::x() * 2.0);
+        let far = ShapeTempo::defending(ctx, ctx.player.position + Vector3::x() * 75.0);
+        assert!(near.pace() < far.pace());
+        assert!(far.effort() > 0.5);
+        assert!(near.steer_to_station(Vector3::x()).norm() < near.pace());
+    });
+}
+
+#[test]
 fn every_shape_state_steers_at_the_one_point() {
     let mut pitch = Pitch::new();
     pitch
@@ -650,6 +669,25 @@ fn a_closing_defender_on_cooldown_contains() {
         pitch.answer(DCL, DefenderState::Pressing),
         DefenderState::Jockeying
     );
+}
+
+#[test]
+fn a_marker_can_block_from_the_shoulder_but_cannot_reach_through_the_carrier() {
+    for (dx, dy, contains) in [
+        (0.0, 6.0, true),
+        (2.0, -6.0, true),
+        (4.0, 0.0, false),
+        (1.0, 12.0, false),
+    ] {
+        let mut pitch = duel(8.0);
+        pitch.stand(DCL, 248.0 + dx, 272.0 + dy);
+        pitch.put_in(DCL, DefenderState::Pressing);
+        let actual = pitch.with_ctx(DCL, |ctx| {
+            let carrier = ctx.players().opponents().with_ball().next().unwrap();
+            DefenderRead::duel_rung(ctx, &carrier)
+        });
+        assert_eq!(actual == DefenderState::Jockeying, contains, "{dx}, {dy}");
+    }
 }
 
 #[test]
@@ -863,6 +901,56 @@ fn losing_the_ball_sends_nobody_to_cover_by_default() {
 
 /// u/tick to m/s: 0.125 m a unit, 100 ticks a second.
 const MS: f32 = 12.5;
+
+#[test]
+fn a_free_pivot_screens_ahead_of_the_backs_until_the_ball_goes_behind() {
+    for (id, holder, forward) in [(106, 109, 1.0), (206, 209, -1.0)] {
+        let mut pitch = Pitch::new();
+        let x = |depth: f32| if forward > 0.0 { depth } else { 840.0 - depth };
+        let team = id / 100;
+        for back in 1..=4 {
+            pitch.stand(team * 100 + back, x(195.0), back as f32 * 100.0);
+        }
+        pitch
+            .field
+            .get_player_mut(id)
+            .unwrap()
+            .tactical_position
+            .current_position = PlayerPositionType::DefensiveMidfielder;
+        pitch
+            .stand(id, x(200.0), 272.0)
+            .stand(holder, x(580.0), 272.0)
+            .on_the_ball(holder);
+        let gap = pitch.with_ctx(id, |ctx| {
+            let line = DefensiveLine::position_x(ctx);
+            let place = DefensiveLine::hold_shape(ctx, Vector3::new(line, 272.0, 0.0));
+            (place.x - line) * forward
+        });
+        assert!((72.0..=112.1).contains(&gap), "screen offset {gap}");
+        pitch.stand(holder, x(190.0), 272.0).on_the_ball(holder);
+        pitch.with_ctx(id, |ctx| {
+            let place = DefensiveLine::hold_shape(ctx, Vector3::new(x(320.0), 272.0, 0.0));
+            assert!((place.x - x(190.0)) * forward <= 0.1);
+        });
+    }
+}
+
+#[test]
+fn a_switch_calls_for_cover_before_the_ball_is_within_pressing_distance() {
+    use crate::r#match::player::state::PlayerMatchState;
+    let mut pitch = Pitch::new();
+    pitch.stand(DCR, 260.0, 360.0);
+    pitch.put_in(DCR, DefenderState::HoldingLine);
+    let ceiling = |ctx: &StateProcessingContext| {
+        PlayerMatchState::positioning_speed(ctx.player, ctx.context, ctx.tick_context, 0.4)
+    };
+    pitch.stand(AWAY_FL, 420.0, 40.0).on_the_ball(AWAY_FL);
+    let far = pitch.with_ctx(DCR, ceiling);
+    pitch.stand(AWAY_FL, 420.0, 320.0).on_the_ball(AWAY_FL);
+    let approaching = pitch.with_ctx(DCR, ceiling);
+    assert!(approaching > far + 0.05, "{approaching} after {far}");
+    assert!(approaching < 0.4);
+}
 
 #[test]
 fn far_from_the_play_he_walks() {
@@ -1132,6 +1220,16 @@ fn pinned_at_the_touchline(pitch: &mut Pitch, x: f32, presser_gap: f32) {
 
 /// **Pinned with no out, he puts it out** — over his own touchline, up
 /// the line.
+#[test]
+fn a_full_back_with_room_toward_touch_can_keep_playing() {
+    let mut pitch = Pitch::new();
+    pinned_at_the_touchline(&mut pitch, 150.0, 4.0);
+    pitch.stand(DL, 150.0, 48.0).on_the_ball(DL);
+    pitch.stand(AWAY_FL, 146.0, 52.0);
+    pitch.stand(AWAY_FR, 190.0, 50.0);
+    assert_eq!(pitch.with_ctx(DL, TouchlineCall::decide), None);
+}
+
 #[test]
 fn a_pinned_full_back_with_no_out_puts_it_out() {
     let mut pitch = Pitch::new();

@@ -8,6 +8,7 @@ use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::officiating::restart_shape::{RestartShape, RestartStation};
 use crate::r#match::engine::player::events::players::{FoulSeverity, PlayerEventDispatcher};
 use crate::r#match::engine::result::Score;
+use crate::r#match::events::EventCollection;
 use crate::r#match::{
     GameTickContext, MatchContext, MatchField, MatchPlayerCollection, PlayerSide,
     ResultMatchPositionData,
@@ -130,6 +131,11 @@ fn a_penalty_empties_the_area_and_the_arc() {
         H,
     );
 
+    for (i, a) in stations.iter().enumerate() {
+        for b in &stations[i + 1..] {
+            assert!((a.position - b.position).norm() >= RestartShape::WALL_SPACING - 0.1);
+        }
+    }
     for p in field.players.iter() {
         let defending_keeper = p.side == Some(PlayerSide::Right)
             && p.tactical_position.current_position.is_goalkeeper();
@@ -171,6 +177,100 @@ fn a_throw_in_gets_two_short_options() {
         );
         assert!(s.position.y > 0.0, "an option inside the pitch");
     }
+}
+
+#[test]
+fn a_throw_uses_the_touchline_mark_during_fetch_and_while_held() {
+    for (line, inside) in [(0.0, 1.0), (H, -1.0)] {
+        let (mut field, _) = pitch();
+        let taker = left_outfielder(&field);
+        let point = Vector3::new(380.0, line, 0.0);
+        let at = |distance: f32| point + Vector3::y() * inside * distance;
+        let mark = at(2.0);
+        let origin = PassOriginRestart::ThrowIn;
+        field.get_player_mut(210).unwrap().position = at(2.0);
+        field.get_player_mut(209).unwrap().position = at(34.0);
+        let stations = RestartShape::restraint(origin, &field.players, taker, mark, W, H);
+        let back = station_of(&stations, 210).expect("a station for the encroaching opponent");
+        assert!(station_of(&stations, 209).is_none());
+        assert!((back - point).norm() >= 16.0 && back.y > 0.0 && back.y < H);
+        let ready = |field: &MatchField| {
+            RestartShape::formed(
+                origin,
+                &field.players,
+                field.get_player(taker).unwrap(),
+                mark,
+                0.0,
+                H,
+            )
+        };
+        assert!(!ready(&field));
+        field.get_player_mut(210).unwrap().position = at(16.1);
+        assert!(ready(&field), "measure from the touchline");
+        field.ball.throw_in_spot = mark;
+        field.ball.throw_in_taker = Some(taker);
+        field.ball.held_in_hands = true;
+        field.ball.position = at(7.0);
+        assert_eq!(field.ball.untaken_set_piece(), Some((origin, taker, mark)));
+        field.ball.held_in_hands = false;
+        assert!(field.ball.untaken_set_piece().is_none());
+    }
+}
+
+#[test]
+fn a_late_retreat_keeps_clear_of_an_existing_wall_slot() {
+    let (mut field, _) = pitch();
+    let spot = Vector3::new(520.0, 270.0, 0.0);
+    let slot = spot + Vector3::x() * RestartShape::WALL_DISTANCE;
+    field.get_player_mut(202).unwrap().set_piece_station = Some(slot);
+    let next = RestartShape::vacant_station(&field.players, slot, spot, W, H);
+    assert!((next - slot).norm() >= RestartShape::WALL_SPACING);
+    assert!((next - spot).norm() >= RestartShape::RETREAT);
+}
+
+#[test]
+fn a_wall_pair_starting_on_top_of_each_other_settles_shoulder_to_shoulder() {
+    let (mut field, context) = pitch();
+    let taker = left_outfielder(&field);
+    let spot = Vector3::new(W - 176.0, H * 0.5, 0.0);
+    let middle = spot + Vector3::x() * RestartShape::WALL_DISTANCE;
+    field.ball.position = spot;
+    field.ball.kickoff_taker = None;
+    field.ball.current_owner = Some(taker);
+    field.ball.set_piece_kicker = Some(taker);
+    let origin = PassOriginRestart::DirectFreeKick;
+    field.ball.pass_origin_restart = origin;
+    for (id, sign) in [(202, 1.0), (204, -1.0)] {
+        let player = field.get_player_mut(id).unwrap();
+        player.position = middle;
+        player.velocity = Vector3::zeros();
+        player.set_piece_station = Some(middle + Vector3::y() * sign * 2.5);
+    }
+    assert!(!RestartShape::formed(
+        origin,
+        &field.players,
+        field.get_player(taker).unwrap(),
+        spot,
+        W,
+        H
+    ));
+    let mut tick = GameTickContext::new(&field, &context.players);
+    let mut events = EventCollection::new();
+    for _ in 0..160 {
+        tick.update(&field, &context.players);
+        for id in [202, 204] {
+            let i = field.players.iter().position(|p| p.id == id).unwrap();
+            let player = &mut field.players[i];
+            player.update(i, &context, &tick, &mut events);
+            player.move_to();
+        }
+    }
+    let a = field.get_player(202).unwrap();
+    let b = field.get_player(204).unwrap();
+    for p in [a, b] {
+        assert!((p.position - p.set_piece_station.unwrap()).norm() <= 0.21);
+    }
+    assert!((a.position - b.position).norm() > 4.5);
 }
 
 #[test]

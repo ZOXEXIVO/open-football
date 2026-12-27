@@ -55,7 +55,11 @@ impl StateProcessingHandler for DefenderHoldingLineState {
 
     fn process_conditions(&self, ctx: ConditionContext) {
         // Holding line involves minimal movement - allows for recovery
-        DefenderCondition::new(ShapeTempo::declared(&ctx, ActivityIntensity::Recovery))
-            .process(ctx);
+        let tier = if ShapeTempo::defenders_off() {
+            ActivityIntensity::Recovery
+        } else {
+            ShapeTempo::containing(&ctx)
+        };
+        DefenderCondition::new(tier).process(ctx);
     }
 }

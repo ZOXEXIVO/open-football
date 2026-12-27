@@ -366,10 +366,15 @@ impl SaveModel {
     /// keeper's shuffle. `dev_match realism 600`: 62.1% saves and 2.91
     /// goals at 0.46, 64.3% and 2.66 at 0.51, an ordinary duel 0.58 → 0.64.
     /// [`Self::SKILL_SLOPE`] moves by the same 1.103.
-    const SKILL_FLOOR: f32 = 0.51;
+    ///
+    /// With the strike no longer saturating the speed cap, the old pair
+    /// gave 76.5% saves and 1.96 goals in 90 matched games at level 14.
+    /// Move the level and the skill spread together so a shot at full
+    /// stretch still costs more than the gap between keepers.
+    const SKILL_FLOOR: f32 = 0.45;
     /// Width of the keeper-quality band.
     ///
-    /// Mean skill (0.5) lands on `FLOOR + SLOPE/2` = **0.64**, which is
+    /// Mean skill (0.5) lands on `FLOOR + SLOPE/2` = **0.57**, which is
     /// what `an_ordinary_duel_holds_the_calibrated_population_save_rate`
     /// pins. It read 0.68 until the keeper was given a body — see the
     /// re-derivation on [`Self::SKILL_FLOOR`].
@@ -412,7 +417,8 @@ impl SaveModel {
     ///
     /// 2026-10-09: 0.235 → 0.24, with the floor.
     /// 2026-11-16: 0.24 → 0.265, with the floor.
-    const SKILL_SLOPE: f32 = 0.265;
+    /// The launch speed correction brings this back to 0.24.
+    const SKILL_SLOPE: f32 = 0.24;
     const MIN_SAVE: f32 = 0.08;
     const MAX_SAVE: f32 = 0.92;
 
@@ -431,50 +437,9 @@ impl SaveModel {
     /// a shot from six yards beats keepers a shot from twenty-five does
     /// not.
     ///
-    /// # 2026-09-06 — the missing tempo conversion
-    ///
-    /// It was a flat wall-clock 45, and it is the ONLY term that decides
-    /// whether a keeper gets a save roll at all: `ready` scales his reach
-    /// by `flight-from-the-strike-to-him / this`, and `try_save_shot`
-    /// returns without rolling when the gap beats the result. Every other
-    /// keeper duration in the model is stated in this engine's time base
-    /// through [`KeeperShotReaction::SHOT_TEMPO`] — the reaction, the
-    /// settling window, the plant, the foot speeds — because this engine's
-    /// shots fly at 32.9 m/s against football's 23, so a flight that takes
-    /// a real keeper 0.7 s takes this one 0.5. That constant's own note
-    /// says the honest fix is to "state the conversion once and put every
-    /// duration and speed through it"; this one was left out of it, so the
-    /// clock that prices his reach ran 43% slower than the clock that
-    /// prices everything else he does.
-    ///
-    /// What it cost is a keeper who has COME OUT. `ready` is measured on
-    /// the flight to HIM, so meeting a man at the edge of the box turns a
-    /// 20 m shot's 490 ms into 150 ms and prices his hands at the reflex
-    /// floor. Measured over 200 matches at L14, on-frame arrivals split by
-    /// how far off his line he was standing (`KEEPER BY HIS OWN DEPTH`):
-    ///
-    /// | off his line | gap to cover | his reach | no save roll at all |
-    /// |---|---|---|---|
-    /// | 4-7 m  | 1.22 m | 2.61 m | 24% |
-    /// | 7-11 m | 1.45 m | 1.52 m | 37% |
-    /// | 11 m + | 1.30 m | 1.33 m | **52%** |
-    ///
-    /// The gap he has to cover does not grow with depth — his own
-    /// positioning and read error dominate the angle compression coming
-    /// out is supposed to buy him — but his reach halves, and at 11 m+ he
-    /// sits at the bottom of this ramp with 1.33 m of reach against a
-    /// 1.30 m gap. From the stands that is a goalkeeper who comes to meet
-    /// a one-on-one, dives, and is never once adjudicated as able to reach
-    /// it. `KeeperShotDive::should_launch` is a separate and far more
-    /// generous test (`DESPAIR_REACH` is 3.5x his reach), so he goes for
-    /// every one of them: 9.39 dives a keeper a match against a real 2-4.
-    ///
-    /// ⚠ This term owns the FLIGHT axis and nothing else. The
-    /// population level that moves with it belongs on
-    /// [`Self::SKILL_FLOOR`], and the close-range band belongs on
-    /// [`KeeperSpread::SPREAD`] — a shot struck from inside 11 m is in
-    /// the air about 14 ticks, so the ramp this scales is near zero there
-    /// and his stance is the whole of what he covers.
+    /// Use the same time base as the keeper's reaction and plant. A keeper
+    /// coming out shortens the shot's flight to him. Using a different
+    /// clock for reach would let him start a dive he could never finish.
     const FULL_STRETCH_TICKS: f32 = 45.0 * KeeperShotReaction::SHOT_TEMPO;
 
     /// Share of a comfortable save a median keeper HOLDS.
@@ -592,6 +557,28 @@ impl SaveModel {
         let target_z = GOAL_HEIGHT + Self::TIP_OVER_CLEARANCE;
         let vz = (target_z - contact.z + 0.5 * GRAVITY_PER_TICK * ticks * ticks) / ticks;
         Vector3::new(vx, vy, vz.max(0.0))
+    }
+
+    /// A glancing touch keeps more of the strike's horizontal pace
+    /// than a palm across goal. A longer trip to the byline costs time.
+    pub(crate) fn tip_round_post(
+        incoming: Vector3<f32>,
+        to_exit: Vector3<f32>,
+    ) -> (Vector3<f32>, usize) {
+        let distance = to_exit.norm();
+        let direction = to_exit / distance.max(0.001);
+        let speed = incoming.xy().norm();
+        let along = incoming.dot(&direction).clamp(0.0, speed);
+        let (low, high) = Self::DEFLECTED_PACE;
+        let pace = speed * low + along * (high - low);
+        // Protect the run to the line, including a margin for air drag.
+        // A weak touch still on the pitch a second later is a loose ball.
+        let window = if BallRoll::distance(pace, 100.0) < distance {
+            10
+        } else {
+            BallRoll::ticks_to(pace, distance).ceil() as usize + 12
+        };
+        (direction * pace, window)
     }
 
     /// **The angle the keeper is covering, priced properly.**
@@ -756,35 +743,23 @@ impl SaveModel {
     const SPEED_HALF_SPAN: f32 = 2.0;
     /// Width of the pace axis for a keeper with no reflexes at all.
     const SPEED_SPREAD: f32 = 0.44;
-    /// Where an ORDINARY strike sits on that curve — measured as the mean
-    /// speed of shots arriving at the save roll (`GOALKEEPER ACTION
-    /// CENSUS`: **2.62 u/tick**, 13 687 shots over 200 matches at L14),
-    /// pushed through `pace_position`. Subtracting it is what makes the
-    /// term a SPREAD rather than a tax: the average shot in the game costs
-    /// the keeper nothing, a rocket costs him, and a tame effort hands him
-    /// a little back.
-    ///
-    /// **Re-derive it from the census whenever the strike model moves.**
-    /// It is the whole of this term's calibration: set 0.09 too low it
-    /// took saves/on-target from 77.3% to 72.6% on its own, with the
-    /// shape of the curve unchanged.
-    const ORDINARY_PACE: f32 = 0.4169;
+    /// Centre the reflex penalty on the same arrival speed as the power
+    /// calculation so a change of pace cannot introduce a second bias.
+    const ORDINARY_PACE: f32 = Self::pace_position(Self::ORDINARY_STRIKE);
 
     /// Position of a strike on the pace curve, 0..1 and strictly
     /// increasing in speed at every input. Kept separate so
     /// `ORDINARY_PACE` above can be quoted in the same units.
     #[inline]
-    fn pace_position(speed: f32) -> f32 {
+    const fn pace_position(speed: f32) -> f32 {
         let excess = (speed - Self::HARD_STRUCK).max(0.0);
         excess / (excess + Self::SPEED_HALF_SPAN)
     }
 
-    /// Speed an ORDINARY shot arrives at, in game units per tick —
-    /// measured off `GOALKEEPER ACTION CENSUS` (2.63 u/tick over 14 068
-    /// shots, 200 matches at L14). The anchor every "how hard was it hit"
-    /// term in the goalkeeping model is centred on, here and in the
-    /// goalkeeper states.
-    pub(crate) const ORDINARY_STRIKE: f32 = 2.63;
+    /// Mean arrival speed at a save roll in the 18 matched tracking
+    /// fixtures (128 contacts, 1.968 u/tick). Recheck after changes to
+    /// launch speed. One pitch unit per tick is 12.5 m/s.
+    pub(crate) const ORDINARY_STRIKE: f32 = 1.97;
     /// Half-width of the strike-speed band. `MAX_SHOT_VELOCITY` is 3.2 and
     /// a ball sheds pace in flight, so ±1.4 covers everything from a
     /// scuffed effort to a piledriver.
@@ -888,7 +863,7 @@ impl SaveModel {
     /// shot a weak keeper sat at 0.512 and an elite one at 0.635.
     ///
     /// An equal-quality duel returns `SKILL_FLOOR + SKILL_SLOPE/2` =
-    /// **0.58**, so this is calibration-neutral at the mean while
+    /// **0.57**, so this is calibration-neutral at the mean while
     /// removing the drift.
     /// Crucially it does NOT delete the keeper axis, which the previous
     /// flat-multiplier attempts did: a keeper better than the strikers
@@ -2299,7 +2274,11 @@ impl Ball {
         }
 
         let off_centre = self.position.y - goal_y_for_side;
-        if share >= (off_centre.abs() / GOAL_WIDTH).clamp(0.0, 1.0) {
+        // On a diving save the nearest post is only half a goal width
+        // from the centre. The wider the contact, the easier it is to
+        // turn the ball around that post.
+        let wide = (off_centre.abs() / (0.5 * GOAL_WIDTH)).min(1.0);
+        if share >= 0.20 + 0.78 * wide {
             self.keeper_contact(save.keeper.id, KeeperResult::Parry);
             self.save_parry_kept_in_play(context, players, save, plan, tick, off_centre);
             return;
@@ -2416,10 +2395,8 @@ impl Ball {
     /// for that is not to stop the ball travelling, it is to aim it at the
     /// point it has to leave the pitch through. Aimed at `(goal line,
     /// outside the post)`, a straight run crosses the byline exactly there
-    /// whatever the keeper's own position, so the endline resolver awards the
-    /// corner as reliably as the teleport did — and the ball gets there in
-    /// about a fifth of a second, which is what a tip round the post looks
-    /// like.
+    /// whatever the keeper's own position. From further off his line the
+    /// keeper needs a longer flight to send the same shot out for a corner.
     fn save_parry_out(
         &mut self,
         save: &ShotSave<'_>,
@@ -2434,26 +2411,15 @@ impl Ball {
         } else {
             (goal_y_for_side + GOAL_WIDTH + 10.0).min(self.field_height - 3.0)
         };
-        /// Ticks the tipped ball takes to reach the byline. 18 is
-        /// 0.18 s — the ball comes off his fingertips still carrying
-        /// most of the pace it arrived with.
-        const PARRY_OUT_TICKS: f32 = 18.0;
-        let dx = exit_x - self.position.x;
-        let dy = exit_y - self.position.y;
-        let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-        let out_speed = (dist / PARRY_OUT_TICKS).clamp(0.8, 3.0);
-        self.velocity.x = (dx / dist) * out_speed;
-        self.velocity.y = (dy / dist) * out_speed;
-        self.velocity.z = 0.0;
+        let to_exit = Vector3::new(exit_x - self.position.x, exit_y - self.position.y, 0.0);
+        let (velocity, window) = SaveModel::tip_round_post(self.velocity, to_exit);
+        self.velocity = velocity;
         // Off his hands at the height his hands were — same rule as the
         // spilled parry below.
         self.position.z = plan.contact.z;
         self.current_owner = None;
-        // Nobody gets a touch on a ball that has been tipped round the
-        // post: the window covers the whole run to the byline, so the
-        // corner cannot be cancelled by a follow-up claim on the way.
-        self.flags.in_flight_state = PARRY_OUT_TICKS as usize + 12;
-        self.claim_cooldown = 30;
+        self.flags.in_flight_state = window;
+        self.claim_cooldown = window as u32;
         self.record_touch(save.keeper.id, save.keeper.team_id, tick, false);
         // A tip round the post IS a save, and the ball is meant to go
         // out. Closed here rather than left to the generic out-of-play
@@ -2854,12 +2820,12 @@ mod tests {
         const STRIKE_X: f32 = 96.0;
         const AIM: f32 = 24.0;
         let goal_y = 270.0;
-        let chance = |depth: f32| {
+        let chance = |depth: f32, speed: f32| {
             let keeper = Vector3::new(depth, goal_y, 0.0);
             let ball_y = goal_y + AIM * (STRIKE_X - depth) / STRIKE_X;
             let struck_from = Vector3::new(STRIKE_X, goal_y, 0.0);
             let (lateral, reach) =
-                SaveModel::contact(struck_from, 2.76, keeper, 26.0, ball_y, false, 0.0);
+                SaveModel::contact(struck_from, speed, keeper, 26.0, ball_y, false, 0.0);
             if lateral > reach {
                 return 0.0;
             }
@@ -2869,16 +2835,25 @@ mod tests {
                 // Through the same entry point the live roll uses, so
                 // that billing the flight to the keeper instead of the
                 // goal — which reverses this whole property — fails here.
-                SaveModel::settle_from_strike(struck_from, 2.76, Vector3::new(0.0, goal_y, 0.0)),
+                SaveModel::settle_from_strike(struck_from, speed, Vector3::new(0.0, goal_y, 0.0)),
                 0.5,
                 SaveModel::NEUTRAL_THREAT,
                 0.0,
             )
         };
-        let mut previous = chance(0.0);
+        // A 34.5 m/s strike three metres off centre now beats full
+        // extension at the line. Closing the angle puts it back in reach.
+        assert_eq!(chance(0.0, 2.76), 0.0);
+        assert_eq!(chance(8.0, 2.76), 0.0);
+        assert!(chance(40.0, 2.76) > 0.0);
+        assert!(chance(80.0, 2.76) > chance(40.0, 2.76));
+
+        // On an ordinary strike the ball is reachable at every depth.
+        let mut previous = chance(0.0, SaveModel::ORDINARY_STRIKE);
+        assert!(previous > 0.0);
         for step in 1..=10 {
             // 8 u = 1 m.
-            let here = chance(step as f32 * 8.0);
+            let here = chance(step as f32 * 8.0, SaveModel::ORDINARY_STRIKE);
             assert!(
                 here > previous + 1e-4,
                 "{step} m off his line must beat {:.1} m, got {here:.4} against \
@@ -3108,17 +3083,11 @@ mod tests {
         // An evenly-matched duel — which is what a division's average
         // keeper faces every week, at every level.
         let mid = SaveModel::skill_multiplier(0.5, SaveModel::NEUTRAL_THREAT);
-        // 0.62-0.66, centred on `SKILL_FLOOR + SKILL_SLOPE/2` = 0.64. The
-        // band was 0.69-0.73 while the floor sat at 0.57, 0.66-0.70 at
-        // 0.54, moved down when the keeper was given a body and the hands
-        // stopped having to cover for it, and up again when a save came to
-        // be credited only on frame — see the note on `SKILL_FLOOR`.
-        // Widening it to span them all would defeat the
-        // point: the whole job of this test is to fail when the population
-        // save level drifts.
+        // Same two-point tolerance around the level calibrated for
+        // the revised strike speeds. See SKILL_FLOOR and calibration.md.
         assert!(
-            (0.62..=0.66).contains(&mid),
-            "an ordinary duel must stay in the calibrated 0.62-0.66 band, got {mid:.3}"
+            (0.55..=0.59).contains(&mid),
+            "an ordinary duel must stay in the calibrated 0.55-0.59 band, got {mid:.3}"
         );
     }
 

@@ -77,15 +77,48 @@ impl KickoffShape {
         taker_id: u32,
         spot: Vector3<f32>,
     ) -> KickoffPlan {
+        Self::at(players, side, taker_id, spot, |p| p.position)
+    }
+
+    /// Preview the same plan the whistle will build after the players
+    /// return to their starting positions. The ball retriever may be a
+    /// keeper, in which case the closest starting outfielder takes it.
+    pub(crate) fn walk_back(
+        players: &[MatchPlayer],
+        side: PlayerSide,
+        preferred: Option<u32>,
+        spot: Vector3<f32>,
+    ) -> Vec<KickoffStation> {
+        let start = |p: &MatchPlayer| p.start_position;
+        let Some(taker) =
+            preferred.or_else(|| Self::nearest(players, side, None, spot, start).map(|p| p.id))
+        else {
+            return Vec::new();
+        };
+        let mut plan = Self::at(players, side, taker, spot, start);
+        plan.stations.push(KickoffStation {
+            player_id: taker,
+            position: spot,
+        });
+        plan.stations
+    }
+
+    fn at(
+        players: &[MatchPlayer],
+        side: PlayerSide,
+        taker_id: u32,
+        spot: Vector3<f32>,
+        place: fn(&MatchPlayer) -> Vector3<f32>,
+    ) -> KickoffPlan {
         let mut stations = Vec::with_capacity(6);
-        let partner = Self::partner(players, side, taker_id, spot).map(|partner| {
+        let partner = Self::nearest(players, side, Some(taker_id), spot, place).map(|partner| {
             stations.push(KickoffStation {
                 player_id: partner.id,
-                position: Self::partner_station(partner, side, spot),
+                position: Self::partner_station(place(partner), side, spot),
             });
             partner.id
         });
-        Self::retreat(players, side.opposite(), spot, &mut stations);
+        Self::retreat(players, side.opposite(), spot, &mut stations, place);
         KickoffPlan { partner, stations }
     }
 
@@ -96,40 +129,37 @@ impl KickoffShape {
     /// asked once more — a kick-off is two men out of one scan, and the
     /// formation dots put the pair a real kick-off uses at the top of it
     /// whatever the shape.
-    fn partner(
+    fn nearest(
         players: &[MatchPlayer],
         side: PlayerSide,
-        taker_id: u32,
+        exclude: Option<u32>,
         spot: Vector3<f32>,
+        place: fn(&MatchPlayer) -> Vector3<f32>,
     ) -> Option<&MatchPlayer> {
         players
             .iter()
             .filter(|p| {
                 p.side == Some(side)
-                    && p.id != taker_id
+                    && Some(p.id) != exclude
                     && !p.off_pitch
                     && p.tactical_position.current_position.position_group()
                         != PlayerFieldPositionGroup::Goalkeeper
             })
             .min_by(|a, b| {
-                (a.position - spot)
+                (place(a) - spot)
                     .norm_squared()
-                    .total_cmp(&(b.position - spot).norm_squared())
+                    .total_cmp(&(place(b) - spot).norm_squared())
             })
     }
 
     /// Beside the ball, on the side of the pitch he already stands on and
     /// a stride into his own half.
     fn partner_station(
-        partner: &MatchPlayer,
+        partner: Vector3<f32>,
         side: PlayerSide,
         spot: Vector3<f32>,
     ) -> Vector3<f32> {
-        let lateral = if partner.position.y < spot.y {
-            -1.0
-        } else {
-            1.0
-        };
+        let lateral = if partner.y < spot.y { -1.0 } else { 1.0 };
         Vector3::new(
             spot.x - side.forward_dir_x() * Self::PARTNER_DROP,
             spot.y + lateral * Self::PARTNER_SQUARE,
@@ -147,13 +177,14 @@ impl KickoffShape {
         defending: PlayerSide,
         spot: Vector3<f32>,
         stations: &mut Vec<KickoffStation>,
+        place: fn(&MatchPlayer) -> Vector3<f32>,
     ) {
         let own_half = Vector3::new(-defending.forward_dir_x(), 0.0, 0.0);
         for player in players
             .iter()
             .filter(|p| p.side == Some(defending) && !p.off_pitch)
         {
-            let away = player.position - spot;
+            let away = place(player) - spot;
             if away.norm_squared() >= Self::CIRCLE * Self::CIRCLE {
                 continue;
             }

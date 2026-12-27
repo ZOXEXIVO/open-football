@@ -479,6 +479,9 @@ pub struct PathEnd {
     pub point: Vector3<f32>,
     /// Ticks from now.
     pub tick: f32,
+    /// Only a clear reception has a dependable arrival time. A contested
+    /// pass uses the runner's chase estimate, which calls for full effort.
+    pub uncontested: bool,
 }
 
 impl LooseBallChase {
@@ -510,31 +513,30 @@ impl LooseBallChase {
             .and_then(|id| positions.players.get(id))
             .filter(|meta| meta.chase_eligible)
             .map(|meta| {
-                let tick = ball
-                    .pending_pass_aim
-                    .and_then(|aim| {
-                        ChasePath::receiving(
-                            aim,
-                            meta.position,
-                            meta.max_speed,
-                            positions.ball.position,
-                            positions.ball.velocity,
-                            positions
-                                .players
-                                .on_pitch()
-                                .iter()
-                                .filter(|m| m.side != meta.side)
-                                .map(|m| (m.position, m.max_speed)),
-                        )
-                    })
-                    .map_or_else(
-                        || path.time_to_reach(meta.position, meta.max_speed, CONTROL_DISTANCE),
-                        |(_, tick)| tick,
-                    );
+                let reception = ball.pending_pass_aim.and_then(|aim| {
+                    ChasePath::receiving(
+                        aim,
+                        meta.position,
+                        meta.max_speed,
+                        positions.ball.position,
+                        positions.ball.velocity,
+                        positions
+                            .players
+                            .on_pitch()
+                            .iter()
+                            .filter(|m| m.side != meta.side)
+                            .map(|m| (m.position, m.max_speed)),
+                    )
+                });
+                let tick = reception.map_or_else(
+                    || path.time_to_reach(meta.position, meta.max_speed, CONTROL_DISTANCE),
+                    |(_, tick)| tick,
+                );
                 PathEnd {
                     receiver: meta.player_id,
                     point: path.end_at(tick),
                     tick,
+                    uncontested: reception.is_some(),
                 }
             })
     }
@@ -1015,6 +1017,7 @@ pub struct BallMetadata {
     /// was the last touch, if the last touch was one. Feeds the back-pass
     /// half of `BallOperationsImpl::handling_verdict`.
     pub deliberate_kick_by: Option<(u32, u32)>,
+    pub received_backpass_by: Option<u32>,
     /// Goalkeeper who released the ball from his hands and is waiting for
     /// somebody else to play it before he may handle it again.
     pub hands_released_by: Option<u32>,
@@ -1195,6 +1198,7 @@ impl BallMetadata {
             .map(|r| r.mark);
         self.restart_set = run_up.is_some_and(|r| r.phase == RunUpPhase::Set);
         self.goal_kick_long = field.ball.goal_kick_long;
+        self.received_backpass_by = field.ball.received_backpass_by;
         self.deliberate_kick_by = if field.ball.last_touch_was_deliberate_kick {
             field
                 .ball
@@ -1241,6 +1245,7 @@ impl From<&MatchField> for BallMetadata {
             kickoff_taker: None,
             kickoff_partner: None,
             deliberate_kick_by: None,
+            received_backpass_by: None,
             hands_released_by: None,
             aerial_contest_winner: None,
             aerial_delivery_winner: None,

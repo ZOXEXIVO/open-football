@@ -272,6 +272,7 @@ impl Ball {
         // Dead ball — see `clear_open_play_metadata`.
         self.clear_open_play_metadata();
         self.pass_origin_restart = PassOriginRestart::ThrowIn;
+        self.throw_in_spot = throw_pos;
         // A carry that was still running when the ball went out ends HERE,
         // at the touchline. The whole ball update is skipped while the
         // restart waits (see `Ball::update`), so without this the carry
@@ -398,12 +399,12 @@ impl Ball {
                     ),
                 AwaitedRestart::GOAL_KICK_SETUP_CEILING,
             ),
-            origin if origin.keeps_opponents_off() => (
+            origin if origin.keeps_opponents_off() || origin == PassOriginRestart::ThrowIn => (
                 RestartShape::formed(
                     origin,
                     players,
                     taker,
-                    restart.spot,
+                    restart.take_from.unwrap_or(restart.spot),
                     goal_x,
                     self.field_height,
                 ),
@@ -851,7 +852,11 @@ impl Ball {
             // strikes a ball his boot never got to. Measured on a recording:
             // the kick left with him 1.7 m away.
             RunUpPhase::Running => {
-                if progress.range > KeeperGoalKick::STRIKE_REACH
+                // A short placement can be within a stride while the
+                // keeper is still behind the line. Let him step back
+                // onto the pitch before live-play bounds take over.
+                if (progress.range > KeeperGoalKick::STRIKE_REACH
+                    || !(0.0..=self.field_width).contains(&taker.position.x))
                     && progress.now.saturating_sub(run_up.since) < KeeperGoalKick::RUN_IN_CEILING
                 {
                     await_state.awarded_tick = progress.now;
@@ -1147,7 +1152,6 @@ impl Ball {
             self.hands_since_tick = context.current_tick();
             #[cfg(feature = "match-logs")]
             {
-                self.throw_in_spot = self.position;
                 self.throw_in_tick = context.current_tick();
                 self.throw_in_team = Some(taker.team_id);
                 RestartCensus::note_throw_taken();

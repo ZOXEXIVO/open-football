@@ -61,6 +61,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         events: &mut EventCollection,
     ) {
         field.ball.keeper_contacts.clear();
+        Self::resolve_carrier_contact(field);
         events.clear();
 
         let prof_t = PhaseProf::enabled().then(Instant::now);
@@ -191,6 +192,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     #[cfg(feature = "match-logs")]
     fn sample_censuses(field: &MatchField, context: &mut MatchContext) {
         let tick = context.current_tick();
+        context.carry_census.borrow_mut().sample(field, context);
         context.keeper_census.get_mut().sample(field, tick);
         let plans = [
             (
@@ -235,6 +237,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         events: &mut EventCollection,
     ) {
         field.ball.keeper_contacts.clear();
+        Self::resolve_carrier_contact(field);
         let prof_on = PhaseProf::enabled();
 
         let t = prof_on.then(Instant::now);

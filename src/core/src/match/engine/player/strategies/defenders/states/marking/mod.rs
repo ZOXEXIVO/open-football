@@ -12,8 +12,8 @@ use crate::r#match::player::strategies::shared::states::{
 };
 use crate::r#match::player::strategies::shared::team::KeeperVoice;
 use crate::r#match::{
-    ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
-    SteeringBehavior,
+    ConditionContext, PlayerSide, StateChangeResult, StateProcessingContext,
+    StateProcessingHandler, SteeringBehavior,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::DefenceDiag;
@@ -217,6 +217,18 @@ impl StateProcessingHandler for DefenderMarkingState {
             );
 
             let to_desired = desired_position - ctx.player.position;
+            if !opponent_to_mark.has_ball(ctx)
+                && ctx
+                    .context
+                    .penalty_area(ctx.player.side == Some(PlayerSide::Left))
+                    .contains(&opponent_to_mark.position)
+            {
+                // His pace already leads us along the run. Remove the
+                // travel lead here and retain the quality of our read.
+                let offset = to_desired - opponent_velocity * closing_ticks;
+                let follow = StationKeeping::track_runner(ctx, minute, opponent_velocity, offset);
+                return Some(follow + ctx.player().separation_velocity() * 0.2);
+            }
             let distance = to_desired.magnitude();
 
             // In position he moves with his man: at his man's pace, faster

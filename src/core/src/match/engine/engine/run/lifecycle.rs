@@ -275,22 +275,13 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// The play-quality half of home advantage: the crowd edge and the
     /// amplitude each side's arousal is allowed to move by.
     fn crowd_arousal(context: &MatchContext) -> (f32, f32) {
-        // Scaled by the environment so an empty-stadium friendly confers
-        // ~nothing (matching the COVID ghost-game finding that home
-        // advantage largely vanishes without crowds) and a packed derby
-        // confers the full edge. At the default environment (crowd 0.55
-        // × home_advantage 0.50 → edge 0.275) this is home ≈ +3.3% /
-        // away ≈ −2.75% effective skill. Magnitude was titrated against
-        // the engine's measured response: ±(+1.7/−1.4)% produced a
-        // +5.5pp home-win gap at equal strength; the documented real
-        // split (~45/25/30, +0.35 home goals) needs roughly double
-        // that, landing here. The officiating half (referee marginal
-        // calls) stacks on top via `RefereeProfile::home_bias`.
+        // An empty stadium has no crowd effect. At intensity 0.55
+        // and home advantage 0.50 each side gets 27.5% of its full
+        // response. Marginal referee calls use RefereeProfile::home_bias.
         let home_edge = (context.environment.crowd_intensity * context.environment.home_advantage)
             .clamp(0.0, 1.0);
         // Re-titrated 2026-08-08 (0.12 / 0.07 → 0.26 / 0.15). The
-        // comment above records a titration against the engine's
-        // measured response, and that response moved: with defenders
+        // engine's response moved: with defenders
         // finally getting goal-side of the ball (`DefensiveRecovery`) a
         // small effective-skill edge converts into far fewer goals than
         // it did when every shot was a one-on-one with the keeper.
@@ -358,8 +349,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         } else {
             home_edge
         };
+        // With contact at playing distance the old gains amplified the
+        // crowd effect on duels (a +0.59 goal edge over 200 fixtures).
         let (home_gain, away_gain) =
-            MatchContext::home_arousal_override().unwrap_or((0.050, 0.029));
+            MatchContext::home_arousal_override().unwrap_or((0.038, 0.022));
         (1.0 + home_gain * home_edge, 1.0 - away_gain * home_edge)
     }
 
@@ -465,6 +458,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             Self::run_substitution_look(field, context, match_data, &mut state);
         }
 
+        #[cfg(feature = "match-logs")]
+        context.carry_census.get_mut().end("period");
         Self::finish_play_period(field, context);
     }
 
@@ -479,6 +474,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         if context.total_match_time >= context.dead_ball_until_ms {
             return false;
         }
+        #[cfg(feature = "match-logs")]
+        context.carry_census.get_mut().end("stoppage");
         // Two cutscenes share the window and never overlap — a
         // substitution cannot be staged inside a celebration (the
         // pass that stages one sits below this `continue`) and a goal
@@ -642,6 +639,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         context.note_tick(field.ball.playing_time(context.current_tick()));
         #[cfg(feature = "match-logs")]
         {
+            context.carry_census.get_mut().transition = state.transition_window_remaining > 0;
             let tick = context.current_tick();
             context.team_census.sample(&TeamCensusInputs {
                 field,

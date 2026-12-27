@@ -83,7 +83,7 @@ impl StateProcessingHandler for MidfielderPassingState {
             return None;
         }
         // Brief scanning delay before executing pass (unless under pressure)
-        let min_scan_time: u64 = if under_pressure { 2 } else { 5 };
+        let min_scan_time: u64 = if under_pressure { 5 } else { 18 };
 
         if ctx.in_state_time >= min_scan_time {
             // First, the ball that beats a line.

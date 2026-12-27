@@ -503,6 +503,32 @@ fn every_selected_player_has_a_primary_call_up_reason() {
 }
 
 #[test]
+fn national_cover_skips_existing_names_and_handles_large_country_ids() {
+    let names = PeopleNameGeneratorData {
+        first_names: vec!["Guljigit".into(), "Erbol".into(), "Beknaz".into()],
+        last_names: vec!["Alykulov".into(), "Atabaev".into()],
+        nicknames: Vec::new(),
+    };
+    let country_id = 62_002_127;
+    let pool = NationalTeam::cover_names(country_id, &names, &[("Guljigit", "Alykulov")].into());
+    let distinct: FxHashSet<_> = pool
+        .iter()
+        .map(|name| (name.first_name.as_str(), name.last_name.as_str()))
+        .collect();
+    assert_eq!(distinct.len(), 5);
+    assert!(!distinct.contains(&("Guljigit", "Alykulov")));
+
+    let mut team = NationalTeam::new(country_id, &names);
+    team.reputation = 2_000;
+    team.call_up_squad(Vec::new(), comp_date(), country_id, &pool);
+    let ids: FxHashSet<_> = team.generated_squad.iter().map(|p| p.id).collect();
+    assert_eq!(ids.len(), 23);
+    for player in team.generated_squad.iter() {
+        assert!((58..=78).contains(&player.player_attributes.current_ability));
+    }
+}
+
+#[test]
 fn synthetic_fallback_still_works_for_weak_countries() {
     let mut nt = NationalTeam {
         country_id: 1,
@@ -517,7 +543,7 @@ fn synthetic_fallback_still_works_for_weak_countries() {
         schedule: Vec::new(),
     };
 
-    nt.call_up_squad(Vec::new(), comp_date(), 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(Vec::new(), comp_date(), 1, &[]);
     assert!(!nt.generated_squad.is_empty());
     assert!(nt.squad.len() + nt.generated_squad.len() >= 23);
 }
@@ -538,7 +564,7 @@ fn no_pending_friendly_fixtures_are_created_by_call_up_squad() {
     };
 
     let candidates = realistic_pool();
-    nt.call_up_squad(candidates, comp_date(), 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(candidates, comp_date(), 1, &[]);
 
     let pending_friendlies = nt.schedule.iter().filter(|f| f.result.is_none()).count();
     assert_eq!(pending_friendlies, 0);
@@ -752,13 +778,13 @@ fn call_up_squad_clears_generated_squad_on_subsequent_call() {
     };
 
     let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-    nt.call_up_squad(Vec::new(), date, 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(Vec::new(), date, 1, &[]);
     assert!(!nt.generated_squad.is_empty());
     let initial_synthetic_count = nt.generated_squad.len();
 
     let candidates = realistic_pool();
     let next_break = NaiveDate::from_ymd_opt(2026, 10, 9).unwrap();
-    nt.call_up_squad(candidates, next_break, 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(candidates, next_break, 1, &[]);
 
     assert!(
         nt.generated_squad.is_empty(),
@@ -798,7 +824,7 @@ fn call_up_squad_preserves_completed_fixtures_when_reselecting() {
     };
 
     let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-    nt.call_up_squad(Vec::new(), date, 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(Vec::new(), date, 1, &[]);
 
     assert!(
         nt.schedule
@@ -834,7 +860,7 @@ fn weak_country_still_gets_squad_but_no_friendlies() {
 
     let candidates = realistic_pool();
     let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-    nt.call_up_squad(candidates, date, 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(candidates, date, 1, &[]);
 
     assert_eq!(nt.squad.len(), SQUAD_SIZE);
     let pending_friendlies = nt
@@ -908,7 +934,7 @@ fn stale_pending_friendlies_are_dropped_on_recall() {
     };
 
     let date = NaiveDate::from_ymd_opt(2026, 9, 4).unwrap();
-    nt.call_up_squad(Vec::new(), date, 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(Vec::new(), date, 1, &[]);
 
     let names: Vec<_> = nt
         .schedule
@@ -964,7 +990,8 @@ fn squad_picks_returns_real_then_synthetic_with_synthetic_depth_reason() {
     }
     match &picks[1] {
         SquadPick::Synthetic(player) => {
-            assert!(player.id >= 900_000);
+            assert!(player.generated);
+            assert_ne!(player.id, 42);
         }
         _ => panic!("second pick should be Synthetic"),
     }

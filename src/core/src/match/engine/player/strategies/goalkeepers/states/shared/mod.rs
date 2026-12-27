@@ -18,6 +18,7 @@ use crate::r#match::player::events::gk_claim::{ClaimSituation, GkClaimContest};
 use crate::r#match::player::keeper_motion::{KeeperMotion, LowInterception};
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
+use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{
     ClaimIntent, GameTickContext, MatchPlayer, MatchPlayerLite, PlayerSide, StateChangeResult,
     StateProcessingContext,
@@ -503,7 +504,53 @@ impl KeeperRestPosition {
             prof.command_of_area,
             prof.positioning,
         );
+        let ball = &ctx.tick_context.ball;
+        let point = if !DeadBall::is_dead(ball.restart_taker)
+            && ball.current_owner != Some(ctx.player.id)
+            && ball.pass_target != Some(ctx.player.id)
+            && ctx.tick_context.possession.held_by(ctx.player.team_id)
+            && ctx.team().prioritises_recycling()
+        {
+            Self::back_pass_angle(
+                point,
+                ctx.player.position.y,
+                ctx.ball().direction_to_own_goal(),
+                ctx.tick_context.positions.ball.position,
+            )
+        } else {
+            point
+        };
         KeeperSweepLimit::contain(ctx, point, &prof)
+    }
+
+    /// Keep the usual depth but offer a different line to a team-mate
+    /// building from the back. A ball allowed to run on should miss the
+    /// near post. Stay on the nearer side of the passing lane so the
+    /// keeper need not cross his goal as the ball moves through the middle.
+    fn back_pass_angle(
+        mut point: Vector3<f32>,
+        keeper_y: f32,
+        goal: Vector3<f32>,
+        ball: Vector3<f32>,
+    ) -> Vector3<f32> {
+        let gap = (ball.x - point.x).abs();
+        let depth = (ball.x - goal.x).abs();
+        if depth <= (point.x - goal.x).abs() || gap < 48.0 || gap >= 320.0 {
+            return point;
+        }
+        let fraction = (point.x - goal.x).abs() / depth;
+        let line = goal.y + fraction * (ball.y - goal.y);
+        let offset = (GOAL_WIDTH + 16.0) * (1.0 - fraction);
+        let angle = if keeper_y < line {
+            line - offset
+        } else {
+            line + offset
+        };
+        // Blend back to the normal set position close to goal and as
+        // the carrier moves beyond a routine back-pass.
+        let weight = ((gap - 48.0) / 64.0).min((320.0 - gap) / 70.0).min(1.0);
+        point.y += (angle.clamp(goal.y - 56.0, goal.y + 56.0) - point.y) * weight;
+        point
     }
 
     /// How far out of position he will tolerate being before he does
@@ -831,6 +878,18 @@ impl KeeperCarrierThreat {
 
     /// Nobody goal-side of him: this one is the keeper's.
     pub fn is_through(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> bool {
+        // Outside the area a shoulder-to-shoulder challenge still gives
+        // the keeper time to hold his angle. Once the runner breaks free
+        // or enters the area the usual goal-side cover test decides it.
+        let goal = ctx.ball().direction_to_own_goal();
+        if (carrier.position.x - goal.x).abs() > KeeperOneOnOne::DANGER_DEPTH
+            && ctx.players().teammates().all().any(|mate| {
+                mate.id != ctx.player.id
+                    && (mate.position - carrier.position).xy().norm() <= TackleEngagement::COMMIT
+            })
+        {
+            return false;
+        }
         Self::clear_within(ctx, carrier, Self::COVER_CORRIDOR)
     }
 
@@ -846,7 +905,6 @@ impl KeeperCarrierThreat {
         corridor: f32,
     ) -> bool {
         let goal = ctx.ball().direction_to_own_goal();
-        let _ = goal;
         let to_goal = goal - carrier.position;
         let run = to_goal.magnitude();
         if run < 1.0 {
@@ -1047,7 +1105,26 @@ impl KeeperSetPosition {
             read,
             0.0,
         );
+        // A wide ball close to the byline can be shallower than his
+        // usual set depth. Extending the bisector through the ball sent
+        // him sprinting past the winger, leaving the entire goal open.
+        // Come back along the angle until he covers the near post.
+        let dir = Self::into_pitch(own_goal, field_width);
+        let depth = (ball.x - own_goal.x) * dir;
+        let near_post = own_goal.y + (ball.y - own_goal.y).clamp(-GOAL_WIDTH, GOAL_WIDTH);
+        let step = 3.0;
+        if depth <= step {
+            return Vector3::new(own_goal.x + dir * step, near_post, 0.0);
+        }
+        let set_depth = ((point.x - own_goal.x) * dir).min(depth);
+        point.x = own_goal.x + dir * set_depth;
         point.y = Self::guard_y(own_goal, ball, point.x);
+        if (point.y - own_goal.y).abs() > GOAL_WIDTH {
+            let line_y = Self::guard_y(own_goal, ball, own_goal.x);
+            let share = ((near_post - line_y) / (point.y - line_y)).clamp(0.0, 1.0);
+            point.x = own_goal.x + dir * (set_depth * share).max(step);
+            point.y = near_post;
+        }
         point
     }
 
@@ -2175,7 +2252,7 @@ impl KeeperOneOnOne {
     /// a single sideways touch does not send him back to his line.
     fn direct_route(goal: Vector3<f32>, position: Vector3<f32>, margin: f32) -> bool {
         let depth = (position.x - goal.x).abs();
-        (position.y - goal.y).abs() <= GOAL_WIDTH + depth * 0.75 + margin
+        (position.y - goal.y).abs() <= GOAL_WIDTH + depth * 0.5 + margin
     }
 
     /// A carrier running at goal with nobody between them.
@@ -2627,31 +2704,11 @@ impl KeeperShotReaction {
     const SLOW_REACTION: f32 = 24.0 * Self::SHOT_TEMPO;
     const FAST_REACTION: f32 = 12.0 * Self::SHOT_TEMPO;
 
-    /// **This engine's shots arrive faster than football's, so every keeper
-    /// time and speed has to be expressed in the engine's own time base.**
-    ///
-    /// `SaveModel::ORDINARY_STRIKE` is 2.63 u/tick — **32.9 m/s** — and the
-    /// action census measures the mean shot reaching the save roll at 2.70.
-    /// A real shot on target averages about 23 m/s. So a flight that takes a
-    /// real keeper 0.7 s takes this one 0.5, and a wall-clock human reaction
-    /// dropped into it charges him 40% more of the flight than it charges a
-    /// human. Measured, that is worth about ten points of save rate.
-    ///
-    /// The honest fix is not to make the keeper superhuman, it is to state
-    /// the conversion once and put every duration and speed through it. If
-    /// the shot-speed calibration is ever brought back to real, this goes to
-    /// 1.0 and the keeper's numbers are already right.
-    ///
-    /// `pub(crate)` because `SaveModel::FULL_STRETCH_TICKS` — the clock
-    /// that decides whether he is credited with being able to reach the
-    /// ball at all — is a keeper duration like any other and was the one
-    /// left out of this conversion. See its note.
-    pub(crate) const SHOT_TEMPO: f32 = 23.0 / 32.9;
+    /// Keep reaction, footwork and full stretch on one clock. Compare
+    /// the reference 23 m/s to the measured speed at a save in m/s.
+    pub(crate) const SHOT_TEMPO: f32 = 23.0 / (SaveModel::ORDINARY_STRIKE * 12.5);
 
-    /// Lateral speed from a set stance, in u/tick (1 u = 0.125 m, 1 tick =
-    /// 10 ms). 0.19 → 2.4 m/s, 0.32 → 4.0 m/s in wall-clock terms, divided
-    /// by [`Self::SHOT_TEMPO`] because he has to cover the same share of his
-    /// goal in the shorter flight this engine gives him.
+    /// Lateral speed from a set stance, 2.4 to 4.0 m/s at reference pace.
     const HEAVY_FEET: f32 = 0.19 / Self::SHOT_TEMPO;
     const QUICK_FEET: f32 = 0.32 / Self::SHOT_TEMPO;
 
@@ -3261,6 +3318,32 @@ pub use crate::r#match::engine::player::strategies::shared::ActivityIntensity;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_recycling_angle_opens_both_sides_without_changing_depth() {
+        for (x, sign) in [(0.0, 1.0), (840.0, -1.0)] {
+            let goal = Vector3::new(x, 272.0, 0.0);
+            let rest = goal + Vector3::new(72.0 * sign, 0.0, 0.0);
+            let ball = goal + Vector3::new(264.0 * sign, 0.0, 0.0);
+            for side in [-1.0, 1.0] {
+                let offer = KeeperRestPosition::back_pass_angle(rest, goal.y + side, goal, ball);
+                assert_eq!(offer.x, rest.x);
+                let past = (offer.y - goal.y) * (ball.x - goal.x) / (ball.x - offer.x);
+                assert!(past * side > GOAL_WIDTH + 8.0);
+                assert_eq!(
+                    KeeperRestPosition::back_pass_angle(rest, offer.y, goal, ball),
+                    offer
+                );
+            }
+            for gap in [16.0, 400.0] {
+                let far = rest + Vector3::new(gap * sign, 0.0, 0.0);
+                assert_eq!(
+                    KeeperRestPosition::back_pass_angle(rest, goal.y, goal, far),
+                    rest
+                );
+            }
+        }
+    }
 
     /// **COMMIT < DISENGAGE, or the pair is a two-cycle.** This engine has
     /// broken that invariant five times — the shot bar, the keeper's

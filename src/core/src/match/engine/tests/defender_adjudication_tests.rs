@@ -53,6 +53,33 @@ fn stand(field: &mut MatchField, id: u32, x: f32, y: f32) {
     p.velocity = Vector3::zeros();
 }
 
+#[test]
+fn carrier_contact_respects_first_touch_and_leaves_the_keeper_free_to_smother() {
+    let (mut field, _) = pitch();
+    let keeper = 100;
+    stand(&mut field, AWAY_FL, 64.0, 268.0);
+    field.ball.current_owner = Some(AWAY_FL);
+    field.ball.controlled_by = None;
+    let closing = Vector3::x() * 0.4;
+    for id in [DCR, keeper, AWAY_ML] {
+        stand(&mut field, id, 60.0, 268.0);
+        field.get_player_mut(id).unwrap().velocity = closing;
+    }
+
+    // The target of a pass may have nominal ownership before his touch.
+    FootballEngine::<840, 545>::resolve_carrier_contact(&mut field);
+    assert_eq!(field.get_player(DCR).unwrap().velocity, closing);
+
+    field.ball.controlled_by = Some(AWAY_FL);
+    FootballEngine::<840, 545>::resolve_carrier_contact(&mut field);
+    assert_eq!(field.get_player(DCR).unwrap().velocity, Vector3::zeros());
+    for id in [keeper, AWAY_ML] {
+        assert_eq!(field.get_player(id).unwrap().velocity, closing);
+    }
+    assert_eq!(field.ball.current_owner, Some(AWAY_FL));
+    assert_eq!(field.ball.controlled_by, Some(AWAY_FL));
+}
+
 /// A floated cross from the away left dropping at head height onto an away
 /// forward in the home area, a home centre-back on him.
 fn cross_into_the_area() -> (MatchField, MatchContext) {
@@ -72,6 +99,38 @@ fn cross_into_the_area() -> (MatchField, MatchContext) {
     ball.aerial_decided = false;
     ball.flags.in_flight_state = 60;
     (field, context)
+}
+
+#[test]
+fn keeper_meets_an_unopposed_cross_after_committing_to_it() {
+    use crate::r#match::ClaimIntent;
+    let (mut field, mut context) = cross_into_the_area();
+    stand(&mut field, AWAY_FL, 170.0, 170.0);
+    stand(&mut field, DCR, 130.0, 310.0);
+    stand(&mut field, 100, 54.0, 270.0);
+    field.get_player_mut(100).unwrap().claim_intent = Some(ClaimIntent::Punch);
+    let before = (field.ball.position, field.ball.velocity);
+    let mut events = EventCollection::new();
+    FootballEngine::<840, 545>::resolve_cross_contest(&mut field, &mut context, &mut events);
+    assert_eq!(field.ball.keeper_claim.unwrap().keeper_id, 100);
+    assert_eq!(field.ball.aerial_contest_winner, Some(100));
+    assert!(field.ball.current_owner.is_none());
+    assert_eq!((field.ball.position, field.ball.velocity), before);
+}
+
+#[test]
+fn a_keeper_out_of_reach_cannot_cancel_a_free_header() {
+    for seed in 0..16 {
+        let (mut field, mut context) = cross_into_the_area();
+        context.rng = MatchRng::from_seed(seed);
+        stand(&mut field, DCR, 125.0, 268.0);
+        stand(&mut field, 100, 25.0, 268.0);
+        let mut events = EventCollection::new();
+        FootballEngine::<840, 545>::resolve_cross_contest(&mut field, &mut context, &mut events);
+        assert_eq!(field.ball.aerial_contest_winner, Some(AWAY_FL));
+        assert!(field.ball.aerial_challengers.is_none());
+        assert!(field.ball.current_owner.is_none());
+    }
 }
 
 #[test]

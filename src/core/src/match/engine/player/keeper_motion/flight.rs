@@ -106,7 +106,11 @@ impl KeeperAction {
                     ctx.ball().direction_to_own_goal().x,
                     KeeperShotDive::aim_y(ctx, shot),
                 );
-                if p.dive_aim.is_none() {
+                if let Some(aim) = p.dive_aim {
+                    // A penalty guess is a lateral destination for the
+                    // hips, independent of the ball's path to the line.
+                    target.y = aim;
+                } else {
                     // Update the original read once, at commitment. A slower
                     // reaction alone cannot make him an expert at tracking.
                     let read = GoalkeeperSkillProfile::from_ctx(ctx)
@@ -168,8 +172,8 @@ impl KeeperAction {
                     player.player_attributes.condition,
                     GoalkeeperSpeedContext::Dive,
                 );
-                let travel =
-                    ((delta.norm() - Self::DIVE_LEAD).max(0.) / cap.max(0.01)).ceil() as u64;
+                let travel = ((delta.norm() - Self::dive_lead(player)).max(0.) / cap.max(0.01))
+                    .ceil() as u64;
                 duration.saturating_sub(to_peak.max(travel)).clamp(1, 7)
             }
         }
@@ -195,13 +199,22 @@ impl KeeperAction {
     pub(super) const LOW_APEX: f32 = 0.035;
     const DIVE_LEAD: f32 = 3.0;
 
+    fn dive_lead(player: &MatchPlayer) -> f32 {
+        // Only a shot aimed at the hands needs the shoulder offset.
+        if player.dive_aim.is_some() {
+            0.0
+        } else {
+            Self::DIVE_LEAD
+        }
+    }
+
     pub(super) fn takeoff(&self, player: &MatchPlayer, now: u64) -> Vector3<f32> {
         let delta = KeeperMotion::flat(self.target - player.position);
         let ticks = (self.meeting.saturating_sub(now) as f32 * 0.1).max(1.0);
         let reach = match self.kind {
             KeeperActionKind::Jump => 1.0,
             KeeperActionKind::Smother => 6.0,
-            KeeperActionKind::Dive => Self::DIVE_LEAD,
+            KeeperActionKind::Dive => Self::dive_lead(player),
             KeeperActionKind::Stand => return player.velocity,
         };
         let band = if self.goes_down() {

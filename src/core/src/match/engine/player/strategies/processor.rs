@@ -136,6 +136,8 @@ pub mod chase_diag {
 /// Why the loose-ball election takes a chase off the man running it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TakeBallYield {
+    /// Play stopped while he was chasing. Only the taker may fetch it.
+    Restart,
     /// He released it and may not have it straight back.
     RecollectBar,
     /// It is his own side's pass to somebody else.
@@ -435,8 +437,8 @@ impl PlayerFieldPositionGroup {
         // teammate is nearer, and for a goal kick one nearly always is, so
         // the keeper was thrown out of `TakeBall` on the tick after every
         // nudge and never covered a metre.
-        if RestartHold::taker(tick_context) == Some(player.id) {
-            return None;
+        if let Some(taker) = RestartHold::taker(tick_context) {
+            return (taker != player.id).then_some(TakeBallYield::Restart);
         }
         // …and the mirror of the Law 15 bar in `should_force_takeball`:
         // a thrower who cannot claim his own throw yields the chase, or

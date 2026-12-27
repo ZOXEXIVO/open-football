@@ -29,8 +29,8 @@
 
 use crate::PlayerSkills;
 use crate::club::player::builder::PlayerBuilder;
-use crate::r#match::MatchPlayer;
 use crate::r#match::MovementEffort;
+use crate::r#match::{MatchFieldSize, MatchPlayer};
 use crate::shared::fullname::FullName;
 use crate::{
     PersonAttributes, PlayerAttributes, PlayerPosition, PlayerPositionType, PlayerPositions,
@@ -96,12 +96,57 @@ fn ticks_to_speed(player: &mut MatchPlayer, fraction: f32) -> u32 {
 }
 
 #[test]
+fn brake_into_each_line_without_slowing_a_run_along_it() {
+    let pitch = MatchFieldSize::new(840, 545);
+    for (x, y, sign_x, sign_y) in [
+        (8.0, 8.0, -1.0, -1.0),
+        (832.0, 8.0, 1.0, -1.0),
+        (8.0, 537.0, -1.0, 1.0),
+        (832.0, 537.0, 1.0, 1.0),
+    ] {
+        let pos = Vector3::new(x, y, 0.0);
+        let out = Vector3::new(0.4 * sign_x, 0.4 * sign_y, 0.0);
+        let approach = |v| MovementEffort::approach_boundary(pos, &pitch, v, 0.6);
+        let corner = approach(out);
+        assert!(corner.x * sign_x > 0.0 && corner.x.abs() < 0.4);
+        assert!(corner.y * sign_y > 0.0 && corner.y.abs() < 0.4);
+        assert_eq!(approach(-out), -out);
+        assert_eq!(approach(Vector3::new(out.x, -out.y, 0.0)).y, -out.y);
+        assert_eq!(approach(Vector3::new(-out.x, out.y, 0.0)).x, -out.x);
+    }
+}
+
+#[test]
+fn a_sprinting_carrier_reaches_the_byline_without_an_instant_stop() {
+    let mut player = build_runner(14.0, 14.0, 10000);
+    let pitch = MatchFieldSize::new(840, 545);
+    player.position = Vector3::new(64.0, 68.0, 0.0);
+    let desired = Vector3::new(-0.47, 0.0, 0.0);
+    player.velocity = desired;
+    for _ in 0..180 {
+        let approach = MovementEffort::approach_boundary(player.position, &pitch, desired, 0.5);
+        let next = MovementEffort::sprint_ramp(&player, 10, approach, 0.5, 0.6, 1.0);
+        assert!(
+            (next - player.velocity).norm()
+                <= MovementEffort::accel_budget(&player, 10, false) + 1e-6
+        );
+        player.velocity = next;
+        player.position += next * 2.0;
+        if player.position.x <= 0.0 {
+            assert!(next.x.abs() < 0.08, "reached the line at {next:?}");
+            return;
+        }
+    }
+    panic!("stalled before the byline at {:?}", player.position);
+}
+
+#[test]
 fn small_corrections_match_the_full_ramp_on_every_surface() {
     let mut player = build_runner(1.0, 1.0, 4200);
     for speed in [0.0, 0.3] {
         player.velocity = Vector3::new(speed, 0.0, 0.0);
         for grip in [0.0_f32, 0.2, 0.95, 1.0, 1.1] {
-            let floor = 20.0 * (0.02 / 12.5) * grip.min(1.0);
+            let floor = 1.8 * (0.02 / 12.5) * grip.min(1.0);
             for step in [
                 0.0,
                 1e-7,
@@ -115,7 +160,7 @@ fn small_corrections_match_the_full_ramp_on_every_surface() {
                     let desired = Vector3::new(speed + sign * step, 0.0, 0.0);
                     let delta = desired - player.velocity;
                     let squared = delta.norm_squared();
-                    let faster = desired.norm_squared() > player.velocity.norm_squared();
+                    let faster = delta.dot(&player.velocity) >= 0.0;
                     let budget = MovementEffort::accel_budget(&player, 80, faster)
                         * if faster { grip } else { 1.0 };
                     let expected = if squared > 1e-12 && squared > budget * budget {
@@ -129,6 +174,55 @@ fn small_corrections_match_the_full_ramp_on_every_surface() {
             }
         }
     }
+}
+
+#[test]
+fn adjusting_shape_uses_a_softer_step_than_chasing_at_top_speed() {
+    let player = build_runner(14.0, 14.0, 9500);
+    let max = player.max_speed_with_condition_cached();
+    let step =
+        |effort| MovementEffort::sprint_ramp(&player, 10, Vector3::x() * max, effort, max, 1.0).x;
+    assert!(step(0.1) > 0.0 && step(0.1) < step(max) * 0.6);
+    assert!(step(max) * 12.5 / 0.02 <= 9.0);
+}
+
+#[test]
+fn a_routine_run_builds_more_gently_than_a_sprint() {
+    let player = build_runner(14.0, 14.0, 9500);
+    let max = player.max_speed_with_condition_cached();
+    let start = |fraction| {
+        let velocity =
+            MovementEffort::sprint_ramp(&player, 10, Vector3::x() * max, max * fraction, max, 1.0);
+        velocity.x * 12.5 / 0.02
+    };
+    let run = start(0.78);
+    let sprint = start(0.95);
+    assert!(run < 3.2, "routine first stride {run} m/s²");
+    assert!(sprint > run * 1.2 && sprint < 5.0);
+}
+
+#[test]
+fn a_runner_has_less_drive_at_speed_and_can_still_brake() {
+    let mut runner = build_runner(14.0, 14.0, 9500);
+    let start = MovementEffort::accel_budget(&runner, 10, true);
+    let brake = MovementEffort::accel_budget(&runner, 10, false);
+    runner.velocity = Vector3::x() * runner.max_speed_with_condition_cached() * 0.85;
+    let moving = MovementEffort::accel_budget(&runner, 10, true);
+    assert!(moving > 0.0 && moving < start * 0.85);
+    assert_eq!(MovementEffort::accel_budget(&runner, 10, false), brake);
+}
+
+#[test]
+fn a_fast_runner_can_sustain_a_sprint_after_building_speed() {
+    let mut runner = build_runner(17.0, 17.0, 9800);
+    runner.skills.physical.pace = 19.0;
+    let max = runner.max_speed_with_condition_cached();
+    for _ in 0..100 {
+        runner.velocity =
+            MovementEffort::sprint_ramp(&runner, 10, Vector3::x() * max, max * 0.95, max, 1.0);
+    }
+    assert!(runner.velocity.x * 12.5 * 3.6 > 25.0);
+    assert!(runner.velocity.x <= max);
 }
 
 #[test]
@@ -175,16 +269,12 @@ fn higher_acceleration_reaches_top_speed_sooner() {
 
 #[test]
 fn standing_start_is_a_build_not_a_teleport() {
-    // Population-mean burst: 90% of top speed within 0.12–2.4 s (6–120
-    // AI ticks at 20 ms). Both edges matter: the low bound is the old
-    // instant-ramp defect (1–2 ticks), the high bound is a treacle
-    // engine. The dose currently sits at the fast end deliberately —
-    // the titration history lives on `ACCEL_PEAK_FLOOR_MS2`.
+    // At 20 ms per decision an average runner needs several strides.
     let mut avg = build_runner(12.0, 12.0, 9500);
     let t = ticks_to_speed(&mut avg, 0.90);
     assert!(
-        (6..=120).contains(&t),
-        "mean standing start should take 0.12–2.4 s to 90% top speed, got {t} AI ticks"
+        (30..=120).contains(&t),
+        "mean standing start should take 0.6–2.4 s to 90% top speed, got {t} AI ticks"
     );
 }
 
@@ -273,8 +363,8 @@ fn sprint_reversal_transits_brake_then_reaccelerates() {
     // speed to shed than to gain) but still resolves within ~3 s —
     // and takes more than a couple of ticks (the old twitch flip).
     assert!(
-        (8..=150).contains(&t),
-        "sprint reversal should take 0.16–3 s, got {t} AI ticks"
+        (50..=150).contains(&t),
+        "sprint reversal should take 1–3 s, got {t} AI ticks"
     );
 }
 

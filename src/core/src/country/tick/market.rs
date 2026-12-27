@@ -14,6 +14,9 @@ impl CountryTransferMarketTick {
         current_date: NaiveDate,
         world: WorldSnapshot<'_>,
     ) -> DeferredTransferOps {
+        if country.clubs.is_empty() {
+            return DeferredTransferOps::empty(country.id);
+        }
         let country_name = country.name.clone();
         let stage = PerformanceProfiler::stage_scope("country_transfer_market", 2)
             .labelled(|| country_name);

@@ -70,15 +70,12 @@ impl StateProcessingHandler for ForwardDribblingState {
         // ticks. Now we require two real pressers OR a long commit
         // window before abandoning the dribble.
         let close_defenders = ctx.players().opponents().nearby(24.0).count();
-        if close_defenders >= 2 {
-            return Some(StateChangeResult::with_forward_state(ForwardState::Passing));
-        }
-
-        // Only abandon dribbling for a pass when genuinely boxed in —
-        // opponent within 10u AND we've been dribbling long enough to
-        // commit to the decision (≥15 ticks). The old `has_space_to_dribble`
-        // (15u threshold) fired too eagerly against a single chaser.
-        if ctx.in_state_time >= 15 && ctx.players().opponents().nearby(10.0).next().is_some() {
+        let pinned = ctx.in_state_time >= 15 && ctx.players().opponents().exists(10.0);
+        // If the scan just failed, give him a chance to move into a
+        // new lane before asking for the same pass again.
+        if (close_defenders >= 2 || pinned)
+            && ctx.player().passing().find_best_pass_option().is_some()
+        {
             return Some(StateChangeResult::with_forward_state(ForwardState::Passing));
         }
 

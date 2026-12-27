@@ -51,7 +51,7 @@ impl KeeperRelease {
     /// the plan's directness moves it, and how far the stance does.
     const DIRECTNESS_NEUTRAL: f32 = 0.30;
     const DIRECTNESS_SPAN: f32 = 0.6;
-    const DIRECTNESS_STANCE: f32 = 0.6;
+    const DIRECTNESS_STANCE: f32 = 0.22;
 
     /// How long he keeps looking for the release he chose before he goes
     /// long, in AI ticks: three seconds for a side playing at no tempo,
@@ -193,9 +193,13 @@ impl KeeperRelease {
     /// directness, moved by how hard the side is chasing the match.
     pub fn directness(ctx: &StateProcessingContext) -> f32 {
         let team = ctx.team();
+        // When seeing out a lead avoid inviting a high press into
+        // our own box. With time to pick a pass keep the planned build-up.
+        let relief = team.game_management_intensity() * Self::press_pressure(ctx);
         let wanted = (Self::DIRECTNESS_NEUTRAL
             + Self::DIRECTNESS_SPAN * (team.coach().plan.directness - 0.5)
-            + Self::DIRECTNESS_STANCE * team.tactical().stance)
+            + Self::DIRECTNESS_STANCE * team.tactical().stance
+            + 0.55 * relief)
             .clamp(0.0, 1.0);
         // Patient build-up sides go long less often.
         let patience = team.build_up_patience().clamp(0.0, 1.0);

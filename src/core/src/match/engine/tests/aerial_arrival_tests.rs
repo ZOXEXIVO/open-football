@@ -8,6 +8,7 @@
 use super::goal_celebration_tests::squad;
 use crate::r#match::engine::ball::ball::{AerialDelivery, AerialOutcome};
 use crate::r#match::engine::result::Score;
+use crate::r#match::player::strategies::players::{ShotSkillInputs, ShotSkillProfile, ShotType};
 use crate::r#match::{
     MatchContext, MatchField, MatchPlayerCollection, PlayerSide, events::EventCollection,
 };
@@ -15,6 +16,41 @@ use nalgebra::Vector3;
 
 const KICKOFF_MS: u64 = 10 * 60 * 1000;
 const DRIFT: Vector3<f32> = Vector3::new(0.12, 0.0, -0.02);
+
+#[test]
+fn heading_a_delivery_does_not_inherit_the_power_of_a_shot_with_the_foot() {
+    let (field, _, id) = delivery(0.0, 2.4);
+    let player = field.get_player(id).unwrap();
+    let profile = |shot_type| {
+        ShotSkillProfile::from_player(
+            player,
+            &ShotSkillInputs {
+                distance: 80.0,
+                minute: 10,
+                condition_pct: 1.0,
+                pressure_count_5u: 0,
+                pressure_count_10u: 0,
+                shot_clarity: 1.0,
+                has_clear_shot: true,
+                gk_distance: None,
+                is_sprinting_or_recent_sprint: false,
+                shot_type,
+            },
+        )
+    };
+    let foot = profile(ShotType::FootOpenPlay);
+    assert!(foot.launch_pace(1.7) < foot.launch_pace(2.0));
+    assert!(foot.launch_pace(2.0) < 3.2);
+    for kind in [ShotType::Header, ShotType::SetPieceHeader] {
+        let mut header = profile(kind);
+        assert!(header.launch_pace(2.0) < foot.launch_pace(2.0));
+        assert_eq!(header.launch_pace(1.4), header.launch_pace(2.0));
+        header.execution_skill = 0.25;
+        let glance = header.launch_pace(1.7);
+        header.execution_skill = 0.85;
+        assert!(header.launch_pace(1.7) > glance);
+    }
+}
 
 /// A delivery the contest has given a left-side forward, dropping at
 /// `height` m with the forward `gap` units from it. Everyone else is far

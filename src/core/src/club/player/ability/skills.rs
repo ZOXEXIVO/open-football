@@ -263,7 +263,7 @@ impl PlayerSkills {
     /// otherwise produce 25+ m/s GK lateral movement.
     ///   Dive:      0.85–1.20× → one push, 4.5–6.5 m/s under the body
     ///   Explosive: 0.95–1.25× → the set, the punch, the standing leap
-    ///   Active:    0.85–1.5× → typical GK chase speed
+    ///   Active:    1.0× → running to meet the ball
     ///   Positioning: 0.75–1.0× → tracking play, reading the game
     ///   Casual:    0.65× → idle/recovery
     pub fn goalkeeper_max_speed(
@@ -307,7 +307,10 @@ impl PlayerSkills {
             // `KeeperSetPosition` good enough that he does not need to
             // sprint, which is a positioning problem, not a speed one.
             GoalkeeperSpeedContext::Explosive => 1.0 + agility * 0.5 + acceleration * 0.5,
-            GoalkeeperSpeedContext::Active => 0.85 + agility * 0.4 + acceleration * 0.25,
+            // Running to meet a through ball or recover the angle uses
+            // the same conditioned top speed as any other run. Agility
+            // and acceleration already determine the keeper's steps.
+            GoalkeeperSpeedContext::Active => 1.0,
             GoalkeeperSpeedContext::Positioning => 0.75 + agility * 0.25,
             GoalkeeperSpeedContext::Casual => 0.65,
             GoalkeeperSpeedContext::Grounded => {
@@ -588,6 +591,19 @@ impl Goalkeeping {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_keeper_cannot_outrun_his_pace_when_chasing_a_through_ball() {
+        let mut skills = PlayerSkills::default();
+        skills.physical.pace = 14.0;
+        skills.physical.agility = 19.0;
+        skills.physical.acceleration = 18.0;
+        for condition in [4800, 9800] {
+            let running = skills.goalkeeper_max_speed(condition, GoalkeeperSpeedContext::Active);
+            assert_eq!(running, skills.max_speed_with_condition(condition));
+            assert!(skills.goalkeeper_max_speed(condition, GoalkeeperSpeedContext::Dive) > running);
+        }
+    }
 
     #[test]
     fn test_technical_average() {

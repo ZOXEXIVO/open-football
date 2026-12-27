@@ -88,8 +88,26 @@ pub(super) fn everybody_at(level: f32) -> PlayerSkills {
 }
 
 pub(super) fn squad_with(team_id: u32, base_id: u32, skills: PlayerSkills) -> MatchSquad {
+    squad_for(
+        team_id,
+        base_id,
+        skills,
+        MatchTacticType::T4231,
+        &T4231,
+        false,
+    )
+}
+
+pub(super) fn squad_for(
+    team_id: u32,
+    base_id: u32,
+    skills: PlayerSkills,
+    tactic: MatchTacticType,
+    positions: &[PlayerPositionType],
+    reserve: bool,
+) -> MatchSquad {
     let birth = NaiveDate::from_ymd_opt(1998, 5, 1).unwrap();
-    let main_squad = T4231
+    let main_squad = positions
         .iter()
         .enumerate()
         .map(|(index, position)| {
@@ -117,14 +135,14 @@ pub(super) fn squad_with(team_id: u32, base_id: u32, skills: PlayerSkills) -> Ma
                 .player_attributes(attributes)
                 .build()
                 .unwrap();
-            MatchPlayer::from_player(team_id, &player, *position, false, None)
+            MatchPlayer::from_player(team_id, &player, *position, reserve, None)
         })
         .collect();
 
     MatchSquad {
         team_id,
         team_name: format!("Team{team_id}"),
-        tactics: Tactics::new(MatchTacticType::T4231),
+        tactics: Tactics::new(tactic),
         main_squad,
         substitutes: vec![],
         captain_id: None,

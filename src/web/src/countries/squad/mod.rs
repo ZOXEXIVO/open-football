@@ -41,6 +41,7 @@ pub struct CountrySquadTemplate {
     pub active_tab: &'static str,
     pub country_slug: String,
     pub team_suffix: &'static str,
+    pub has_leagues: bool,
     /// Players for the single national-team level shown on this page.
     pub players: Vec<NationalSquadPlayerDto>,
     /// i18n key for the squad panel title — "squad" (senior) or
@@ -52,7 +53,7 @@ pub struct CountrySquadTemplate {
 }
 
 pub struct NationalSquadPlayerDto {
-    pub slug: String,
+    pub slug: Option<String>,
     pub first_name: String,
     pub last_name: String,
     pub position: String,
@@ -184,6 +185,7 @@ impl CountrySquadPage {
             lang: route_params.lang.clone(),
             i18n,
             active_tab: "squad",
+            has_leagues: country.has_domestic_leagues(),
             country_slug: route_params.country_slug.clone(),
             team_suffix,
             players,
@@ -244,7 +246,7 @@ impl SquadRows {
         let (apps, goals) = Self::caps_goals(player, is_u21);
 
         Some(NationalSquadPlayerDto {
-            slug: player.slug(),
+            slug: Some(player.slug()),
             first_name: player.full_name.display_first_name().to_string(),
             last_name: player.full_name.display_last_name().to_string(),
             position: player.positions.display_positions_compact(),
@@ -273,7 +275,7 @@ impl SquadRows {
 
         let stars = PotentialStarsView::public(player, now);
         NationalSquadPlayerDto {
-            slug: player.slug(),
+            slug: None,
             first_name: player.full_name.display_first_name().to_string(),
             last_name: player.full_name.display_last_name().to_string(),
             position: player.positions.display_positions_compact(),

@@ -1,4 +1,3 @@
-use crate::PlayerFieldPositionGroup;
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::onball_diag::{Exit, OnBallDiag};
 use crate::r#match::midfielders::states::shared::{
@@ -22,6 +21,7 @@ use crate::r#match::player::strategies::shared::players::ops::forward_shot_decis
 use crate::r#match::player::strategies::shared::players::ops::forward_shot_decision::mid_run_diag::MID_SHOOT_FIRED;
 use crate::r#match::player::strategies::shared::players::ops::midfielder_skill::MidfielderSkillProfile;
 use crate::r#match::player::strategies::shared::players::ops::skill_composites as sc;
+use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{
     ConditionContext, MatchContext, MatchPlayerLite, PassEvaluator, StateChangeResult,
     StateProcessingContext, StateProcessingHandler, SteeringBehavior,
@@ -31,7 +31,6 @@ use crate::mid_run_diag::WideDiag;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
 use std::env::var;
-use std::f32::consts::TAU;
 
 /// **The arriving runner's shot, as a licence rather than a rule.**
 ///
@@ -1514,7 +1513,11 @@ impl MidfielderRunningState {
                 bar,
             )
         };
-        if goal_dist > POINT_BLANK_DISTANCE && goal_dist < field_width * 0.85 && carry_urge > bar {
+        if goal_dist > POINT_BLANK_DISTANCE
+            && goal_dist < field_width * 0.85
+            && carry_urge > bar
+            && !Self::pressed_in_stride(ctx)
+        {
             OnBallDiag::record(Exit::Carry);
             return CarryOutcome { stop: true, outlet };
         }
@@ -1662,9 +1665,11 @@ impl MidfielderRunningState {
         lane: &LaneAhead,
     ) -> Option<StateChangeResult> {
         // A side keeping the ball plays it back to its defenders.
-        if ctx.team().prefers_keeping_the_ball()
+        if ctx.team().prioritises_recycling()
             && ctx.ball().has_stable_possession()
-            && let Some(safe_target) = self.find_safe_backward_pass(ctx)
+            && lane.openness < 0.5
+            && !ctx.team().counter_window()
+            && let Some(safe_target) = ctx.player().passing().recycling_target()
         {
             OnBallDiag::record(Exit::TempoBackPass);
             return Some(StateChangeResult::with_midfielder_state_and_event(
@@ -1792,8 +1797,7 @@ impl MidfielderRunningState {
         None
     }
 
-    /// How the man on the ball carries it: unhurried and swaying while his
-    /// side is keeping the ball, driving forward otherwise.
+    /// A midfielder can wait for an opening when the way ahead is blocked.
     pub(crate) fn carry(&self, ctx: &StateProcessingContext) -> Vector3<f32> {
         if self.should_retain_possession(ctx) {
             self.calculate_possession_retention_movement(ctx)
@@ -1807,6 +1811,28 @@ impl MidfielderRunningState {
         ctx: &StateProcessingContext<'a>,
     ) -> Option<(MatchPlayerLite, &'static str)> {
         PassEvaluator::find_best_pass_option(ctx, 300.0)
+    }
+
+    /// A clear path ahead does not rule out a challenger at his shoulder.
+    /// After the first touch and a few strides, let him scan for an outlet
+    /// if the opponent is matching his run inside tackling distance.
+    pub(crate) fn pressed_in_stride(ctx: &StateProcessingContext) -> bool {
+        let ticks = ctx.tick_context.ball.control_ticks;
+        let composure = (ctx.player.skills.mental.composure / 20.0).clamp(0.0, 1.0);
+        if ticks <= ReleaseClock::shield_ticks(composure) + TICKS_PER_SECOND as u32 {
+            return false;
+        }
+        let run = ctx.player.velocity;
+        let pace_sq = run.norm_squared();
+        pace_sq > 0.12_f32.powi(2)
+            && ctx
+                .tick_context
+                .grid
+                .opponents(ctx.player.id, TackleEngagement::CONTACT)
+                .any(|(id, _)| {
+                    let other = ctx.tick_context.positions.players.velocity(id);
+                    other.dot(&run) >= 0.9 * pace_sq
+                })
     }
 
     /// Where a carrier actually runs.
@@ -1832,10 +1858,9 @@ impl MidfielderRunningState {
             FlankPlay::carry_aim(ctx, lane.openness).unwrap_or_else(|| CarryHeading::aim(ctx));
         let to_goal = (goal_pos - player_pos).normalize();
 
-        // Smooth sinusoidal lateral sway instead of binary flip
-        let phase = (ctx.in_state_time as f32) * TAU / 60.0;
-        let sway = phase.sin() * 0.2;
-        let mut lateral = Vector3::new(-to_goal.y * sway, to_goal.x * sway, 0.0);
+        // Let the lane and the nearest defender dictate the change of
+        // direction. A fixed wobble kept even an unopposed run weaving.
+        let mut lateral = Vector3::zeros();
         let mut forward = 1.0f32;
         if let Some(nearest_id) = lane.nearest_id {
             // 0.85, not 1.35: letting the forward component go NEGATIVE
@@ -2217,12 +2242,12 @@ impl MidfielderRunningState {
         Some(best_teammate.0)
     }
 
-    /// POSSESSION RETENTION: Determine if team should retain possession rather than
-    /// attack directly. True when team is comfortable (not losing), in own/mid third,
-    /// and not under heavy pressure.
+    /// A deficit alone does not force the carrier up a closed lane.
+    /// The coach can still call for a direct attack late in the match.
     fn should_retain_possession(&self, ctx: &StateProcessingContext) -> bool {
-        // Never retain if losing
-        if ctx.team().is_loosing() {
+        if ctx.team().counter_window()
+            || (ctx.context.is_running_out() && ctx.team().tactical().stance > 0.6)
+        {
             return false;
         }
 
@@ -2258,27 +2283,24 @@ impl MidfielderRunningState {
         let field_height = ctx.context.field_size.height as f32;
 
         // Move laterally rather than directly toward goal
-        // Wider sinusoidal sway with slower forward progress
-        let to_goal = (goal_pos - player_pos).normalize();
-        let phase = (ctx.in_state_time as f32) * TAU / 100.0; // Slower period
-        let sway = phase.sin() * 0.5; // Wider lateral sway
-        let lateral = Vector3::new(-to_goal.y * sway, to_goal.x * sway, 0.0);
-
-        // Move toward a midfield position rather than directly at goal
-        // Blend between lateral movement and slight forward progress
-        let mid_y = if player_pos.y < field_height / 2.0 {
-            field_height * 0.35
-        } else {
-            field_height * 0.65
-        };
-        let retention_target = Vector3::new(
-            player_pos.x + to_goal.x * 15.0, // Slow forward drift
-            mid_y,
-            0.0,
-        );
-
-        let blended_target =
-            player_pos + (retention_target - player_pos).normalize() * 20.0 + lateral * 10.0;
+        // Open a passing angle away from the nearest pressure. Keep a
+        // small forward component and come infield near the touchline.
+        let forward = (goal_pos - player_pos)
+            .try_normalize(0.01)
+            .unwrap_or_default();
+        let lateral = Vector3::new(-forward.y, forward.x, 0.0);
+        let away = ctx
+            .players()
+            .opponents()
+            .nearby(48.0)
+            .map(|man| player_pos - man.position)
+            .min_by(|a, b| a.norm_squared().total_cmp(&b.norm_squared()))
+            .map_or(0.0, |gap| {
+                let pressure = (1.0 - gap.norm() / 48.0).clamp(0.0, 1.0);
+                gap.dot(&lateral).clamp(-8.0, 8.0) * pressure
+            });
+        let mut blended_target = player_pos + forward * 16.0 + lateral * (away * 2.0);
+        blended_target.y = blended_target.y.clamp(12.0, field_height - 12.0);
 
         SteeringBehavior::Arrive {
             target: blended_target,
@@ -2421,63 +2443,6 @@ impl MidfielderRunningState {
 
         // If 3 or more players nearby (congestion), need to clear
         total_nearby >= 3
-    }
-
-    /// Find a safe backward/lateral pass target for tempo control.
-    /// Prefers defenders and GK when coach says to slow down.
-    fn find_safe_backward_pass(&self, ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
-        let player_pos = ctx.player.position;
-        let own_goal = ctx.ball().direction_to_own_goal();
-
-        let mut best: Option<(MatchPlayerLite, f32)> = None;
-
-        for teammate in ctx.players().teammates().nearby(250.0) {
-            let dist = (teammate.position - player_pos).magnitude();
-            if dist < 15.0 {
-                continue;
-            }
-
-            let Some(odds) = ctx.player().clear_pass(teammate.id) else {
-                continue;
-            };
-
-            let opp_near = ctx.tick_context.grid.opponents(teammate.id, 12.0).count();
-            if opp_near >= 2 {
-                continue;
-            }
-
-            let group = teammate.tactical_positions.position_group();
-            let mut score = 0.0f32;
-
-            match group {
-                PlayerFieldPositionGroup::Goalkeeper => score += 45.0,
-                PlayerFieldPositionGroup::Defender => score += 35.0,
-                PlayerFieldPositionGroup::Midfielder => score += 10.0,
-                _ => {}
-            }
-
-            // Prefer players closer to own goal (backward direction)
-            let teammate_to_own = (own_goal - teammate.position).magnitude();
-            let self_to_own = (own_goal - player_pos).magnitude();
-            if teammate_to_own < self_to_own {
-                score += 20.0;
-            }
-
-            if opp_near == 0 {
-                score += 15.0;
-            }
-            let score = odds.price(score);
-
-            if let Some((_, best_score)) = &best {
-                if score > *best_score {
-                    best = Some((teammate, score));
-                }
-            } else {
-                best = Some((teammate, score));
-            }
-        }
-
-        best.map(|(t, _)| t)
     }
 }
 

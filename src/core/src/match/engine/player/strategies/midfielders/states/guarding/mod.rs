@@ -115,6 +115,14 @@ impl StateProcessingHandler for MidfielderGuardingState {
         // He moves with his man, faster only by what closing the gap needs,
         // and never faster than he can.
         if !MatchContext::midfielder_mark_pace_off() {
+            if in_own_area && !man.has_ball(ctx) {
+                return Some(StationKeeping::track_runner(
+                    ctx,
+                    minute,
+                    man.velocity(ctx),
+                    desired - ctx.player.position,
+                ));
+            }
             let hold = StationKeeping::hold(man.velocity(ctx), desired - ctx.player.position);
             let top = ctx.player.max_speed_with_condition_cached();
             return Some(hold.cap_magnitude(top));

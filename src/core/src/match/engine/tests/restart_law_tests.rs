@@ -261,6 +261,22 @@ fn home_ahead_late(context: &mut MatchContext, protecting: f32) {
     context.rng = MatchRng::from_seed(0x7_1AE);
 }
 
+#[test]
+fn the_chasing_side_hurries_its_restarts_late() {
+    let (field, mut context) = kickoff();
+    let away = field.away_team_id;
+    home_ahead_late(&mut context, 1.0);
+    let late = context.restart_hurry(away);
+    assert!(late > 0.6);
+    assert_eq!(context.restart_hurry(field.home_team_id), 0.0);
+    context.total_match_time = 60 * 60_000;
+    assert!(context.restart_hurry(away) < 0.1);
+    context.total_match_time = 92 * 60_000;
+    assert_eq!(context.restart_hurry(away), 1.0);
+    context.score.increment_away_goals();
+    assert_eq!(context.restart_hurry(away), 0.0);
+}
+
 fn home_throw_in_ready(field: &mut MatchField, context: &MatchContext) -> u32 {
     let taker = field
         .players
@@ -292,6 +308,44 @@ fn home_throw_in_ready(field: &mut MatchField, context: &MatchContext) -> u32 {
         quiet: RestartQuiet::default(),
     });
     taker
+}
+
+#[test]
+fn a_rushed_restart_still_allows_for_the_wall_and_the_referee() {
+    let (mut field, context) = kickoff();
+    home_throw_in_ready(&mut field, &context);
+    let mut setup = field.ball.awaiting_restart.unwrap();
+    let mut fraction = |origin| {
+        setup.origin = origin;
+        setup.routine_ticks(1.0) as f32 / setup.routine_ticks(0.0) as f32
+    };
+    let throw = fraction(PassOriginRestart::ThrowIn);
+    let free_kick = fraction(PassOriginRestart::DirectFreeKick);
+    let penalty = fraction(PassOriginRestart::Penalty);
+    assert!(throw >= 0.5 && throw < free_kick);
+    assert!(free_kick < penalty && penalty < 1.0);
+}
+
+#[test]
+fn a_cautious_team_stops_delaying_the_moment_it_concedes_the_equaliser() {
+    let (field, mut context) = kickoff();
+    let wait = |ctx: &MatchContext| {
+        ctx.time_wasting_delay_ms(field.home_team_id, 10.0, TimeWastingRestart::ThrowIn)
+    };
+    home_ahead_late(&mut context, 0.25);
+    let late = wait(&context);
+    context.total_match_time = 55 * 60_000;
+    let early = wait(&context);
+    assert!(early > 0 && early < late);
+    context.total_match_time = 30 * 60_000;
+    assert_eq!(wait(&context), 0);
+
+    context.total_match_time = 87 * 60_000;
+    context.score.increment_away_goals();
+    assert_eq!(wait(&context), 0);
+    context.score.increment_away_goals();
+    assert_eq!(wait(&context), 0);
+    assert!(context.restart_hurry(field.home_team_id) > 0.0);
 }
 
 #[test]
@@ -420,6 +474,9 @@ fn a_keeper_past_the_count_concedes_a_corner_to_the_other_side() {
 fn an_arm_at_shoulder_height_is_likelier_and_a_good_reader_keeps_it_in() {
     let at_arm = Ball::handball_chance(1.3, 10.0);
     let at_feet = Ball::handball_chance(0.2, 10.0);
+    let crouching = Ball::handball_chance(0.7, 10.0);
+    assert_eq!(at_feet, 0.0);
+    assert!(at_arm > crouching && crouching > at_feet);
     assert!(at_arm > at_feet * 4.0);
     assert!(Ball::handball_chance(1.3, 18.0) < Ball::handball_chance(1.3, 4.0));
 }

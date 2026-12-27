@@ -74,7 +74,7 @@ The viewer SHALL enter first person on a completed right-click on a visible play
 - **AND** a later release cannot complete the canceled click
 
 ### Requirement: First-person framing follows the player's eyes
-The viewer SHALL place the camera at the selected player's animated eye level, look in the direction the player's head faces, and keep the horizon level. The player's own figure, name, state label and focus ring SHALL stay out of this view. The camera SHALL preserve the replay's player and ball motion, timing and outcome.
+The viewer SHALL place the camera at the selected player's animated eye level, look in the direction the player's head faces, and keep the horizon level. The player's own figure, name, state label and focus ring SHALL stay out of this view. From the first frame in first person, the viewer SHALL hide floating surname labels for every player on both teams. Shirt lettering, names in match panels and optional debug state labels for other players SHALL retain their usual visibility. The camera SHALL preserve the replay's player and ball motion, timing and outcome.
 
 #### Scenario: A defender backpedals and turns
 - **WHEN** a defender retreats facing the play and then looks to one side
@@ -91,14 +91,29 @@ The viewer SHALL place the camera at the selected player's animated eye level, l
 - **THEN** both appear from the player's perspective with the usual lighting and shadows
 - **AND** the viewer can still pick that other player and operate the playback controls
 
+#### Scenario: Enter player POV with both teams in view
+- **WHEN** the viewer enters first person with a teammate and an opponent in sight
+- **THEN** neither player has a floating surname, even on the first frame
+- **AND** their printed shirt names and numbers remain visible where the shirts are in view
+
+#### Scenario: Switch directly between players
+- **WHEN** the viewer right-clicks another player while already in first person
+- **THEN** the previous player can be seen and selected again when in view
+- **AND** no floating surname appears for any player during or after the switch
+
+#### Scenario: Show debug states in first person
+- **WHEN** debug state labels are enabled and a visible teammate or opponent has a recorded state
+- **THEN** the state still appears without a floating surname
+
 #### Scenario: Pause, zoom and resume
 - **WHEN** the viewer enters first person while paused or pauses, waits for data or reaches full time in first person
 - **THEN** the viewpoint holds still with the player until the replay advances or the viewer changes the camera
 - **AND** wheel or pinch zoom adjusts the field of view within limits while keeping the same eye position and direction
+- **AND** floating surnames stay hidden without requiring playback to advance
 
 #### Scenario: Seek or cross a clip boundary
 - **WHEN** playback jumps to another time where the selected player is present
-- **THEN** the first picture at the destination uses that player's pose at the new time without sweeping across the gap
+- **THEN** the first picture at the destination uses that player's pose at the new time without sweeping across the gap or showing floating surnames
 - **AND** the existing transition for a jump between clips still plays
 
 #### Scenario: An automatic shot would take the camera
@@ -106,16 +121,17 @@ The viewer SHALL place the camera at the selected player's animated eye level, l
 - **THEN** the opening line-up yields on selection and automatic shots leave the selected player's view in control
 
 ### Requirement: Leaving a first-person view
-The viewer SHALL release first person when the viewer chooses another camera or the selected player is no longer present. Every released player still in play SHALL immediately return to normal drawing, labeling and selection eligibility.
+The viewer SHALL release first person when the viewer chooses another camera or the selected player is no longer present. Every released player still in play SHALL immediately return to normal drawing and selection eligibility. The first frame outside first person SHALL restore the destination camera's usual labels for all eligible players, even while paused.
 
 #### Scenario: Return to the broadcast
 - **WHEN** the viewer presses Escape, left-clicks or taps empty grass, or activates camera reset in first person
 - **THEN** the camera returns to the broadcast with no player selected
+- **AND** the usual floating surnames return immediately, even if playback is paused
 - **AND** reset also restores the default orbit and zoom
 
 #### Scenario: Resume external follow
 - **WHEN** the viewer left-clicks or taps another visible player while in first person
-- **THEN** the external camera follows the newly selected player with the blue ring
+- **THEN** the external camera follows the newly selected player with the blue ring and the usual floating surnames
 
 #### Scenario: Take manual control
 - **WHEN** the viewer starts an orbit drag or uses a flight control while in first person
@@ -124,6 +140,7 @@ The viewer SHALL release first person when the viewer chooses another camera or 
 #### Scenario: The selected player goes off
 - **WHEN** a substitution, dismissal or playback jump leaves the selected player absent
 - **THEN** the camera returns to automatic broadcast coverage without inheriting a replacement player's viewpoint or retaining the old selection
+- **AND** the usual surname labels return for eligible players still on the pitch
 
 ### Requirement: Substitution camera sequence
 The viewer SHALL show a dedicated close-up camera sequence for a substitution: the incoming player(s)' faces, then a swing to view their names on their backs, then their run onto the pitch, before returning to the broadcast shot.

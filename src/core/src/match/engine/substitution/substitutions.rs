@@ -965,17 +965,7 @@ impl Substitutions {
         }
         // A side ahead late takes its time coming off, and the restart
         // waits for it.
-        if dawdle > 0
-            && let Some(restart) = field.ball.awaiting_restart.as_mut()
-        {
-            restart.hold_until(
-                DeadTime::Delay,
-                context.current_tick() + dawdle / MATCH_TIME_INCREMENT_MS,
-            );
-            context
-                .time_wasting
-                .note_delay(team_id == field.home_team_id, dawdle);
-        }
+        Self::allow_for_change(field, context, team_id, dawdle);
         context.players.remove_player(player_out_id);
         // Active XI changed — invalidate cached per-team skill
         // composites so the next tactical refresh re-walks the
@@ -1027,6 +1017,39 @@ impl Substitutions {
         }
 
         true
+    }
+
+    /// The camera leaves the substitute after his first strides. The
+    /// restart still needs the referee's signal. Concurrent changes share
+    /// one stoppage, including any time already spent on a booking.
+    fn allow_for_change(
+        field: &mut MatchField,
+        context: &mut MatchContext,
+        team_id: u32,
+        dawdle: u64,
+    ) {
+        let Some(restart) = field.ball.awaiting_restart.as_mut() else {
+            return;
+        };
+        if context.substitution_windows.at_interval() {
+            return;
+        }
+        let hurry = context.restart_hurry(team_id);
+        let routine = (24_000.0 - 10_000.0 * hurry) as u64;
+        let until = context.current_tick() + (routine + dawdle) / MATCH_TIME_INCREMENT_MS;
+        if restart.hold.is_none_or(|hold| until > hold.until_tick) {
+            let reason = if dawdle > 0 {
+                DeadTime::Delay
+            } else {
+                DeadTime::Substitution
+            };
+            restart.hold_until(reason, until);
+        }
+        if dawdle > 0 {
+            context
+                .time_wasting
+                .note_delay(team_id == field.home_team_id, dawdle);
+        }
     }
 
     /// Position-fit score in [0.0, 1.0] for putting `sub` into the slot
@@ -2589,6 +2612,42 @@ mod tests {
         assert_eq!(choose(0, false, false, 5, true), Some(232));
         assert_eq!(choose(2, false, true, 5, false), None);
         assert_eq!(choose(2, false, false, 0, false), None);
+    }
+
+    #[test]
+    fn a_double_change_shares_the_stoppage_and_respects_treatment() {
+        use crate::r#match::engine::ball::ball::{AwaitedRestart, PassOriginRestart, RestartQuiet};
+        let (mut field, mut context) = make_match_context(1, 1, 66 * 60_000);
+        let now = context.current_tick();
+        field.ball.awaiting_restart = Some(AwaitedRestart {
+            taker_id: 109,
+            spot: Vector3::zeros(),
+            take_from: None,
+            settled: true,
+            carrying: false,
+            origin: PassOriginRestart::DirectFreeKick,
+            awarded_tick: now,
+            patience_ticks: AwaitedRestart::PATIENCE_TICKS,
+            settled_tick: None,
+            hold: None,
+            quiet: RestartQuiet::default(),
+        });
+        Substitutions::allow_for_change(&mut field, &mut context, 1, 0);
+        let first = field.ball.awaiting_restart.as_ref().unwrap().hold.unwrap();
+        assert!(first.until_tick >= now + 1400);
+        Substitutions::allow_for_change(&mut field, &mut context, 1, 0);
+        let restart = field.ball.awaiting_restart.as_mut().unwrap();
+        assert_eq!(restart.hold.unwrap().until_tick, first.until_tick);
+        restart.hold_until(DeadTime::Treatment, now + 6000);
+        Substitutions::allow_for_change(&mut field, &mut context, 1, 0);
+        assert!(
+            field
+                .ball
+                .awaiting_restart
+                .as_ref()
+                .unwrap()
+                .is_held(now + 5999)
+        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::diagnostics::keeper_census::KeeperCensus;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::transition::TransitionSource;
-use crate::r#match::{MatchField, PlayerSide};
+use crate::r#match::{MatchField, MatchTally, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::{KeeperGatherDiag, KeeperPairDiag};
 
@@ -56,6 +56,49 @@ fn every_keeper_state_has_its_own_slot_and_name_in_every_table() {
         KeeperCensus::slot_name(KeeperCensus::SLOTS - 1),
         "not a keeper state"
     );
+}
+
+#[test]
+fn landing_a_split_step_before_takeoff_is_not_a_second_save() {
+    let mut field = MatchField::new(840, 545, squad(1, 100), squad(2, 200));
+    let mut census = KeeperCensus::default();
+    let i = field
+        .players
+        .iter()
+        .position(|p| p.tactical_position.current_position.is_goalkeeper())
+        .unwrap();
+    let change = |field: &mut MatchField, state| {
+        field.players[i].transition_to(PlayerState::Goalkeeper(state), TransitionSource::Handler);
+    };
+    field.ball.current_owner = None;
+    change(&mut field, GoalkeeperState::Diving);
+    let mut tick = 0;
+    for hop in [true, false] {
+        if hop {
+            field.players[i].hop(0.05);
+        } else {
+            field.players[i].leap(0.5);
+        }
+        loop {
+            field.players[i].move_to();
+            tick += 1;
+            census.sample(&field, tick);
+            if !field.players[i].is_airborne() {
+                break;
+            }
+        }
+    }
+    change(&mut field, GoalkeeperState::GettingUp);
+    for _ in 0..80 {
+        tick += 1;
+        census.sample(&field, tick);
+    }
+    change(&mut field, GoalkeeperState::Standing);
+    census.sample(&field, tick + 1);
+    let mut tally = MatchTally::default();
+    census.finish(&mut tally);
+    assert_eq!(tally.keeper_ground.spells, 1);
+    assert_eq!(tally.keeper_ground.ticks, 80);
 }
 
 #[test]

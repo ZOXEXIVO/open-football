@@ -1,4 +1,6 @@
+use crate::PlayerFieldPositionGroup;
 use crate::r#match::engine::ball::ball::OffsideLine;
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::{MatchPlayerLite, PassEvaluator, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
 use std::cmp::Ordering;
@@ -27,10 +29,74 @@ impl<'p> PassingOperationsImpl<'p> {
         self.is_forward_pass(&self.ctx.player.position, &teammate.position)
     }
 
-    /// What the passer saw as the runner started. A quick player may
-    /// cross the line between that look and the kick. The referee still
-    /// uses the positions at contact, including the ball itself.
-    pub fn looks_onside(&self, runner: &MatchPlayerLite) -> bool {
+    /// Where the pass would cross our line if the keeper missed his touch.
+    /// Allow a metre outside the post for the passer's error.
+    fn through_own_goal(from: Vector3<f32>, to: Vector3<f32>, goal: Vector3<f32>) -> bool {
+        let dx = to.x - from.x;
+        if dx.abs() < 1e-3 || dx * (goal.x - to.x) < 0.0 {
+            return false;
+        }
+        let line_y = from.y + (goal.x - from.x) * (to.y - from.y) / dx;
+        (line_y - goal.y).abs() <= GOAL_WIDTH + 8.0
+    }
+
+    /// A deliberate reset can wait for an angle. Emergency passes and
+    /// clearances still have the option of using a central keeper.
+    pub fn recycling_target(&self) -> Option<MatchPlayerLite> {
+        let ctx = self.ctx;
+        let from = ctx.player.position;
+        let goal = ctx.ball().direction_to_own_goal();
+        let defender = ctx.player.tactical_position.current_position.is_defender();
+        let mut best: Option<(MatchPlayerLite, f32)> = None;
+        for teammate in ctx.players().teammates().nearby(250.0) {
+            let to = teammate.position;
+            if (to - from).magnitude() < 15.0 {
+                continue;
+            }
+            let group = teammate.tactical_positions.position_group();
+            if group == PlayerFieldPositionGroup::Goalkeeper
+                && (Self::through_own_goal(from, to, goal)
+                    || ctx
+                        .tick_context
+                        .grid
+                        .opponents(teammate.id, 40.0)
+                        .next()
+                        .is_some())
+            {
+                continue;
+            }
+            let Some(odds) = ctx.player().clear_pass(teammate.id) else {
+                continue;
+            };
+            let nearby = ctx.tick_context.grid.opponents(teammate.id, 12.0).count();
+            if nearby >= 2 {
+                continue;
+            }
+            let mut score = match group {
+                PlayerFieldPositionGroup::Goalkeeper if defender => 50.0,
+                PlayerFieldPositionGroup::Goalkeeper => 45.0,
+                PlayerFieldPositionGroup::Defender => 35.0,
+                PlayerFieldPositionGroup::Midfielder if defender => 15.0,
+                PlayerFieldPositionGroup::Midfielder => 10.0,
+                _ => 0.0,
+            };
+            if (goal - to).norm_squared() < (goal - from).norm_squared() {
+                score += 20.0;
+            }
+            if nearby == 0 {
+                score += 15.0;
+            }
+            let score = odds.price(score);
+            if best.is_none_or(|(_, top)| score > top) {
+                best = Some((teammate, score));
+            }
+        }
+        best.map(|(teammate, _)| teammate)
+    }
+
+    /// Read once per pass scan. A restart can exempt the receiver and
+    /// the second-last opponent cannot set a line in the passer's own half.
+    pub(crate) fn offside_line(&self, side: PlayerSide) -> Option<f32> {
         let ctx = self.ctx;
         if ctx
             .tick_context
@@ -38,23 +104,55 @@ impl<'p> PassingOperationsImpl<'p> {
             .pass_origin_restart
             .is_offside_exempt()
         {
-            return true;
+            return None;
         }
-        let Some(side) = ctx.player.side else {
-            return false;
-        };
-        let Some(line) = OffsideLine::for_run(
+        OffsideLine::for_run(
             ctx.players().opponents().all().map(|p| p.position.x),
             side,
             ctx.context.field_size.width as f32 * 0.5,
-        ) else {
-            return true;
+        )
+    }
+
+    pub fn looks_onside(&self, runner: &MatchPlayerLite) -> bool {
+        let Some(side) = self.ctx.player.side else {
+            return false;
         };
-        let vision = (ctx.player.skills.mental.vision / 20.0).clamp(0.0, 1.0);
+        self.onside_weight(runner, side, self.offside_line(side)) > Self::LAST_RESORT
+    }
+
+    /// Keep a visibly offside player as a last resort if every other
+    /// outlet is closed.
+    const LAST_RESORT: f32 = 0.02;
+
+    /// A fast runner can break the line between the passer's last look
+    /// and the strike. A later break leaves more of that window onside.
+    /// The referee still sees the positions at contact.
+    pub(crate) fn onside_weight(
+        &self,
+        runner: &MatchPlayerLite,
+        side: PlayerSide,
+        line: Option<f32>,
+    ) -> f32 {
+        let Some(line) = line else {
+            return 1.0;
+        };
+        let ctx = self.ctx;
+        let ball_x = ctx.tick_context.positions.ball.position.x;
+        let x = runner.position.x;
+        if !OffsideLine::is_beyond(side, x, ball_x, line) {
+            return 1.0;
+        }
         let run = ctx.tick_context.positions.players.velocity(runner.id).x;
-        let advance = (run * side.forward_dir_x()).max(0.0) * (8.0 + 20.0 * (1.0 - vision));
-        let seen = runner.position.x - advance * side.forward_dir_x();
-        !OffsideLine::is_beyond(side, seen, ctx.tick_context.positions.ball.position.x, line)
+        let pace = run * side.forward_dir_x();
+        if pace <= 0.0 {
+            return Self::LAST_RESORT;
+        }
+        let vision = (ctx.player.skills.mental.vision / 20.0).clamp(0.0, 1.0);
+        let advance = pace * (8.0 + 20.0 * (1.0 - vision));
+        let limit = OffsideLine::onside_x(side, x, ball_x, line);
+        let beyond = (x - limit).abs() - OffsideLine::TOLERANCE;
+        let early = (1.0 - beyond / advance).clamp(0.0, 1.0);
+        Self::LAST_RESORT + (1.0 - Self::LAST_RESORT) * early.powi(2)
     }
 
     /// Find a safe pass option when under pressure
@@ -262,5 +360,27 @@ impl<'p> PassingOperationsImpl<'p> {
 
             has_clear_lane && has_space && is_forward_pass
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_safe_back_pass_must_miss_the_posts_if_the_keeper_leaves_it() {
+        for (x, sign) in [(0.0, 1.0), (840.0, -1.0)] {
+            let goal = Vector3::new(x, 272.0, 0.0);
+            let from = goal + Vector3::new(280.0 * sign, 140.0, 0.0);
+            let risky = |dx, dy| {
+                let to = goal + Vector3::new(dx * sign, dy, 0.0);
+                PassingOperationsImpl::through_own_goal(from, to, goal)
+            };
+            // A keeper outside the near post can still be on the line to goal.
+            assert!(risky(80.0, 40.0));
+            assert!(!risky(80.0, 0.0));
+            assert!(!risky(280.0, 0.0));
+            assert!(!risky(320.0, 160.0));
+        }
     }
 }

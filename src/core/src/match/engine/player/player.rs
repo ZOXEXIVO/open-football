@@ -2048,11 +2048,11 @@ impl MatchPlayer {
         }
     }
 
-    /// Can he play the ball at all right now? Not while he is on the floor,
-    /// from an injury or a challenge he missed.
+    /// Only active players on the pitch can play the ball. A player on
+    /// the floor after an injury or a missed challenge has to get up.
     #[inline]
     pub fn can_play_ball(&self) -> bool {
-        !matches!(self.state, PlayerState::Injured | PlayerState::Recovering)
+        !self.off_pitch && !matches!(self.state, PlayerState::Injured | PlayerState::Recovering)
     }
 
     /// The save model has settled a shot on him. In the air or on the floor

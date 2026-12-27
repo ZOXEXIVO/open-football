@@ -554,7 +554,10 @@ impl<'p> PlayerOperationsImpl<'p> {
         //    visible angle to the central-position maximum.
         const GOAL_HALF_WIDTH: f32 = 29.0;
         let lateral_offset = (player_position.y - goal_position.y).abs();
-        let x_offset = distance_to_goal.max(1.0);
+        // Both post angles use the perpendicular distance to the goal
+        // line. Using the diagonal here makes a player on the byline
+        // outside the near post see a large opening.
+        let x_offset = dir_2d.x.abs();
         // The near post's offset is SIGNED, and clamping it at zero was
         // throwing away half the goal.
         //
@@ -597,7 +600,7 @@ impl<'p> PlayerOperationsImpl<'p> {
         // just because he is further out — a central 25-yarder scores ~1.0
         // here and a tight angle from the byline scores ~0.2, which is the
         // real distinction between the two looks.
-        let central_opening = 2.0 * (GOAL_HALF_WIDTH / x_offset).atan();
+        let central_opening = 2.0 * (GOAL_HALF_WIDTH / distance_to_goal).atan();
         let angle_quality = if central_opening > 1e-4 {
             (visible_opening / central_opening).clamp(0.0, 1.0)
         } else {

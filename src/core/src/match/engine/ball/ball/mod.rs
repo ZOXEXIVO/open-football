@@ -37,6 +37,7 @@ pub mod tick;
 pub use boundary::{Perimeter, RunOff, frame, net, runoff};
 pub use contest::claim::KeeperClaimCall;
 use contest::pass_block::PassBlockCommit;
+use contest::possession::CarryChallenge;
 pub use contest::{
     BlockContact, PassChainEntry, PassReach, PlayerReach, PossessionSource, block, interception,
     ownership, possession, reach, save,
@@ -599,9 +600,7 @@ pub struct Ball {
     /// `Catching` when the restart handed it to him used to catch it, hold
     /// it and throw it. Read by the handling verdict.
     pub goal_kick_taker: Option<u32>,
-    /// Where and when the throw-in in progress was taken from, so the
-    /// census can say how far it travelled and how long he held it.
-    #[cfg(feature = "match-logs")]
+    /// The awarded spot stays fixed while the thrower fetches and holds it.
     pub throw_in_spot: Vector3<f32>,
     #[cfg(feature = "match-logs")]
     pub throw_in_tick: u64,
@@ -670,7 +669,7 @@ pub struct Ball {
     pub last_completed_pass_cutback: bool,
 
     /// Opponents that were within the pressing radius of the passer at
-    /// pass-emit time. Read by the interception handler to credit a
+    /// pass-emit time. Read on opponent control to credit a
     /// successful pressure when their close-range presence forced the
     /// turnover. Capped at 4 entries — the count of "real" pressers in
     /// any single moment is small. Cleared at pass-completion or
@@ -787,7 +786,7 @@ pub struct Ball {
     /// First tick in control. A reserved pass can have an owner earlier.
     pub carry_start_tick: u64,
     /// Challengers the carrier actually ran at during this spell of control.
-    pub carry_opponents: [Option<(u32, Vector3<f32>)>; 3],
+    pub carry_opponents: [Option<CarryChallenge>; 3],
 
     /// Who last put the ball into play out of their own control — a pass,
     /// a goal kick, a clearance — with where and when they did it.
@@ -826,14 +825,10 @@ pub struct Ball {
     /// the referee's count.
     pub hands_since_tick: u64,
 
-    /// The last touch was a team-mate deliberately playing the ball with
-    /// their feet (a pass or a throw-in), which is what arms the back-pass
-    /// prohibition. Set by [`Ball::note_deliberate_kick`] and cleared by
-    /// [`Ball::record_touch`] — so ANY subsequent touch by anyone, of any
-    /// kind, disarms it automatically. That is exactly the Law: a header
-    /// back, a deflection, an opponent's touch, all restore the keeper's
-    /// right to use his hands.
+    /// An intentional pass to the keeper or a direct throw from his team.
     pub last_touch_was_deliberate_kick: bool,
+    /// A receiver trapping such a pass still cannot pick it up himself.
+    pub(crate) received_backpass_by: Option<u32>,
 }
 
 /// Whether a goalkeeper may pick this ball up, and if not, why not.
@@ -1056,7 +1051,6 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         {
             ball.last_touch_position = centre;
-            ball.throw_in_spot = centre;
         }
         ball
     }
@@ -1127,25 +1121,20 @@ impl Ball {
         }
     }
 
-    /// A field player has deliberately played the ball with their feet.
-    ///
-    /// Routed through `record_touch` so the touch bookkeeping stays in one
-    /// place, then raises the deliberate-kick flag that
-    /// [`Ball::is_backpass_to`] reads. Because `record_touch` LOWERS the
-    /// flag, the very next touch by anybody disarms the back-pass bar with
-    /// no explicit clearing anywhere.
+    /// A field player has deliberately passed to the keeper or taken
+    /// a throw-in. A pass aimed at another outfielder can run through
+    /// to the keeper without restricting his hands.
     pub fn note_deliberate_kick(&mut self, player_id: u32, team_id: u32, tick: u64) {
         self.record_touch(player_id, team_id, tick, true);
         self.last_touch_was_deliberate_kick = true;
     }
 
-    /// True when handling this ball would breach the back-pass law: the
-    /// last touch was a team-mate of `keeper_id` deliberately kicking or
-    /// throwing it.
+    /// A keeper may play the ball with his feet while handling is barred.
     pub fn is_backpass_to(&self, keeper_id: u32, keeper_team: u32) -> bool {
-        self.last_touch_was_deliberate_kick
-            && self.last_touch_team_id == Some(keeper_team)
-            && self.last_touch_player_id != Some(keeper_id)
+        self.received_backpass_by == Some(keeper_id)
+            || (self.last_touch_was_deliberate_kick
+                && self.last_touch_team_id == Some(keeper_team)
+                && self.last_touch_player_id != Some(keeper_id))
     }
 
     /// True when `keeper_id` put this ball back into play from his hands
@@ -1512,11 +1501,16 @@ impl Ball {
     /// his look up as well as the wait for him.
     pub fn untaken_set_piece(&self) -> Option<(PassOriginRestart, u32, Vector3<f32>)> {
         match self.awaiting_restart {
-            Some(restart) => restart.origin.keeps_opponents_off().then_some((
-                restart.origin,
-                restart.taker_id,
-                restart.take_from.unwrap_or(restart.spot),
-            )),
+            Some(restart) => (restart.origin.keeps_opponents_off()
+                || restart.origin == PassOriginRestart::ThrowIn)
+                .then_some((
+                    restart.origin,
+                    restart.taker_id,
+                    restart.take_from.unwrap_or(restart.spot),
+                )),
+            None if self.held_in_hands && self.throw_in_taker.is_some() => self
+                .throw_in_taker
+                .map(|taker| (PassOriginRestart::ThrowIn, taker, self.throw_in_spot)),
             None => self
                 .set_piece_kicker
                 .map(|taker| (self.pass_origin_restart, taker, self.position)),
@@ -1652,9 +1646,7 @@ impl Ball {
             // was reserved for one named receiver rather than fought for
             // by the box. Counting these says whether the crossing gap is
             // a DELIVERY problem or a RECEPTION problem.
-            if !self.cross_contest_resolved
-                && self.pending_cross_type.is_some_and(CrossType::is_lofted)
-            {
+            if !self.cross_contest_resolved {
                 CrossDiag::note_touched_first();
             }
             // Pass OVERSHOOT, measured at the chokepoint every touch goes
@@ -1711,9 +1703,9 @@ impl Ball {
             // lifts on any other player's touch).
             self.last_release_from_hands = false;
         }
-        // Every touch disarms the back-pass bar. `note_deliberate_kick`
-        // re-raises it immediately afterwards for the one touch that
-        // should — see its docs.
+        // A trap or a second dribble touch does not change who played
+        // the pass. Another player touching it frees the keeper's hands.
+        self.received_backpass_by = self.is_backpass_to(player_id, team_id).then_some(player_id);
         self.last_touch_was_deliberate_kick = false;
         // A touch ends whatever aerial contest awarded the ball: the
         // planted header has been struck, or somebody else got there
@@ -1792,6 +1784,7 @@ impl Ball {
         self.cached_shot_target = None;
         self.pass_target_player_id = None;
         self.pending_pass_passer = None;
+        self.pressers_at_pass_count = 0;
         self.pending_pass_origin = None;
         self.pending_pass_target = None;
         self.pending_pass_was_cross = false;
@@ -1830,6 +1823,7 @@ impl Ball {
         self.set_piece_kicker = None;
         self.goal_kick_taker = None;
         self.last_touch_was_deliberate_kick = false;
+        self.received_backpass_by = None;
         // …and the goal-kick ceremony, whichever leg it was on. A new dead
         // ball starts it from scratch.
         self.goal_kick_run_up = None;
@@ -2152,6 +2146,7 @@ impl Ball {
         self.last_release_from_hands = false;
         self.held_in_hands = false;
         self.last_touch_was_deliberate_kick = false;
+        self.received_backpass_by = None;
     }
 }
 

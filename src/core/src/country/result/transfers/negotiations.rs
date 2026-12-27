@@ -2322,9 +2322,17 @@ impl NegotiationPass {
         if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
             let escalation = 0.45 + urgency * 0.25;
             let current_amount = negotiation.current_offer.base_fee.amount;
-            let target_amount = FormattingUtils::round_fee(
+            let mut target_amount = FormattingUtils::round_fee(
                 current_amount + (target - current_amount).max(0.0) * escalation,
             );
+            // A rounded raise can cross the borrower's valuation even when
+            // the target fitted. Instalments split this guaranteed fee below.
+            if let Some(purchase) = &negotiation.after_loan
+                && purchase.id.spell.borrower == negotiation.buying_club_id
+                && let Some(limit) = negotiation.buyer_ceiling_fee
+            {
+                target_amount = target_amount.min(limit);
+            }
             let new_amount = Self::funded_counter(
                 target_amount,
                 buyer_transfer_budget,
@@ -4419,6 +4427,69 @@ mod seller_bid_valuation_tests {
     use crate::transfers::deal::negotiation::TransferNegotiation;
     use crate::transfers::deal::offer::{TransferClause, TransferOffer};
     use chrono::NaiveDate;
+
+    #[test]
+    fn borrower_caps_the_rounded_deadline_counter_then_walks_away() {
+        use crate::transfers::tests::kit::{TestCountry, TestDate};
+        use crate::utils::random::engine::RandomEngine;
+
+        let _seed = RandomEngine::hold_seed_for_test(4);
+        let day = TestDate::on(2027, 1, 4);
+        let (mut data, player) =
+            RandomEngine::with_country_stream(42, || TestCountry::rival_loan_bids(day));
+        let country = data.country_mut(1).unwrap();
+        let bid = country
+            .transfer_market
+            .negotiations
+            .values_mut()
+            .find(|n| n.buying_club_id == 2)
+            .unwrap();
+        let id = bid.id;
+        bid.current_offer.base_fee.amount = 413_000.0;
+        bid.current_offer.clauses = vec![TransferClause::Installments(money(100_000.0), 2)];
+        bid.buyer_ceiling_fee = Some(419_000.0);
+        let auction = AuctionState {
+            rivals: 1,
+            leading_bid: 500_000.0,
+        };
+        let deadline = DeadlineWindow::of(0, 31);
+        let mut outcomes = NegotiationOutcomes {
+            deferred: Vec::new(),
+            free_agent_signings: Vec::new(),
+            free_agent_rejected_ids: Vec::new(),
+            player_signals: Vec::new(),
+        };
+        // A 70% step towards 419k rounds to 420k. Cash plus the 100k in
+        // instalments could fund 419.5k, so only the role limit stops it at 419k.
+        for first in [true, false] {
+            let terms = NegotiationPass::negotiation_data(country, id).unwrap();
+            NegotiationPass::buyer_counters(
+                country,
+                &terms,
+                id,
+                day,
+                1.5,
+                None,
+                &auction,
+                &deadline,
+                1.0,
+                Some(319_500.0),
+                &mut outcomes,
+            );
+            let bid = &country.transfer_market.negotiations[&id];
+            assert_eq!(bid.current_offer.base_fee.amount, 419_000.0);
+            assert_eq!(bid.counter_offers.len(), 1);
+            assert_eq!(bid.reserves_arrival(), first);
+            if !first {
+                assert_eq!(
+                    bid.rejection_reason,
+                    Some(NegotiationRejectionReason::AskingPriceTooHigh)
+                );
+            }
+        }
+        assert!(outcomes.deferred.is_empty());
+        assert!(country.player(player).unwrap().future_purchase.is_none());
+    }
 
     #[test]
     fn a_counter_leaves_other_bids_cash_available_and_only_defers_written_instalments() {

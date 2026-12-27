@@ -230,7 +230,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         field
             .ball
             .natural_drop(AerialReach::ATTACKED)
-            .filter(|_| field.ball.velocity.z <= 0.0 && field.ball.position.z <= AerialReach::HIGHEST)
+            .filter(|_| {
+                field.ball.velocity.z <= 0.0 && field.ball.position.z <= AerialReach::HIGHEST
+            })
             // …and only if it comes down on him. A man a stride off its
             // line who has won it meets it; left on its own flight it
             // dropped beside him and nobody headed it.
@@ -408,23 +410,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         /// Outside this there is always a way out. 150u ≈ 18.75 m.
         const BEHIND_DEPTH: f32 = 150.0;
 
-        // ⚠ The curve was re-shaped 2026-08-31 against the measured
-        // resolve-depth distribution, exactly as the old warning here
-        // demanded. The previous form (`0.55 · urgency²` over a 130u
-        // window) was quadratic in a variable that is ~0.0-0.26 where
-        // contests actually resolve (12-16 m out — the drop zones of
-        // floated and whipped deliveries), so it returned **~1%** and
-        // the corner-source census had "delivery HOOKED behind" at
-        // 0.45/match against the real ~3.5-4 of a ~10.4-corner match.
-        // The defender who wins that header is facing his own goal
-        // with the ball whipped across him — heading it behind is the
-        // NORMAL outcome under pressure at that depth, not a goal-line
-        // desperation. On the line he has no choice left, so the share
-        // there is all of them: ~29% at 12 m and ~10% at 16 m, which put
-        // 15% of the engine's ~18 headed clears a match behind (2.7 a
-        // match, 300 matches at L14) against the real ~3.5-4 above. At
-        // 0.50 it was 7%, half the share this curve was written for.
-        // `OF_BEHIND_LINE` overrides the at-line share for titration.
+        // In the six-yard area there is rarely time to turn a header
+        // upfield. Give the defender more choice away from the line.
         let depth = (header_at.x - attacked_goal.x).abs();
         if depth > BEHIND_DEPTH || field_width <= 0.0 {
             return false;
@@ -433,7 +420,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let urgency = 1.0 - depth / BEHIND_DEPTH;
         context
             .rng
-            .bernoulli(Self::behind_at_line() * urgency.powf(1.2))
+            .bernoulli(Self::behind_at_line() * urgency.sqrt())
     }
 
     /// Share of headed clears that go behind when the header is right

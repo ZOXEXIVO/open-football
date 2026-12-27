@@ -66,6 +66,44 @@ fn held_by_home(field: &mut MatchField) -> TeamPossession {
 }
 
 #[test]
+fn losing_the_receiver_does_not_transfer_an_untouched_high_pass() {
+    let (mut field, _) = pitch();
+    let (passer, opponent) = loose_ball(&mut field, 200.0, 5.0);
+    field.ball.pending_pass_passer = Some(passer);
+    field.ball.last_touch_player_id = Some(passer);
+    field.ball.position.z = 4.0;
+    let mut possession = TeamPossession::read(&field);
+    assert!(possession.held_by(HOME));
+    assert!(field.ball.pass_target_player_id.is_none());
+    field.ball.last_touch_player_id = Some(opponent);
+    possession.update(&field);
+    assert!(possession.held_by(AWAY));
+    field.ball.last_touch_player_id = Some(passer);
+    field.ball.position.z = 1.0;
+    assert!(TeamPossession::read(&field).held_by(AWAY));
+}
+
+#[test]
+fn crossing_an_untouched_pass_is_not_a_change_of_possession() {
+    let (mut field, _) = pitch();
+    let (passer, opponent) = loose_ball(&mut field, 100.0, 16.0);
+    field.ball.pending_pass_passer = Some(passer);
+    field.ball.last_touch_player_id = Some(passer);
+    field.ball.pending_pass_aim = Some(field.ball.position + Vector3::x() * 120.0);
+    field.ball.velocity = Vector3::x();
+    let mut possession = TeamPossession::read(&field);
+    assert!(possession.held_by(HOME));
+    field.ball.last_touch_player_id = Some(opponent);
+    possession.update(&field);
+    assert!(possession.held_by(AWAY));
+    field.ball.last_touch_player_id = Some(passer);
+    field.ball.velocity = Vector3::x() * 0.2;
+    assert!(TeamPossession::read(&field).held_by(AWAY));
+    field.ball.velocity = -Vector3::x();
+    assert!(TeamPossession::read(&field).held_by(AWAY));
+}
+
+#[test]
 fn a_backward_pass_stays_with_the_side_that_played_it() {
     let (mut field, _) = pitch();
     loose_ball(&mut field, 200.0, 5.0);

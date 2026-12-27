@@ -184,6 +184,7 @@ impl January {
             .bid_after_loan(
                 &target,
                 offer,
+                None,
                 TransferReason::default(),
                 &MarketMap::default(),
                 Self::today(),
@@ -509,6 +510,7 @@ impl January {
                 .bid_after_loan(
                     &target,
                     January::offer(buyer, value.current),
+                    None,
                     TransferReason::default(),
                     &MarketMap::default(),
                     day,

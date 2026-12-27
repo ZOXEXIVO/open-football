@@ -2,6 +2,7 @@ use super::cast::{CastMember, Role};
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::engine::flow::field::ResetReason;
 use crate::r#match::engine::flow::goal;
+use crate::r#match::engine::kickoff_shape::{KickoffShape, KickoffStation};
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 use nalgebra::Vector3;
 use std::cmp::Ordering;
@@ -37,6 +38,8 @@ pub struct GoalCelebration {
     /// [`GoalCelebration::PICKUP_MS`].
     pickup_from: Vector3<f32>,
     pickup_at_ms: u64,
+    put_down_ms: Option<u64>,
+    stations: Vec<KickoffStation>,
     /// The goalkeeper who has just been beaten.
     ///
     /// Held separately from [`Role`] because being beaten is not a job —
@@ -66,7 +69,6 @@ impl GoalCelebration {
     /// Movement speeds, in game units per tick. One unit is 12.5 cm and one
     /// tick is 10 ms, so 0.08 u/tick is 1 m/s — these are real speeds, not
     /// tuned ones.
-    const SPRINT: f32 = 0.70; // 8.75 m/s — a celebration is a sprint
     const RUN: f32 = 0.48; // 6 m/s
     const JOG: f32 = 0.26; // 3.25 m/s
     /// 0.875 m/s. You have just conceded, and you are not in a hurry.
@@ -142,6 +144,14 @@ impl GoalCelebration {
 
         let chasing = Self::conceding_side_is_behind(field, context, conceding_side);
         let retriever_id = Self::pick_retriever(field, conceding_side, chasing);
+        let taker = retriever_id
+            .filter(|id| goal::GoalSequence::can_take_kickoff(field, kickoff_side, *id));
+        let centre = Vector3::new(
+            field.size.width as f32 * 0.5,
+            field.size.height as f32 * 0.5,
+            0.0,
+        );
+        let stations = KickoffShape::walk_back(&field.players, kickoff_side, taker, centre);
         let focus = Self::party_spot(field, conceding_side);
 
         let beaten_id = field
@@ -195,6 +205,8 @@ impl GoalCelebration {
             collected: false,
             pickup_from: Vector3::zeros(),
             pickup_at_ms: 0,
+            put_down_ms: None,
+            stations,
             beaten_id,
             chasing,
         }
@@ -366,6 +378,12 @@ impl GoalCelebration {
                 continue;
             }
 
+            let station = self
+                .stations
+                .iter()
+                .find(|s| s.player_id == player.id)
+                .map_or(player.start_position, |s| s.position);
+            let sprint = player.max_speed_with_condition_cached().max(Self::JOG);
             let (target, speed) = match role {
                 // He is bending down for it. Nobody sets off with a ball on
                 // the tick his fingers reach it, and the ball is still on
@@ -373,49 +391,22 @@ impl GoalCelebration {
                 Role::Retriever if self.collected && elapsed < pickup_over => {
                     (player.position, 0.0)
                 }
-                // The man with the ball keeps going whatever the clock says:
-                // the restart needs it back on the centre spot. A side that
-                // is behind runs it there.
-                //
-                // ⚠ **And he stays there, holding it, until the restart.**
-                //
-                // He should not: `pick_retriever` sends the GOALKEEPER
-                // unless the side is chasing, and a keeper cannot take the
-                // kickoff — so `GoalCelebration::restart` sends him back to
-                // his line, which the player census reports as 0.3 players
-                // a restart at a suspiciously tight **400 u mean, 50 m**
-                // (the centre spot to a goalkeeper's slot, almost exactly).
-                // 33 m/match.
-                //
-                // Walking him home instead was tried and reverted, and the
-                // reason is worth keeping: while `collected` is up,
-                // `move_ball` parks the ball **on the carrier's own
-                // coordinate every tick** — that is the signal the replay
-                // reads a carried ball by. So the instant he walks anywhere
-                // the ball goes with him, and releasing it costs a jump of
-                // up to a metre on the grass, caught immediately by
-                // `the_ball_is_picked_out_of_the_net_rather_than_snapping_
-                // into_his_hands`. Trading 33 m of player relocation for a
-                // new ball one is not a trade.
-                //
-                // The fix that would work is a put-down eased like
-                // `PICKUP_MS` is (a `putdown_from` / `putdown_at_ms` pair,
-                // mirroring the pick-up), after which he is free to walk.
-                // Left for whoever picks this up next.
+                // Put the ball down before walking away. A keeper who
+                // retrieved it still has to get back to his own end.
+                Role::Retriever
+                    if self
+                        .put_down_ms
+                        .is_some_and(|t| elapsed >= t + Self::PICKUP_MS) =>
+                {
+                    (station, Self::JOG)
+                }
                 Role::Retriever if self.collected => {
                     (centre, if self.chasing { Self::RUN } else { Self::JOG })
                 }
                 // Leave it in the net a moment first — see `FETCH_AFTER_MS`.
                 Role::Retriever if elapsed < self.fetch_at_ms => (player.position, 0.0),
-                Role::Retriever => (
-                    ball,
-                    if self.chasing {
-                        Self::SPRINT
-                    } else {
-                        Self::JOG
-                    },
-                ),
-                _ if walking_back => (player.start_position, Self::JOG),
+                Role::Retriever => (ball, if self.chasing { sprint } else { Self::JOG }),
+                _ if walking_back => (station, Self::JOG),
                 Role::Hero => {
                     if (player.position - self.focus).norm() < Self::ARRIVED {
                         // He has run out of pitch. This is the bit where he
@@ -425,10 +416,10 @@ impl GoalCelebration {
                         }
                         (player.position, 0.0)
                     } else {
-                        (self.focus, Self::SPRINT)
+                        (self.focus, sprint)
                     }
                 }
-                Role::Mob => (self.focus + spread * 14.0, Self::SPRINT),
+                Role::Mob => (self.focus + spread * 14.0, sprint),
                 Role::DistantJoy => {
                     // He sets off for the pile-on, covers a fifth of the
                     // ground, and settles for celebrating where he is. The
@@ -452,7 +443,18 @@ impl GoalCelebration {
                 }
             };
 
-            Self::steer(player, target, speed, field_width, field_height);
+            // A long return (especially a keeper's) may need a jog
+            // earlier than his team-mates. Leave a second to settle.
+            let remaining = self
+                .restart_at_ms
+                .saturating_sub(self.started_ms + elapsed + 1000);
+            let pace = if walking_back && speed == Self::JOG {
+                let needed = (target - player.position).norm() * 10.0 / remaining.max(10) as f32;
+                speed.max(needed.min(Self::RUN))
+            } else {
+                speed
+            };
+            Self::steer(player, target, pace, field_width, field_height);
         }
     }
 
@@ -463,6 +465,14 @@ impl GoalCelebration {
             return;
         }
 
+        if let Some(start) = self.put_down_ms {
+            let t = (elapsed.saturating_sub(start) as f32 / Self::PICKUP_MS as f32).min(1.0);
+            field.ball.position.z = Self::CARRY_HEIGHT * (1.0 - t * t * (3.0 - 2.0 * t));
+            if t >= 1.0 {
+                field.ball.current_owner = None;
+            }
+            return;
+        }
         if self.collected {
             if let Some(carrier) = self
                 .retriever_id
@@ -486,6 +496,14 @@ impl GoalCelebration {
                 // leaves the ground and arrives in his hands with no step
                 // change in speed at either end.
                 let since = context.total_match_time.saturating_sub(self.pickup_at_ms);
+                let centre = Vector3::new(
+                    field.size.width as f32 * 0.5,
+                    field.size.height as f32 * 0.5,
+                    0.,
+                );
+                if since >= Self::PICKUP_MS && (carry - centre).xy().norm() < 0.05 {
+                    self.put_down_ms = Some(elapsed);
+                }
                 field.ball.position = if since >= Self::PICKUP_MS {
                     hold
                 } else {

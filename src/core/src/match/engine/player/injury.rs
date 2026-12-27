@@ -60,16 +60,11 @@ pub struct InjuryRisk;
 impl InjuryRisk {
     /// A tackle that took the ball cleanly still put a body into a man.
     pub const CLEAN_TACKLE_IMPULSE: f32 = 0.10;
-    /// Chance of an injury per unit of impulse for an average body: a
-    /// normal foul (0.25) hurts somebody about one time in four hundred.
-    /// With `LOAD_EXPOSURE` it is calibrated to the season volume the
-    /// world had before injuries were decided on the pitch: about 0.08
-    /// hurts or worse a match, three quarters of what the post-match roll
-    /// alone used to carry. At ×5.7 the in-match layer quadrupled every
-    /// club's injury list.
-    const CONTACT_RATE: f32 = 0.0105;
+    /// Risk of a knock or worse per unit of contact impulse, before
+    /// fragility and conditions. Grade is rolled separately.
+    const CONTACT_RATE: f32 = 0.015;
     /// Load checks run every 6-14 minutes over the whole match.
-    const LOAD_EXPOSURE: f32 = 0.105;
+    const LOAD_EXPOSURE: f32 = 0.145;
     /// How strongly the conditions scale either channel: the environment's
     /// `injury_risk` of 0.07 (heavy rain on a muddy pitch) is a third more.
     const CONDITIONS_GAIN: f32 = 5.0;

@@ -1,13 +1,12 @@
-use crate::r#match::engine::ball::ball::HandlingVerdict;
 use crate::r#match::engine::ball::ball::contest::body::KeeperBody;
+use crate::r#match::engine::ball::ball::{HandlingVerdict, LOOSE_CLAIM_DISTANCE};
 use crate::r#match::events::Event;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperDelivery, KeeperFeetDecision,
-    KeeperRead, KeeperSmother, ReadLevel,
+    KeeperRead, ReadLevel,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::events::PlayerEvent;
-use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::shared_states::ChallengeKind;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
@@ -48,10 +47,14 @@ impl GoalkeeperGettingUpState {
     }
 
     fn in_lying_reach(ctx: &StateProcessingContext) -> bool {
-        let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-        !ctx.ball().is_owned()
-            && ctx.tick_context.positions.ball.position.z < KeeperBody::HANDS_LYING
-            && ctx.ball().distance() <= KeeperSmother::reach(&prof)
+        let ball = &ctx.tick_context.positions.ball;
+        if ctx.ball().is_owned() || ball.position.z >= KeeperBody::HANDS_LYING {
+            return false;
+        }
+        // On the floor he can collect a rebound beside his body, but
+        // cannot launch a second dive after a spill running away from him.
+        ctx.ball().distance() <= LOOSE_CLAIM_DISTANCE
+            && KeeperBody::reaches_shot(ctx.player, ball.position, ball.velocity)
     }
 }
 

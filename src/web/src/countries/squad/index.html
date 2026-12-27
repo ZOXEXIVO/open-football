@@ -31,9 +31,9 @@
                 <tr>
                     <td class="sq-pos">{{ player.position }}</td>
                     <td class="sq-name">
-                        <a href="/{{ lang }}/players/{{ player.slug }}">
-                            {% if !player.first_name.is_empty() %}{{ player.first_name }}&nbsp;{% endif %}{{ player.last_name }}
-                        </a>
+                        {% if let Some(slug) = player.slug %}<a href="/{{ lang }}/players/{{ slug }}">{% endif %}
+                        {% if !player.first_name.is_empty() %}{{ player.first_name }}&nbsp;{% endif %}{{ player.last_name }}
+                        {% if player.slug.is_some() %}</a>{% endif %}
                     </td>
                     <td class="sq-age">{{ player.age }}</td>
                     <td>{% if !player.club_slug.is_empty() %}<a href="/{{ lang }}/teams/{{ player.club_slug }}">{{ player.club_name }}</a>{% else %}{{ player.club_name }}{% endif %}</td>

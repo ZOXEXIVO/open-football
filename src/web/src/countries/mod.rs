@@ -150,6 +150,79 @@ impl CountrySlug {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::get::routes::PlayerGetRoutes;
+    use crate::player::get::tests::ProfileFixture;
+    use axum::body::{Body, to_bytes};
+    use core::PlayerStatusType;
+    use database::{DatabaseGenerator, DatabaseLoader};
+    use tokio::runtime::Builder;
+    use tower::ServiceExt;
+
+    #[test]
+    fn a_player_flag_links_to_a_squad_outside_the_main_country_list() {
+        let mut db = DatabaseLoader::load();
+        db.countries
+            .retain(|c| matches!(c.code.as_str(), "kg" | "by" | "uz"));
+        // Dinamo Minsk and Navbahor supply Kyrgyz internationals on two continents.
+        db.clubs.retain(|club| matches!(club.id, 303 | 482314));
+        let world = DatabaseGenerator::generate(&db);
+        let kyrgyzstan = world.country(121).unwrap();
+        assert!(kyrgyzstan.clubs.is_empty());
+        assert!(kyrgyzstan.leagues.leagues.is_empty());
+        assert!(kyrgyzstan.domestic_cup.is_none());
+        assert_eq!(kyrgyzstan.national_team.squad_picks().len(), 23);
+        let player = world.player(89069477).unwrap();
+        assert!(!player.statuses.has(PlayerStatusType::Int));
+        let profile = format!("/en/players/{}", player.slug());
+
+        Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let app = CountryRoutes::router()
+                    .merge(PlayerGetRoutes::create())
+                    .with_state(ProfileFixture::state(world));
+                let get = async |url: &str| {
+                    let response = app
+                        .clone()
+                        .oneshot(Request::get(url).body(Body::empty()).unwrap())
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), StatusCode::OK, "{url}");
+                    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+                    String::from_utf8(bytes.to_vec()).unwrap()
+                };
+                let home = get("/en/countries").await;
+                assert!(!home.contains("/countries/kyrgyzstan"));
+                assert!(home.contains("/countries/uzbekistan/leagues"));
+                let player = get(&profile).await;
+                assert!(player.contains(r#"href="/en/countries/kyrgyzstan" class="fm-ph-flag""#));
+                let squad = get("/en/countries/kyrgyzstan").await;
+                assert!(squad.contains("Alykulov") && squad.contains("Dinamo Minsk"));
+                assert_eq!(squad.matches("Guljigit&nbsp;Alykulov").count(), 1);
+                assert!(squad.contains("Kojo") && squad.contains("Navbahor"));
+                assert!(!squad.contains("/countries/kyrgyzstan/leagues"));
+                assert!(squad.contains("/countries/kyrgyzstan/u21"));
+                assert_eq!(squad.matches("class=\"sq-pos\"").count(), 23);
+                let youth = get("/en/countries/kyrgyzstan/u21").await;
+                assert_eq!(youth.matches("class=\"sq-pos\"").count(), 23);
+                assert!(!youth.contains("/countries/kyrgyzstan/leagues"));
+                let leagues = app
+                    .oneshot(
+                        Request::get("/en/countries/kyrgyzstan/leagues")
+                            .body(Body::empty())
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(leagues.status(), StatusCode::TEMPORARY_REDIRECT);
+                assert_eq!(
+                    leagues.headers()[header::LOCATION],
+                    "/en/countries/kyrgyzstan"
+                );
+            });
+    }
 
     #[test]
     fn a_pre_fold_country_url_moves_to_the_folded_slug_on_the_same_tab() {

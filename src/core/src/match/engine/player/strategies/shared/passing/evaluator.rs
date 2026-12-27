@@ -4,7 +4,7 @@ use crate::club::player::behaviour_config::PassEvaluatorConfig;
 use crate::r#match::PassOriginRestart;
 use crate::r#match::engine::ball::ball::contest::interception::InterceptionContest;
 use crate::r#match::engine::ball::ball::contest::pass_block::{PassBlock, StrikeLine};
-use crate::r#match::engine::ball::ball::{Ball, CONTROL_DISTANCE, OffsideLine, ThrowIn};
+use crate::r#match::engine::ball::ball::{Ball, CONTROL_DISTANCE, ThrowIn};
 use crate::r#match::engine::chemistry::Chemistry;
 use crate::r#match::engine::psychology::Psychology;
 use crate::r#match::engine::set_pieces::{SetPieces, ThrowRoutine};
@@ -1528,29 +1528,8 @@ impl PassEvaluator {
 
         let personality = PassPersonality::read(ctx);
 
-        // **THE OFFSIDE LINE.** Computed once for the whole scan rather
-        // than per candidate — it is a property of the defence, not of the
-        // man being considered. See [`OffsideLine`]: the passer reads the
-        // same line the referee will, which is the only way avoiding it
-        // can mean anything.
-        //
-        // `None` when the restart exempts the receiver (a throw-in, a
-        // corner, a goal kick) — there is nothing to avoid, and pretending
-        // otherwise would make a side refuse to throw the ball forward.
         let attacking_side = ctx.player.side.unwrap_or(PlayerSide::Left);
-        let offside_line = if ctx
-            .tick_context
-            .ball
-            .pass_origin_restart
-            .is_offside_exempt()
-        {
-            None
-        } else {
-            OffsideLine::second_last(
-                ctx.players().opponents().all().map(|o| o.position.x),
-                attacking_side,
-            )
-        };
+        let offside_line = ctx.player().passing().offside_line(attacking_side);
 
         // Calculate minimum pass distance based on pressure
         // NOTE: This filter prevents "too short" passes that don't progress the ball
@@ -1654,6 +1633,51 @@ impl PassEvaluator {
             0.7
         } else {
             0.55
+        }
+    }
+
+    /// Space around a receiver and the safety of the route to him are
+    /// separate. An isolated defender behind play often wins on space
+    /// alone, even with a clear short pass through the next line.
+    fn outlet_weight(
+        ctx: &StateProcessingContext,
+        teammate: &MatchPlayerLite,
+        distance: f32,
+        evaluation: &PassEvaluation,
+    ) -> f32 {
+        let lane = (1.0 - evaluation.factors.interception_risk).clamp(0.0, 1.0);
+        // Prefer a short connection up to 12 m, fading out by 30 m.
+        let short = lane * ((240.0 - distance) / 144.0).clamp(0.0, 1.0);
+        let recency = ctx.ball().passer_recency_penalty(teammate.id);
+        let history = ctx.tick_context.ball.recent_passers();
+        // Let him play a one-two once. A second immediate return between
+        // the same pair pays the full repetition penalty.
+        let repeating = matches!(history, [.., prior, _] if *prior == ctx.player.id);
+        let recency = if repeating {
+            recency
+        } else {
+            recency.max(0.85 * short)
+        };
+
+        let side = ctx.player.side.unwrap_or(PlayerSide::Left);
+        let width = ctx.context.field_size.width as f32;
+        let x = ctx.player.position.x;
+        let depth = side.attacking_progress_x(x, width);
+        let progress = side.forward_delta(x, teammate.position.x);
+        let congestion = Self::congestion_penalty(ctx, teammate);
+        let direction = Self::progress_weight(depth, progress, lane, congestion);
+        congestion * recency * (1.0 + 2.0 * short) * direction
+    }
+
+    fn progress_weight(depth: f32, progress: f32, lane: f32, congestion: f32) -> f32 {
+        let attacking = ((depth - 0.27) * 3.0).clamp(0.0, 1.0);
+        let gain = 1.6 * attacking * (progress / 96.0).clamp(-1.0, 1.0);
+        if gain > 0.0 {
+            // Recover some of the isolation bonus for a reachable runner.
+            // A blocked lane gets none, and a crowd retains its penalty.
+            1.0 + gain * lane * (1.8 / congestion.max(0.2)).sqrt()
+        } else {
+            1.0 / (1.0 - gain)
         }
     }
 
@@ -1828,33 +1852,11 @@ impl PassEvaluator {
         // archetype can quietly opt out of it.
         let score = score * retreat_penalty;
 
-        // **He can see the linesman.** A ball to a man standing beyond
-        // the last defender is not a pass, it is a free kick to the
-        // other side, and no personality above knew that: the engine
-        // gave 25.4 offsides a match against a real 4-6 purely because
-        // the evaluator had no term for it.
-        //
-        // A DISCOUNT and not a veto, deliberately. Real offsides are
-        // rare but they are not zero, and what produces the real ones
-        // is a runner and a passer disagreeing by a fraction of a
-        // second — which is exactly what survives a heavy discount and
-        // exactly what a veto would delete. Sized like the other hard
-        // discounts here (`goalkeeper_penalty` in open play is 0.0005,
-        // the huddle end of `congestion_penalty` is 0.02): enough that
-        // an offside man is only chosen when there is nothing else.
-        let score = match offside_line {
-            Some(line)
-                if OffsideLine::is_beyond(
-                    attacking_side,
-                    teammate.position.x,
-                    ctx.player.position.x,
-                    line,
-                ) =>
-            {
-                score * 0.02
-            }
-            _ => score,
-        };
+        let score = score
+            * ctx
+                .player()
+                .passing()
+                .onside_weight(&teammate, attacking_side, offside_line);
 
         // **The lane is priced once.**
         //
@@ -1877,33 +1879,15 @@ impl PassEvaluator {
         let is_acceptable =
             Self::acceptable(ctx, personality, &evaluation, pass_distance, is_goalkeeper);
 
-        // Game-management bias: a team protecting a lead (especially
-        // late, or as the weaker side) prefers sideways / backward
-        // balls over risky forward ones — real "hold the score"
-        // football.
-        let gm_intensity = ctx
-            .context
-            .tactical_for_team(ctx.player.team_id)
-            .game_management_intensity;
-        let gm_modifier = if gm_intensity > 0.05 {
-            let side_now = ctx.player.side.unwrap_or(PlayerSide::Left);
-            let forward_progress =
-                side_now.forward_delta(ctx.player.position.x, teammate.position.x);
-            if forward_progress > 5.0 {
-                (1.0 - gm_intensity * 0.45).max(0.3)
-            } else {
-                1.0 + gm_intensity * 0.60
-            }
-        } else {
-            1.0
-        };
+        // When seeing out a lead favour a *safe* outlet. Rewarding
+        // every backwards pass strands the side in its own third and
+        // overlooks the free man just ahead of the ball.
+        let protection = ctx.team().game_management_intensity();
+        let security = evaluation.success_probability - 0.80;
+        let gm_modifier = 1.0 + protection * security * 0.65;
 
-        // Apply graduated recency penalty to discourage ping-pong passing
-        // Apply congestion penalty to force ball out of huddles
-        let score = score
-            * ctx.ball().passer_recency_penalty(teammate.id)
-            * Self::congestion_penalty(ctx, &teammate)
-            * gm_modifier;
+        let score =
+            score * gm_modifier * Self::outlet_weight(ctx, &teammate, pass_distance, &evaluation);
         (score, is_acceptable)
     }
     /// The personality-weighted base score, before the one-shot retreat,
@@ -2089,6 +2073,15 @@ impl PassEvaluator {
 #[cfg(test)]
 mod tests {
     use super::PassEvaluator;
+
+    #[test]
+    fn a_clear_forward_lane_can_outweigh_an_isolated_back_pass() {
+        let up = PassEvaluator::progress_weight(0.7, 96.0, 1.0, 0.9);
+        let back = PassEvaluator::progress_weight(0.7, -96.0, 1.0, 1.8);
+        assert!(up * 0.9 > back * 1.8);
+        assert_eq!(PassEvaluator::progress_weight(0.7, 96.0, 0.0, 0.9), 1.0);
+        assert_eq!(PassEvaluator::progress_weight(0.1, -96.0, 1.0, 1.8), 1.0);
+    }
 
     #[test]
     fn density_penalty_zero_when_uncrowded() {

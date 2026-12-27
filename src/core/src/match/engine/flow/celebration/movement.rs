@@ -20,6 +20,9 @@ use std::f32::consts::TAU;
 impl GoalCelebration {
     /// Nobody walks through a touchline, even in a celebration.
     const TOUCHLINE_MARGIN: f32 = 12.0;
+    /// One 10 ms step at 7.5 m/s². Choreography runs at twice the
+    /// frequency of live outfield decisions.
+    const STRIDE_CHANGE: f32 = 0.006;
 
     /// Move `player` toward `target` at `speed` units per tick, and let
     /// whatever leap he is in the middle of run its course.
@@ -42,11 +45,15 @@ impl GoalCelebration {
             return;
         }
 
-        let step = speed.min(distance);
-        let (ux, uy) = (dx / distance, dy / distance);
-        player.velocity = Vector3::new(ux * step, uy * step, 0.0);
-        player.position.x += ux * step;
-        player.position.y += uy * step;
+        // A runner can still be chasing the ball in the opposite
+        // direction as the goal goes in. Brake into the turn and leave
+        // enough room to slow down again at the celebration or restart.
+        let change = Self::STRIDE_CHANGE;
+        let arrival = (change * change + 2.0 * change * distance).sqrt() - change;
+        let desired = Vector3::new(dx, dy, 0.0) * (speed.min(arrival) / distance);
+        player.velocity += (desired - player.velocity).cap_magnitude(change);
+        player.position.x += player.velocity.x;
+        player.position.y += player.velocity.y;
 
         // A celebration can take a player behind the goal line — that is
         // where the corner flag is, and it is where the ball is — but not

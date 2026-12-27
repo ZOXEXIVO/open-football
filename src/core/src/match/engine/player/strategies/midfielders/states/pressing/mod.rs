@@ -74,7 +74,7 @@ impl StateProcessingHandler for MidfielderPressingState {
                 };
                 ClosingPoint::goal_side(ctx, carrier.position, goal_side_bias)
             } else {
-                ClosingPoint::for_carrier(ctx, &carrier)
+                ClosingPoint::pressing(ctx, &carrier)
             };
 
             let closing = SteeringBehavior::Pursuit {
@@ -96,6 +96,9 @@ impl StateProcessingHandler for MidfielderPressingState {
 
         // Nobody has it — a pass in flight the plan has sent him with.
         if !ctx.ball().is_owned() {
+            if let Some(closing) = ClosingPoint::press_reception(ctx) {
+                return Some(closing + ctx.player().separation_velocity() * 0.15);
+            }
             return Some(
                 SteeringBehavior::Pursuit {
                     target: ctx.tick_context.positions.ball.position,

@@ -506,21 +506,9 @@ impl<'b> TeamOperationsImpl<'b> {
             .any(|t| t.tactical_positions.is_forward() || t.tactical_positions.is_midfielder())
     }
 
-    /// Should the team play in "possession mode" right now — i.e. slow
-    /// down, recycle the ball, reject risky forward passes? Real football
-    /// triggers:
-    ///   1. **Just won the ball.** Stabilize for a few seconds before
-    ///      looking to attack — avoids the rushed long-ball turnover
-    ///      that re-loses possession within a breath of winning it.
-    ///   2. **Leading in the match.** Already captured by
-    ///      `prefer_possession()` on the coach (WasteTime / ParkTheBus
-    ///      / SlowDown); we union it here so one helper covers all
-    ///      realistic triggers.
-    ///   3. **Team is tired.** A fatigued squad keeps the ball to rest.
-    ///   4. **Attack not ready.** No forward in a shooting threat — no
-    ///      point pushing forward into nothing.
-    ///   5. **Late in a competitive match.** Final 10 minutes, any
-    ///      team ahead or drawing plays safer than earlier.
+    /// Give a break priority, then settle after a regain, when tired,
+    /// or while waiting for support. A coach can explicitly ask the team
+    /// to recycle. Mild caution alone still leaves a forward pass open.
     pub fn should_play_possession(&self) -> bool {
         let ctx = self.ctx;
         // A LIVE COUNTER OVERRIDES EVERY SLOW-DOWN TRIGGER. The first
@@ -538,7 +526,7 @@ impl<'b> TeamOperationsImpl<'b> {
         if self.counter_window() {
             return false;
         }
-        if self.prefers_keeping_the_ball() {
+        if self.prioritises_recycling() {
             return true;
         }
 
@@ -575,10 +563,20 @@ impl<'b> TeamOperationsImpl<'b> {
     /// a slow, patient plan, and a stance turned toward protecting what it
     /// has.
     pub fn prefers_keeping_the_ball(&self) -> bool {
+        self.plan_retention() - Self::KEEP_STANCE * self.tactical().stance > Self::KEEP_FROM
+    }
+
+    fn plan_retention(&self) -> f32 {
         let plan = &self.coach().plan;
-        let keep = 0.5 * (1.0 - plan.tempo) + 0.5 * (1.0 - plan.directness)
-            - Self::KEEP_STANCE * self.tactical().stance;
-        keep > Self::KEEP_FROM
+        0.5 * (1.0 - plan.tempo) + 0.5 * (1.0 - plan.directness)
+    }
+
+    /// Only a possession plan or a strong instruction to see the game
+    /// out should pre-empt normal pass selection. A mild preference for
+    /// security already enters the risk calculation there.
+    pub fn prioritises_recycling(&self) -> bool {
+        self.prefers_keeping_the_ball()
+            && (self.plan_retention() > Self::KEEP_FROM || self.game_management_intensity() > 0.75)
     }
 
     /// The plan's appetite for risk, before the stance moves it.

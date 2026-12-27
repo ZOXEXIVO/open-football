@@ -44,7 +44,11 @@ impl ContinentalQualification {
     /// Countries ordered by reputation, strongest first — the coefficient
     /// ranking every allocation below is keyed on.
     pub fn ranked_countries(continent: &Continent) -> Vec<&Country> {
-        let mut countries: Vec<&Country> = continent.countries.iter().collect();
+        let mut countries: Vec<&Country> = continent
+            .countries
+            .iter()
+            .filter(|country| country.has_domestic_leagues())
+            .collect();
         countries.sort_by_key(|c| Reverse(c.reputation));
         countries
     }

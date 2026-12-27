@@ -90,11 +90,11 @@ impl PassOriginRestart {
     /// Shape changes overlap preparation and the chasing side can hurry.
     pub fn set_routine_ticks(self) -> u64 {
         match self {
-            PassOriginRestart::ThrowIn => 1_150,
+            PassOriginRestart::ThrowIn => 1_400,
             // Goal kicks wait separately for the shape and a clear area.
             PassOriginRestart::GoalKick => 250,
             PassOriginRestart::Corner => 2_100,
-            PassOriginRestart::DirectFreeKick => 2_400,
+            PassOriginRestart::DirectFreeKick => 2_650,
             PassOriginRestart::IndirectFreeKick => 1_500,
             PassOriginRestart::Penalty => 6_000,
             PassOriginRestart::OpenPlay | PassOriginRestart::DropBall => 0,
@@ -523,14 +523,18 @@ impl AwaitedRestart {
         self.hold = Some(RestartHold { until_tick, reason });
     }
 
-    /// His routine over this restart for a side `hurry` (0..1) in a rush to
-    /// take it. With the clock fully against it a side skips
-    /// [`Self::HURRIED_SHARE`] of it.
+    /// A trailing team can hurry the taker. Organising a wall or waiting
+    /// for the referee at a penalty takes time regardless of the score.
     pub fn routine_ticks(&self, hurry: f32) -> u64 {
-        (self.origin.set_routine_ticks() as f32 * (1.0 - Self::HURRIED_SHARE * hurry)) as u64
+        let share = match self.origin {
+            PassOriginRestart::Penalty => 0.2,
+            PassOriginRestart::Corner
+            | PassOriginRestart::DirectFreeKick
+            | PassOriginRestart::IndirectFreeKick => 0.35,
+            _ => 0.50,
+        };
+        (self.origin.set_routine_ticks() as f32 * (1.0 - share * hurry)) as u64
     }
-
-    const HURRIED_SHARE: f32 = 0.7;
 
     pub fn is_held(&self, tick: u64) -> bool {
         self.hold.is_some_and(|h| tick < h.until_tick)

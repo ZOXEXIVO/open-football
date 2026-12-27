@@ -15,9 +15,8 @@
 
 #![cfg(test)]
 
-use super::goal_celebration_tests::squad;
+use super::kickoff_tests::{everybody_at, squad_for};
 use super::recording_globals::RecordingGlobals;
-use crate::MatchRuntime;
 use crate::r#match::MatchResultRaw;
 use crate::r#match::engine::context::MatchEngineConfig;
 use crate::r#match::engine::engine::FootballEngine;
@@ -26,38 +25,17 @@ use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::result::{
     CLOSING_CLIP_MS, GOAL_CLIP_POST_ROLL_MS, GOAL_CLIP_PRE_ROLL_MS, OPENING_CLIP_MS, RecordingScope,
 };
+use crate::{MatchRuntime, MatchTacticType, Tactics};
 
-/// Plays until a match with at least one goal comes out, and returns it.
-///
-/// Nothing is asserted about WHICH match: a goalless one is a legitimate
-/// result this file has nothing to say about, and pinning a seed would only
-/// make the test brittle — the engine's stream is perturbed by whatever else
-/// the suite is running (see the `core_suite_rng_flakiness` note).
-///
-/// ⚠ THE RETRY BUDGET IS SIZED FOR A **DEBUG** MATCH, NOT A REAL ONE. The
-/// ceiling was 5, justified by "at two and a bit goals a match, five goalless
-/// in a row is a one-in-a-hundred-thousand event". That arithmetic is for
-/// ninety minutes, and this only ever runs under `cfg(debug_assertions)`,
-/// where [`MATCH_HALF_TIME_MS`](crate::r#match::engine::engine::MATCH_HALF_TIME_MS)
-/// makes a half FIVE minutes. Ten minutes of football at 2.6 goals per ninety
-/// is λ ≈ 0.29, so a single match is goalless about three quarters of the
-/// time and five in a row is a **one-in-four** event — the test was failing
-/// on the population goal rate itself, and any calibration change that moved
-/// goals at all could tip it either way.
-///
-/// The loop stops at the first scoring match, so a wider ceiling costs
-/// nothing in the ordinary case and only spends time in the tail it exists to
-/// survive.
-///
-/// ⚠ **The λ above is an estimate and the fixture's real one is lower.**
-/// Measured 2026-09-06 by playing all forty seeds instead of stopping at the
-/// first goal: **6 of 40 score, 0.175 goals a match** — 1.6 per ninety, not
-/// 2.6, because this fixture is two `squad()` sides over ten minutes with
-/// none of the game-state dynamics a full match has. At 85% goalless a
-/// twenty-deep tail is a **4% event, not 0.3%**, and the suite duly hit one:
-/// the first scoring seed here is the twenty-FIRST. Forty leaves 0.15% and
-/// still exits after ~7 attempts in the ordinary case.
-fn match_with_a_goal() -> MatchResultRaw {
+/// Play the same 4-4-2 with football skills on both sides. The
+/// celebration fixture only sets physical attributes because its
+/// scorer is supplied. Here the sides have to create and finish a
+/// chance themselves, even in a ten-minute debug match.
+fn match_with_a_goal() -> Option<MatchResultRaw> {
+    let tactic = MatchTacticType::T442;
+    let shape = Tactics::new(tactic);
+    let positions = shape.positions();
+    let squad = |team, base| squad_for(team, base, everybody_at(14.0), tactic, positions, false);
     for seed in 0..40u64 {
         let mut config = MatchEngineConfig::seeded(0x0F00_0000 + seed);
         config.match_recordings = true;
@@ -65,10 +43,10 @@ fn match_with_a_goal() -> MatchResultRaw {
             FootballEngine::<840, 545>::play_with_config(squad(1, 100), squad(2, 200), config);
         let score = result.score.as_ref().expect("a score");
         if score.home_team.get() + score.away_team.get() > 0 {
-            return result;
+            return Some(result);
         }
     }
-    panic!("forty matches in a row finished goalless — the engine is not scoring at all");
+    None
 }
 
 /// One test rather than two, because the scope is process-global (like
@@ -95,6 +73,7 @@ fn a_clipped_recording_holds_the_goals_and_nothing_else() {
     MatchRuntime::set_recording_scope(RecordingScope::Goals);
     let result = match_with_a_goal();
     MatchRuntime::set_recording_scope(RecordingScope::Full);
+    let result = result.expect("forty matches in a row finished goalless");
 
     let goals: Vec<u64> = result
         .score

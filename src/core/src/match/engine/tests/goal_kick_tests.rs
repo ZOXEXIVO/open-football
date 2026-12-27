@@ -451,6 +451,7 @@ fn the_election_stands_down_while_the_ball_is_out_of_play() {
     use crate::PlayerFieldPositionGroup;
     use crate::r#match::GameTickContext;
     use crate::r#match::goalkeepers::states::state::GoalkeeperState;
+    use crate::r#match::midfielders::states::MidfielderState;
     use crate::r#match::player::state::PlayerState;
     use crate::r#match::player::transition::TransitionSource;
 
@@ -474,10 +475,24 @@ fn the_election_stands_down_while_the_ball_is_out_of_play() {
         }
     }
     let nearer = nearer.expect("the defending side has an outfielder");
+    let opponent = field.get_player_mut(206).unwrap();
+    opponent.position = spot;
+    opponent.transition_to(
+        PlayerState::Midfielder(MidfielderState::TakeBall),
+        TransitionSource::Handler,
+    );
 
     let tick_context = GameTickContext::new(&field, &context.players);
     let keeper = field.players.iter().find(|p| p.id == gk).unwrap();
     let mate = field.players.iter().find(|p| p.id == nearer).unwrap();
+    assert!(
+        PlayerFieldPositionGroup::should_yield_takeball(
+            PlayerFieldPositionGroup::Midfielder,
+            field.get_player(206).unwrap(),
+            &tick_context
+        ),
+        "an existing chase must end when a restart belongs to somebody else"
+    );
 
     assert!(
         !PlayerFieldPositionGroup::should_yield_takeball(

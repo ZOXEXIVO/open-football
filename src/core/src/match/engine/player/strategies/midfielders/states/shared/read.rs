@@ -70,9 +70,6 @@ impl MidfielderRead {
     /// each distance per point of deficit.
     const TIRED_BELOW: f32 = 0.70;
     const TIRED_SHRINK: f32 = 2.0;
-    /// How far past a containing midfielder the carrier has to be (0.5 m)
-    /// before he is closing again.
-    const GONE_PAST: f32 = 4.0;
     /// A man the plan has given nobody becomes his inside this (10 m), and
     /// stays his out to `PICK_RANGE` (12.5 m).
     const COMMIT_RANGE: f32 = 80.0;
@@ -190,27 +187,42 @@ impl MidfielderRead {
         }
     }
 
-    /// In front of the carrier on his line to goal. Level or behind, he has
-    /// been gone past. A man already containing is gone past only once the
-    /// carrier is half a body by him, as he gives the carrier up at
-    /// `DISENGAGE` rather than `COMMIT`.
+    /// Goal-side or close enough to block from the carrier's shoulder.
     pub fn is_goal_side(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> bool {
-        let slack = if ctx.player.state == PlayerState::Midfielder(MidfielderState::Jockeying) {
-            Self::GONE_PAST
-        } else {
-            0.0
-        };
-        RecoveryChallenge::lead(ctx, carrier.position) > -slack
+        let jockeying = ctx.player.state == PlayerState::Midfielder(MidfielderState::Jockeying);
+        RecoveryChallenge::can_contain(ctx, carrier, jockeying)
     }
 
     /// His man, near enough to go to, and nothing that makes `Guarding` give
     /// him up.
     fn mark(ctx: &StateProcessingContext) -> Option<MidfielderState> {
         let man = Self::man(ctx)?;
-        let reach = if ctx.team().my_mark().is_some() {
+        // Do not run out of the block to start a distant marking job
+        // while the ball is crossing midfield. Honour an existing mark
+        // through its release radius and close the intended receiver or
+        // a runner in the area as soon as the plan identifies him.
+        let assigned = ctx.team().my_mark().is_some();
+        let in_area = ctx
+            .context
+            .penalty_area(ctx.player.side == Some(PlayerSide::Left))
+            .contains(&man.position);
+        let receiving = ctx.tick_context.ball.pass_target == Some(man.id);
+        // The first touch on a distant pass should not send a midfielder
+        // chasing an unrelated runner nearly twenty metres away. Close
+        // early near the ball, in the box or on the actual receiver.
+        let near_play = ctx.ball().distance() <= Self::COMMIT_RANGE;
+        let reach = if assigned && (in_area || receiving || (near_play && ctx.ball().is_owned())) {
             MarkEngagement::ENGAGE
-        } else {
+        } else if in_area || receiving || (assigned && ctx.ball().is_owned()) {
             Self::COMMIT_RANGE
+        } else if assigned {
+            Self::COMMIT_RANGE * 0.6
+        } else if near_play {
+            TackleEngagement::DISENGAGE
+        } else {
+            // Stay in the passing lane when a distant, unassigned
+            // opponent briefly crosses the midfielder's path.
+            return None;
         };
         (man.distance(ctx) <= reach && !Self::refuses(ctx, &man))
             .then_some(MidfielderState::Guarding)
@@ -265,14 +277,24 @@ impl MidfielderRead {
     /// the man taking him further from his place than his bound — except
     /// inside his own area, where the man comes first.
     pub fn refuses(ctx: &StateProcessingContext, man: &MatchPlayerLite) -> bool {
-        if !ctx.ball().on_own_side() && ctx.ball().distance() > Self::BALL_GONE {
+        // Once a marker has broken off to recover, get a couple of
+        // strides back inside his zone before turning to follow again.
+        // A distant assigned man can pull him back and forth across
+        // the same bound too. Keep following a nearby or dangerous run.
+        let returning = matches!(
+            ctx.player.state,
+            PlayerState::Midfielder(MidfielderState::TrackingBack | MidfielderState::HoldingShape)
+        ) && (ctx.team().my_mark().is_none()
+            || (man.distance(ctx) > Self::COMMIT_RANGE && ctx.ball().distance() > 48.0));
+        let margin = if returning { 24.0 } else { 0.0 };
+        if !ctx.ball().on_own_side() && ctx.ball().distance() > Self::BALL_GONE - margin {
             return true;
         }
         let in_own_area = ctx
             .context
             .penalty_area(ctx.player.side == Some(PlayerSide::Left))
             .contains(&man.position);
-        !in_own_area && ctx.team().distance_from_anchor() > Self::BOUND
+        !in_own_area && ctx.team().distance_from_anchor() > Self::BOUND - margin
     }
 
     /// Out of his place with no job that keeps him out: the recovery run

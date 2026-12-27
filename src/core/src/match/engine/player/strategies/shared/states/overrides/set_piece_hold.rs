@@ -40,7 +40,7 @@ use crate::r#match::forwarders::states::ForwardState;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::player::state::PlayerState;
-use crate::r#match::{GameTickContext, MatchPlayer, StateProcessingResult, SteeringBehavior};
+use crate::r#match::{GameTickContext, MatchPlayer, StateProcessingResult};
 use nalgebra::Vector3;
 
 /// Distance from the ball (field units, 1 u = 0.125 m) at which a player
@@ -51,10 +51,6 @@ const RELEASE_FULL: f32 = 32.0;
 /// Distance at which the hold is at full strength again. Between the two
 /// it eases, so there is no radius at which a player's velocity flips.
 const RELEASE_NONE: f32 = 96.0;
-/// How hard a player brakes onto his station. Generous: the point is to
-/// stop drifting, not to snap to a coordinate.
-const STATION_SLOWING: f32 = 10.0;
-
 /// The set-piece position hold.
 pub struct SetPieceHold;
 
@@ -67,9 +63,6 @@ impl SetPieceHold {
         tick_context: &GameTickContext,
         result: &mut StateProcessingResult,
     ) {
-        let Some(station) = player.set_piece_station else {
-            return;
-        };
         // He stays down: a restart's shape does not get to move him.
         if player.state == PlayerState::Injured {
             return;
@@ -81,17 +74,15 @@ impl SetPieceHold {
         if !RestartShape::is_shaped(tick_context.ball.pass_origin_restart) {
             return;
         }
+        let Some(station) = player.set_piece_station else {
+            return;
+        };
         let weight = Self::hold_weight(player, tick_context);
         if weight <= 0.0 {
             return;
         }
 
-        let station_velocity = SteeringBehavior::Arrive {
-            target: station,
-            slowing_distance: STATION_SLOWING,
-        }
-        .calculate(player)
-        .velocity;
+        let station_velocity = Self::station_velocity(player, station);
 
         let own = result.velocity.unwrap_or_else(Vector3::zeros);
         result.velocity = Some(own * (1.0 - weight) + station_velocity * weight);
@@ -116,10 +107,19 @@ impl SetPieceHold {
         // forbidden to run.
         //
         // Floored at `weight` exactly, which is the share of the final
-        // velocity the station owns — the same "permit this component and
-        // nothing more" rule the other two overrides use. `Arrive` still
-        // decelerates them into the station, so nobody overshoots it.
+        // velocity the station owns.
         result.effort_floor = result.effort_floor.max(weight);
+    }
+
+    /// Adjacent wall slots are only five units apart. The three-unit
+    /// open-play arrival radius lets neighbours stop on the same spot.
+    /// Ease into the final stride and settle within 2.5 cm.
+    fn station_velocity(player: &MatchPlayer, station: Vector3<f32>) -> Vector3<f32> {
+        let gap = station - player.position;
+        if gap.norm_squared() <= 0.2 * 0.2 {
+            return Vector3::zeros();
+        }
+        (gap * 0.045).cap_magnitude(player.max_speed_with_condition_cached())
     }
 
     /// How much of the player's movement the station owns this tick,
@@ -153,7 +153,9 @@ impl SetPieceHold {
         }
         // The taker has a free kick or a penalty at his feet, and nobody
         // may come off his station until he has kicked it.
-        if tick_context.ball.set_piece_kicker.is_some() {
+        if tick_context.ball.set_piece_kicker.is_some()
+            || (tick_context.ball.throw_taker.is_some() && tick_context.ball.held_in_hands)
+        {
             return if tick_context.ball.current_owner == Some(player.id) {
                 0.0
             } else {

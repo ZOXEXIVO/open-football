@@ -486,8 +486,14 @@ impl Ball {
     /// this `decisions` (1..20).
     pub(crate) fn handball_chance(height: f32, decisions: f32) -> f32 {
         let decisions = (decisions / 20.0).clamp(0.0, 1.0);
-        let at_arm_height = (Self::ARM_LOW..=Self::ARM_HIGH).contains(&height);
-        (if at_arm_height { 0.06 } else { 0.01 }) * (1.4 - 0.8 * decisions)
+        // A standing block at the ankle cannot hit an arm. The hand
+        // comes into reach below waist height as the defender crouches.
+        let exposure = if (Self::ARM_LOW..=Self::ARM_HIGH).contains(&height) {
+            0.06
+        } else {
+            0.01 * ((height - 0.4) / (Self::ARM_LOW - 0.4)).clamp(0.0, 1.0)
+        };
+        exposure * (1.4 - 0.8 * decisions)
     }
 
     /// Where a blocked shot that drops loose comes to rest from the block
@@ -690,31 +696,15 @@ impl Ball {
         let rev_y = -shot_dir.x * angle.sin() + (-shot_dir.y) * angle.cos();
         let tick = self.current_tick_cached;
 
-        // ⚠ THE CORNER SHARE HERE IS DELIBERATELY FLAT, and depth-scaling
-        // it is a mistake worth documenting because the idea is tempting.
-        //
-        // A defender who HOOKS a delivery behind is choosing to, and the
-        // closer to his own line he is the less choice he has — that is
-        // why `heads_it_behind` in the cross contest scales with depth. A
-        // BLOCKED SHOT is not a choice at all: the ball keeps most of its
-        // goalward momentum through a small deflection, so it carries over
-        // the byline from sixteen metres about as readily as from six. The
-        // thing that decides is the deflection angle, which the spread
-        // above already draws.
-        //
-        // Scaling it on depth was measured against this engine's own
-        // geometry and would have made it worse, not better: blocks land
-        // at ~119u from the blocker's line (`at the strike` in the shot
-        // census), so an `urgency²` curve over the penalty area puts
-        // almost every block on the floor of the curve and would have cut
-        // block-fed corners from 0.74 a match to near zero.
+        // Glancing contact carries on behind more often than it comes
+        // straight back to the shooter. Only the uncontrolled fraction
+        // can ricochet, including the small risk of turning it on goal.
         let p_controlled = controlled_block_prob;
-        // A loose block is a second ball in front of goal; the share was
-        // re-fitted 0.40 → 0.20 toward the corner against goals and shots.
-        let p_corner = p_controlled + 0.43;
-        let p_safe = p_corner + 0.23;
-        let p_loose = p_safe + 0.20;
-        // remainder ~14% → unlucky deflection toward goal (slows but stays live)
+        let free = 1.0 - p_controlled;
+        let p_corner = p_controlled + free * 0.70;
+        let p_safe = p_corner + free * 0.15;
+        let p_loose = p_safe + free * 0.13;
+
         Some(ShotBlockPlan {
             blocker_pos,
             blocker_carrier,

@@ -118,6 +118,14 @@ impl StateProcessingHandler for ForwardPassingState {
             ));
         }
 
+        // With no outlet, running can immediately ask for the same
+        // blocked pass. Take the ball away from the marker instead.
+        if ctx.in_state_time > MAX_PASS_DURATION && ctx.players().opponents().exists(25.0) {
+            return Some(StateChangeResult::with_forward_state(
+                ForwardState::Dribbling,
+            ));
+        }
+
         // No good pass option found. Hysteresis against Dribbling: we
         // only route BACK to Dribbling if a defender is VERY close (<8u,
         // tight enough that we need to beat them) AND we've had a real

@@ -172,7 +172,7 @@ impl InterceptionContest {
     /// be putting the geometry back.
     /// With the foot trap separated from a stretch, 0.30 gave 54
     /// interceptions per side at level 14. Keep a lunge harder to win.
-    const GAIN: f32 = 0.22;
+    const GAIN: f32 = 0.135;
     pub(crate) const MIN_SPEED: f32 = 0.20;
     /// Nothing is a certainty.
     pub(crate) const CAP: f32 = 0.95;
@@ -270,11 +270,11 @@ impl InterceptionContest {
         let feet = (1.0 - (miss / 4.0).powi(2)).max(0.0);
         let low = ((0.5 - height) / 0.3).clamp(0.0, 1.0);
         let trap = if set {
-            (1.7 - speed).clamp(0.0, 1.0)
+            (1.6 - speed).clamp(0.0, 1.0)
         } else {
             (0.75 - speed).clamp(0.0, 0.5)
         };
-        let gain = Self::GAIN + 0.98 * feet * low * trap;
+        let gain = Self::GAIN + 0.83 * feet * low * trap;
         (reach * pace * ready * skill * gain).clamp(0.0, Self::CAP)
     }
 }

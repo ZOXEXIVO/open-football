@@ -14,7 +14,10 @@ use nalgebra::Vector3;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
 
-const PICKUP_DISTANCE_THRESHOLD: f32 = 1.0; // Maximum distance to actually gather the ball
+// His feet stop short of the ball when he bends to collect it. The
+// horizontal coordinates use eight units per metre, height uses metres.
+const PICKUP_DISTANCE_THRESHOLD: f32 = 4.0;
+const PICKUP_HEIGHT: f32 = 0.7;
 /// The state is entered from up to ~10u away (a keeper walking onto a
 /// ball rolling through their box), so it needs an approach phase. Beyond
 /// this the ball is someone else's problem.
@@ -95,7 +98,9 @@ impl StateProcessingHandler for GoalkeeperPickingUpState {
                 GoalkeeperState::Standing,
             ));
         }
-        if ball_distance > PICKUP_DISTANCE_THRESHOLD {
+        if ball_distance > PICKUP_DISTANCE_THRESHOLD
+            || ctx.tick_context.positions.ball.position.z > PICKUP_HEIGHT
+        {
             // Still closing — `velocity()` walks us onto it.
             return None;
         }

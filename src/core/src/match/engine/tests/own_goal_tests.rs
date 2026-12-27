@@ -134,6 +134,30 @@ fn a_defenders_touch_on_a_cross_does_not() {
 }
 
 #[test]
+fn only_the_conceding_keeper_loses_confidence_on_a_goal() {
+    for own_goal in [false, true] {
+        let (mut field, mut context) = kickoff();
+        let home = keeper(&field, PlayerSide::Left);
+        let away = keeper(&field, PlayerSide::Right);
+        let scorer = outfielder(&field, PlayerSide::Left, 2);
+        let confidence =
+            |ctx: &MatchContext, id| ctx.psychology.get(id).map_or(0.0, |s| s.confidence);
+        let (conceding, other) = if own_goal { (home, away) } else { (away, home) };
+        let before = confidence(&context, conceding);
+        let unchanged = confidence(&context, other);
+
+        PlayerEventDispatcher::dispatch(
+            PlayerEvent::Goal(scorer, own_goal),
+            &mut field,
+            &mut context,
+            &mut ResultMatchPositionData::new(),
+        );
+        assert!(confidence(&context, conceding) < before);
+        assert_eq!(confidence(&context, other), unchanged);
+    }
+}
+
+#[test]
 fn a_cross_deflected_in_is_an_own_goal() {
     let (mut field, context) = kickoff();
     cross(&mut field, &context);

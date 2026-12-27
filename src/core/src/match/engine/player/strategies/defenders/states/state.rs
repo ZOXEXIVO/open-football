@@ -133,11 +133,15 @@ impl DefenderStrategies {
         };
         // A man holding the shape moves at the pace the play asks of him
         // (`ShapeTempo`): the state chooses where, the tempo how fast.
-        let tempo =
-            (state.holds_the_shape() && ShapeTempo::applies(&state_processor.ctx())).then(|| {
-                let ctx = state_processor.ctx();
-                ShapeTempo::to(&ctx, DefensiveSlot::point(&ctx))
-            });
+        let tempo = if state.holds_the_shape() && ShapeTempo::applies(&state_processor.ctx()) {
+            let ctx = state_processor.ctx();
+            Some(ShapeTempo::to(&ctx, DefensiveSlot::point(&ctx)))
+        } else if state == DefenderState::HoldingLine && !ShapeTempo::defenders_off() {
+            let ctx = state_processor.ctx();
+            Some(ShapeTempo::defending(&ctx, DefensiveSlot::point(&ctx)))
+        } else {
+            None
+        };
 
         let mut result = Self::dispatch(state, state_processor);
         // An imposed movement with its own effort floor (keeper release

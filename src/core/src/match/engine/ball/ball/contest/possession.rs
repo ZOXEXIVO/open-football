@@ -23,11 +23,39 @@ use crate::r#match::engine::psychology::LapseFamily;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::events::EventCollection;
-#[cfg(feature = "match-logs")]
-use crate::r#match::player::strategies::passing::CrossType;
+use crate::r#match::shared_states::TackleEngagement;
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::CrossDiag;
+use nalgebra::Vector3;
 use std::collections::VecDeque;
+
+/// An opponent can retreat with the runner. Crossing the place where
+/// they first met only counts if the carrier also gets clear of the man.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CarryChallenge {
+    marker: u32,
+    at: Vector3<f32>,
+    beaten: bool,
+}
+
+impl CarryChallenge {
+    fn new(marker: u32, at: Vector3<f32>) -> Self {
+        Self {
+            marker,
+            at,
+            beaten: false,
+        }
+    }
+
+    fn observe(&mut self, start: Vector3<f32>, runner: Vector3<f32>, marker: Vector3<f32>) {
+        let lead = (runner - marker).xy();
+        let path = (runner - start).xy();
+        // Get half a metre past the challenger and out of tackling
+        // distance while still in control. A later recovery is possible.
+        self.beaten |= lead.norm_squared() > TackleEngagement::CONTACT.powi(2)
+            && lead.dot(&path) > 4.0 * path.norm();
+    }
+}
 
 /// How the current ball carrier came by the ball.
 ///
@@ -296,11 +324,11 @@ impl Ball {
         // was cut out on the way up, at head height, or after landing,
         // and those are three different bugs.
         #[cfg(feature = "match-logs")]
-        if !self.cross_contest_resolved && self.pending_cross_type.is_some_and(CrossType::is_lofted)
-        {
+        if !self.cross_contest_resolved {
             CrossDiag::note_disarmed_at(self.position.z);
         }
         self.pending_pass_passer = None;
+        self.pressers_at_pass_count = 0;
         self.pending_pass_origin = None;
         self.pending_pass_target = None;
         self.pending_pass_was_cross = false;
@@ -403,7 +431,8 @@ impl Ball {
                     prev,
                     self.carry_start_position,
                     self.position,
-                    self.carry_opponents.map(|duel| duel.map(|(_, pos)| pos)),
+                    self.carry_opponents
+                        .map(|duel| duel.filter(|d| d.beaten).map(|d| d.at)),
                 ));
                 self.carry_owner = controlled;
                 self.carry_start_tick = self.current_tick_cached;
@@ -425,7 +454,7 @@ impl Ball {
         self.carry_opponents
             .iter()
             .flatten()
-            .any(|(id, _)| *id == player_id)
+            .any(|duel| duel.marker == player_id)
     }
 
     /// Remember a take-on while the two players are actually contesting
@@ -437,8 +466,15 @@ impl Ball {
         let Some(runner) = players.iter().find(|p| p.id == id) else {
             return;
         };
+        for duel in self.carry_opponents.iter_mut().flatten() {
+            if !duel.beaten
+                && let Some(marker) = players.iter().find(|p| p.id == duel.marker && !p.off_pitch)
+            {
+                duel.observe(self.carry_start_position, runner.position, marker.position);
+            }
+        }
         let speed = runner.velocity.xy().norm();
-        if speed < 0.16
+        if speed < 0.12
             || self.held_in_hands
             || self.carry_opponents.last().is_some_and(Option::is_some)
         {
@@ -453,7 +489,7 @@ impl Ball {
             }
             let gap = (marker.position - runner.position).xy();
             if gap.norm_squared() > 12.0 * 12.0
-                || gap.dot(&runner.velocity.xy()) < 4.0 * speed
+                || gap.dot(&runner.velocity.xy()) < 2.0 * speed
                 || self.challenged_by(marker.id)
             {
                 continue;
@@ -461,7 +497,7 @@ impl Ball {
             let Some(slot) = self.carry_opponents.iter_mut().find(|id| id.is_none()) else {
                 return;
             };
-            *slot = Some((marker.id, marker.position));
+            *slot = Some(CarryChallenge::new(marker.id, marker.position));
         }
     }
 }
@@ -469,7 +505,20 @@ impl Ball {
 #[cfg(test)]
 mod completed_pass_tests {
     use super::*;
-    use nalgebra::Vector3;
+
+    #[test]
+    fn a_retreating_marker_is_beaten_only_after_the_runner_gets_clear() {
+        let at = |x| Vector3::new(x, 100.0, 0.0);
+        let mut duel = CarryChallenge::new(11, at(110.0));
+        duel.observe(at(100.0), at(130.0), at(142.0));
+        assert!(!duel.beaten);
+        duel.observe(at(100.0), at(140.0), at(134.0));
+        assert!(!duel.beaten);
+        duel.observe(at(100.0), at(150.0), at(138.0));
+        assert!(duel.beaten);
+        duel.observe(at(100.0), at(152.0), at(154.0));
+        assert!(duel.beaten);
+    }
 
     #[test]
     fn a_reserved_pass_only_becomes_a_carry_on_control() {
@@ -484,7 +533,7 @@ mod completed_pass_tests {
         ball.tick_carry_tracker(&mut events);
         assert_eq!(ball.carry_start_tick, 82);
         assert_eq!(ball.carry_start_position, ball.position);
-        ball.carry_opponents[0] = Some((11, ball.position));
+        ball.carry_opponents[0] = Some(CarryChallenge::new(11, ball.position));
         ball.current_owner = None;
         ball.tick_carry_tracker(&mut events);
         assert!(events.has_events());

@@ -101,7 +101,12 @@ impl StateProcessingHandler for MidfielderDribblingState {
         // and effectively never fired; 3 m is being closed down by two.
         // Press resistance buys the extra beat before he has to give it.
         let swarm_radius = (2.4 + mid_profile.press_resistance * 1.4) * U_PER_M;
-        if ctx.players().opponents().nearby(swarm_radius).count() >= 2 {
+        // Passing bails out to this dribble when every lane is blocked.
+        // Sending him straight back without an outlet would trap him in
+        // the same scan for the rest of the possession.
+        if ctx.players().opponents().nearby(swarm_radius).count() >= 2
+            && PassEvaluator::find_best_pass_option(ctx, 400.0).is_some()
+        {
             return Some(StateChangeResult::with_midfielder_state(
                 MidfielderState::Passing,
             ));

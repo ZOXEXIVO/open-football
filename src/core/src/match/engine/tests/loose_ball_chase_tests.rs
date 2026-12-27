@@ -50,14 +50,16 @@ use super::goal_celebration_tests::squad;
 use crate::PlayerFieldPositionGroup;
 use crate::r#match;
 use crate::r#match::engine::ball::ball::{
-    Ball, BallRoll, CONTROL_DISTANCE, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE,
+    AerialReach, Ball, BallRoll, CONTROL_DISTANCE, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE,
 };
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::EventCollection;
 use crate::r#match::midfielders::states::{MidfielderState, MidfielderTakeBallState};
-use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::state::{PlayerMatchState, PlayerState};
+use crate::r#match::player::strategies::passing::CrossType;
+use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::position_ball::BallFieldData;
-use crate::r#match::shared_states::{ChasePath, LooseBallChase};
+use crate::r#match::shared_states::{ChasePath, ClosingPoint, LooseBallChase};
 use crate::r#match::{
     GameTickContext, MatchContext, MatchField, MatchPlayer, MatchPlayerCollection, PlayerSide,
     StateProcessingContext, StateProcessingHandler, SteeringBehavior,
@@ -589,6 +591,7 @@ fn rolling(position: Vector3<f32>, velocity: Vector3<f32>) -> BallFieldData {
         velocity,
         spin: Vector3::zeros(),
         landing_position: position,
+        cross_drop: None,
     }
 }
 
@@ -663,6 +666,7 @@ fn a_ball_in_the_air_is_priced_at_its_landing_spot() {
         velocity: Vector3::new(1.0, 0.0, 0.2),
         spin: Vector3::zeros(),
         landing_position: landing,
+        cross_drop: None,
     };
     let path = ChasePath::project(&ball, 840.0, 545.0);
     assert_eq!(path.time_to_reach(landing, 0.5, LOOSE_CLAIM_DISTANCE), 0.0);
@@ -794,6 +798,185 @@ fn a_pass_in_flight_ends_where_its_receiver_takes_it() {
         "he gets there first: {cost:.0} vs {:.0} ticks",
         end.tick
     );
+}
+
+#[test]
+fn both_sides_meet_a_lofted_cross_at_heading_height() {
+    check_cross_drop(Some(CrossType::FloatedFarPost));
+}
+
+#[test]
+fn both_sides_meet_a_wide_pass_lifted_over_traffic() {
+    check_cross_drop(None);
+}
+
+fn check_cross_drop(kind: Option<CrossType>) {
+    let (field, context, tick_context) = election(
+        |p| match p.id {
+            105 => p.position = Vector3::new(688.0, 266.0, 0.0),
+            205 => p.position = Vector3::new(701.0, 276.0, 0.0),
+            _ => {}
+        },
+        |b| {
+            b.position = Vector3::new(670.0, 272.0, 4.0);
+            b.velocity = Vector3::new(1.0, 0.0, -0.05);
+            b.pending_cross_type = kind;
+            b.cross_contest_resolved = false;
+            b.pass_target_player_id = Some(105);
+            b.flags.in_flight_state = 100;
+            b.update_landing_cache();
+        },
+    );
+    let (mut drop, _) = field.ball.natural_drop(AerialReach::ATTACKED).unwrap();
+    drop.z = 0.0;
+    assert!(field.ball.cached_landing_position.x > drop.x + 10.0);
+    for id in [105, 205] {
+        let ctx = StateProcessingContext {
+            in_state_time: 0,
+            player: field.get_player(id).unwrap(),
+            context: &context,
+            tick_context: &tick_context,
+        };
+        assert_eq!(LooseBallChase::aim(&ctx).0, drop);
+        assert_eq!(LooseBallChase::interception_point(&ctx), drop);
+    }
+    assert_eq!(tick_context.chase.path_end().unwrap().point, drop);
+}
+
+#[test]
+fn a_presser_closes_the_reception_instead_of_following_the_kick() {
+    let (field, context, tick_context) = election(
+        |p| match p.id {
+            205 => p.position = Vector3::new(496.0, 272.0, 0.0),
+            105 => p.position = Vector3::new(450.0, 332.0, 0.0),
+            _ => {}
+        },
+        |b| {
+            b.position = Vector3::new(400.0, 272.0, 0.0);
+            b.velocity = Vector3::x();
+            b.pass_target_player_id = Some(205);
+            b.flags.in_flight_state = 100;
+            b.pending_pass_aim = Some(Vector3::new(496.0, 272.0, 0.0));
+        },
+    );
+    let press = |id| {
+        ClosingPoint::press_reception(&StateProcessingContext {
+            in_state_time: 0,
+            player: field.get_player(id).unwrap(),
+            context: &context,
+            tick_context: &tick_context,
+        })
+    };
+    let velocity = press(105).unwrap();
+    assert!(velocity.x > 0.0 && velocity.y < 0.0);
+    assert!(press(206).is_none());
+}
+
+#[test]
+fn a_receiver_with_time_can_ease_off_but_a_late_runner_needs_full_pace() {
+    let receiver = 205;
+    let pace = |gap: f32, contested: bool| {
+        let aim = Vector3::new(480.0, 272.0, 0.0);
+        let (field, context, tick_context) = election(
+            |p| {
+                if p.id == receiver {
+                    p.position = aim - Vector3::y() * gap;
+                    p.transition_to(
+                        PlayerState::Midfielder(MidfielderState::TakeBall),
+                        TransitionSource::Handler,
+                    );
+                } else if contested && p.id == 105 {
+                    p.position = aim + Vector3::y() * 5.0;
+                }
+            },
+            |b| {
+                b.position = aim - Vector3::x() * 80.0;
+                b.velocity = Vector3::x();
+                b.pass_target_player_id = Some(receiver);
+                b.pending_pass_aim = Some(aim);
+                b.flags.in_flight_state = 100;
+            },
+        );
+        PlayerMatchState::positioning_speed(
+            field.get_player(receiver).unwrap(),
+            &context,
+            &tick_context,
+            0.5,
+        )
+    };
+    assert!(pace(5.0, false) < pace(28.0, false));
+    assert_eq!(pace(28.0, false), 0.5);
+    assert_eq!(pace(5.0, true), 0.5);
+}
+
+#[test]
+fn an_unmarked_receiver_times_his_run_to_the_ground_pass() {
+    let receiver = 205;
+    let from = Vector3::new(400.0, 272.0, 0.0);
+    let aim = from + Vector3::x() * 80.0;
+    let speed = |pace: f32| {
+        let (field, context, tick_context) = election(
+            |p| {
+                if p.id == receiver {
+                    p.position = aim - Vector3::x() * 16.0;
+                }
+            },
+            |b| {
+                b.position = from;
+                b.velocity = Vector3::x() * pace;
+                b.pass_target_player_id = Some(receiver);
+                b.pending_pass_aim = Some(aim);
+                b.flags.in_flight_state = 100;
+            },
+        );
+        let ctx = StateProcessingContext {
+            in_state_time: 0,
+            player: field.get_player(receiver).unwrap(),
+            context: &context,
+            tick_context: &tick_context,
+        };
+        let (spot, velocity) = LooseBallChase::aim(&ctx);
+        assert!((spot - aim).norm() < 0.01);
+        assert!(
+            velocity.x > 0.0 && velocity.norm() <= ctx.player.max_speed_with_condition_cached()
+        );
+        velocity.x
+    };
+    assert!(speed(1.3) > speed(0.9));
+}
+
+#[test]
+fn a_wayward_pass_clears_the_presser_behind_it_then_becomes_loose() {
+    let from = Vector3::new(400.0, 272.0, 0.0);
+    let (mut field, context, _) = election(
+        |p| match p.id {
+            105 => p.position = from - Vector3::x(),
+            206 => p.position = from,
+            205 => p.position = from + Vector3::new(100.0, 60.0, 0.0),
+            _ => {}
+        },
+        |b| {
+            b.position = from + Vector3::x();
+            b.velocity = Vector3::x();
+            b.current_owner = None;
+            b.note_release(206, from, 99);
+            b.last_touch_player_id = Some(206);
+            b.pass_target_player_id = Some(205);
+            b.pending_pass_passer = Some(206);
+            b.pending_pass_aim = Some(from + Vector3::new(100.0, 60.0, 0.0));
+            b.flags.in_flight_state = 100;
+        },
+    );
+    let ball = &mut field.ball;
+    let mut events = EventCollection::new();
+    ball.process_ownership(&context, &field.players, &mut events);
+    assert_eq!(ball.current_owner, None);
+    assert_eq!(ball.pass_target_player_id, Some(205));
+    ball.position.x += 12.0;
+    ball.current_tick_cached += 12;
+    ball.process_ownership(&context, &field.players, &mut events);
+    assert!(ball.pass_target_player_id.is_none());
+    assert_eq!(ball.flags.in_flight_state, 0);
 }
 
 /// **The man a pass is played to arrives settled.** His own meeting point

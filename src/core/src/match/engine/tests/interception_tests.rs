@@ -23,7 +23,7 @@ use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::contest::pass_block::{
     BlockGeometry, PassBlock, PassBlockCommit, StrikeLine,
 };
-use crate::r#match::engine::ball::ball::{GROUND_FRICTION, LOOSE_CLAIM_DISTANCE};
+use crate::r#match::engine::ball::ball::{FlightProtection, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE};
 use crate::r#match::engine::flow::rng::MatchRng;
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::{Event, EventCollection};
@@ -31,8 +31,8 @@ use crate::r#match::player::strategies::passing::{CrossModel, CrossType, PassEva
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{
     Ball, GameTickContext, MatchContext, MatchField, MatchPlayer, MatchPlayerCollection,
-    MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext, StateProcessingHandler,
-    StateProcessor,
+    MatchPlayerLite, PassOriginRestart, PlayerSide, StateChangeResult, StateProcessingContext,
+    StateProcessingHandler, StateProcessor,
 };
 use nalgebra::Vector3;
 use std::cell::Cell;
@@ -680,6 +680,47 @@ fn a_charge_down_meets_a_ball_a_lunge_cannot_reach() {
     assert_ne!(contact_at_chest(0.0), Some(DEFENDER));
 }
 
+#[test]
+fn a_low_block_ends_the_receivers_protection_and_reopens_the_contest() {
+    for reaction in [0.0, 1.0] {
+        let (mut field, context) = flight(0.9, 100, |p| {
+            if p.id == DEFENDER {
+                p.position = Vector3::new(300.0, 272.0, 0.0);
+            }
+        });
+        let ball = &mut field.ball;
+        ball.pass_blocked_by = Some(PassBlockCommit {
+            blocker_id: DEFENDER,
+            outcome_roll: 0.99,
+            reaction,
+        });
+        let mut events = EventCollection::new();
+        ball.try_block_pass(&context, &field.players, &mut events);
+        assert_eq!(ball.pass_target_player_id, None);
+        assert_eq!(ball.current_owner, None);
+        assert_eq!(ball.flags.in_flight_state, 4);
+        assert!(ball.claim_cooldown >= 4);
+        for _ in 0..4 {
+            ball.process_ownership(&context, &field.players, &mut events);
+            assert_eq!(ball.current_owner, None);
+            ball.current_tick_cached += 1;
+            ball.claim_cooldown = ball.claim_cooldown.saturating_sub(1);
+        }
+        ball.process_ownership(&context, &field.players, &mut events);
+        assert_eq!(ball.current_owner, Some(DEFENDER));
+    }
+}
+
+#[test]
+fn an_unreachable_rebound_keeps_the_airborne_part_of_its_new_arc() {
+    let up = Vector3::new(0.5, 0.0, 0.1);
+    let airborne = FlightProtection::for_rebound(up, 1.2);
+    assert!(airborne > 40);
+    assert_eq!(airborne, FlightProtection::for_launch(up, 1.2));
+    assert_eq!(FlightProtection::for_rebound(-up, 1.2), 0);
+    assert_eq!(FlightProtection::for_launch(-up, 1.2), 40);
+}
+
 /// The ball's velocity after a won block resolved at the body, for a ball
 /// travelling along `heading` through `at`, drawn `samples` times off one
 /// match's stream.
@@ -848,7 +889,8 @@ fn crossing(closer: bool) -> (MatchField, MatchContext, u32) {
         p.position = if p.id == winger {
             at
         } else if p.id == runner {
-            Vector3::new(x(800.0), 272.0, 0.0)
+            // Level with the ball so the run is onside in either setup.
+            Vector3::new(at.x, 272.0, 0.0)
         } else if p.id == keeper {
             Vector3::new(x(834.0), 272.0, 0.0)
         } else if p.id == fullback && closer {
@@ -860,6 +902,37 @@ fn crossing(closer: bool) -> (MatchField, MatchContext, u32) {
     field.ball.position = at;
     field.ball.current_owner = Some(winger);
     (field, context, winger)
+}
+
+#[test]
+fn reading_the_same_cross_again_preserves_the_delivery_and_the_match_rng() {
+    let (mut field, mut context, winger) = crossing(false);
+    context.rng = MatchRng::from_seed(47);
+    probe(&mut field, &context, winger, |ctx| {
+        let first = CrossModel::pick(ctx).unwrap();
+        let next = CrossModel::pick(ctx).unwrap();
+        assert_eq!(first.target_id, next.target_id);
+        assert_eq!(first.cross_type, next.cross_type);
+        assert_eq!(first.aim_point, next.aim_point);
+        assert_eq!(
+            ctx.context.rng.unit_f32(),
+            MatchRng::from_seed(47).unit_f32()
+        );
+    });
+}
+
+#[test]
+fn check_the_cross_runner_at_the_strike_except_on_exempt_restarts() {
+    let (mut field, context, winger) = crossing(false);
+    let ahead = field.side_of(1).forward_dir_x() * 20.0;
+    for p in &mut field.players {
+        if p.team_id == 1 && p.id != winger && p.position.x == field.ball.position.x {
+            p.position.x += ahead;
+        }
+    }
+    assert!(probe(&mut field, &context, winger, CrossModel::pick).is_none());
+    field.ball.pass_origin_restart = PassOriginRestart::ThrowIn;
+    assert!(probe(&mut field, &context, winger, CrossModel::pick).is_some());
 }
 
 #[test]

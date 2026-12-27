@@ -1,6 +1,9 @@
 use super::distances::TackleEngagement;
 use crate::r#match::player::strategies::shared::passing::FlankPlay;
-use crate::r#match::{MatchPlayerLite, StateProcessingContext, SteeringBehavior};
+use crate::r#match::{
+    GameTickContext, MatchPlayer, MatchPlayerLite, MovementEffort, StateProcessingContext,
+    SteeringBehavior,
+};
 use nalgebra::Vector3;
 use std::env::var;
 
@@ -27,6 +30,75 @@ pub struct ClosingPoint {
 }
 
 impl ClosingPoint {
+    /// Two players can approach each other at twice running speed. Start
+    /// braking while there is still room to meet the carrier, preserving
+    /// the lateral step across his path. A chase from behind is unaffected.
+    pub(crate) fn contain(
+        player: &MatchPlayer,
+        tick: &GameTickContext,
+        desired: Vector3<f32>,
+        cap: f32,
+        minute: u32,
+    ) -> Vector3<f32> {
+        if !player.state.is_challenging() || tick.ball.restarting_team.is_some() {
+            return desired;
+        }
+        let Some(id) = tick.ball.controlled_by.filter(|&id| {
+            tick.ball.current_owner == Some(id)
+                && tick
+                    .roster
+                    .get(id)
+                    .is_some_and(|p| p.team_id != player.team_id)
+        }) else {
+            return desired;
+        };
+        let players = &tick.positions.players;
+        let gap = players.position(id) - player.position;
+        let distance = gap.norm();
+        if !(0.01..80.0).contains(&distance) {
+            return desired;
+        }
+        let axis = gap / distance;
+        let incoming = -players.velocity(id).dot(&axis);
+        if incoming < 0.0 {
+            return Self::round_carrier(gap, players.velocity(id), desired, cap);
+        }
+        // A head-on close can require turning through a stop, so use
+        // the smaller of the two stride budgets, per two simulation ticks.
+        let budget = MovementEffort::challenge_budget(player, minute, true);
+        let room = (distance - Self::STAND_OFF).max(0.0);
+        let approach = (budget * room).sqrt() - incoming;
+        let stride = desired.cap_magnitude(cap);
+        stride - axis * (stride.dot(&axis) - approach).max(0.0)
+    }
+
+    /// Once the presser catches the runner, aiming through his back
+    /// just matches his pace. Approach the nearer shoulder instead.
+    fn round_carrier(
+        gap: Vector3<f32>,
+        run: Vector3<f32>,
+        desired: Vector3<f32>,
+        cap: f32,
+    ) -> Vector3<f32> {
+        if gap.norm_squared() > TackleEngagement::COMMIT.powi(2)
+            || run.norm_squared() < 0.12_f32.powi(2)
+        {
+            return desired;
+        }
+        let along = run.normalize();
+        let across = Vector3::new(-along.y, along.x, 0.0);
+        let offset = -gap.dot(&across);
+        let width = 6.0;
+        if offset.abs() >= width || desired.dot(&along) <= 0.0 {
+            return desired;
+        }
+        // Aim to be three quarters of a metre wide in a quarter second.
+        let side = across * offset.signum();
+        let lateral = (width - offset.abs()) / 25.0;
+        let stride = desired.cap_magnitude(cap);
+        (stride + side * (lateral - stride.dot(&side)).max(0.0)).cap_magnitude(cap)
+    }
+
     /// The jockey distance (~1 m), inside the charge-down window and
     /// short of [`TackleEngagement::COMMIT`], so the challenge cadence
     /// still sees a man in range.
@@ -110,8 +182,41 @@ impl ClosingPoint {
         )
     }
 
-    /// The point `ctx.player` steers for while closing `carrier`.
+    /// The lane to protect right now. It does not depend on the
+    /// distance the closer still has to travel.
     pub fn for_carrier(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> Vector3<f32> {
+        Self::target(ctx, carrier, false)
+    }
+
+    /// Once the presser has read a pass, close the receiving lane from
+    /// the goal side. Interceptors and the elected chaser have their own
+    /// earlier decisions for a ball they can actually win on the way.
+    pub fn press_reception(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let tick = ctx.tick_context;
+        let end = tick.chase.path_end()?;
+        if tick.ball.is_owned
+            || tick.ball.pass_target != Some(end.receiver)
+            || tick.positions.players.side(end.receiver)? == ctx.player.side?
+            || !tick.chase.may_go(ctx.player.id)
+        {
+            return None;
+        }
+        let target = Self::goal_side(ctx, end.point, Self::STAND_OFF);
+        Some(
+            SteeringBehavior::Arrive {
+                target,
+                slowing_distance: TackleEngagement::COMMIT,
+            }
+            .calculate(ctx.player)
+            .velocity,
+        )
+    }
+
+    pub fn pressing(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> Vector3<f32> {
+        Self::target(ctx, carrier, true)
+    }
+
+    fn target(ctx: &StateProcessingContext, carrier: &MatchPlayerLite, lead: bool) -> Vector3<f32> {
         let players = &ctx.tick_context.positions.players;
         let own_goal = ctx.ball().direction_to_own_goal();
         let closing = Self::new(
@@ -123,13 +228,37 @@ impl ClosingPoint {
             ctx.context.field_size.width as f32,
             ctx.context.field_size.height as f32,
         );
-        closing.point(
+        let point = closing.point(
             ctx.players()
                 .opponents()
                 .nearby_at(own_goal, FlankPlay::BOX_RANGE)
                 .filter(|mate| mate.id != carrier.id)
                 .map(|mate| mate.position),
-        )
+        );
+        if lead {
+            closing.meet_run(point, ctx.player.position, players.max_speed(ctx.player.id))
+        } else {
+            point
+        }
+    }
+
+    /// Pursuit's short prediction smooths a moving target over a few ticks.
+    /// Coming across a forward run also needs a lead over the time it
+    /// takes to close the gap. Fade it out inside the challenge window.
+    fn meet_run(&self, point: Vector3<f32>, from: Vector3<f32>, speed: f32) -> Vector3<f32> {
+        let v = self.carrier_velocity;
+        if v.x * (self.own_goal.x - self.carrier.x) <= 0.0 {
+            return point;
+        }
+        let gap = (self.carrier - from).xy().norm() - TackleEngagement::COMMIT;
+        let ticks = (0.85 * gap / speed.max(0.01)).clamp(0.0, 120.0);
+        // Near a byline preserve the lane across the delivery. Predict
+        // only over grass the carrier can use before he runs out of room.
+        let Some(heading) = v.try_normalize(0.001) else {
+            return point;
+        };
+        let runway = (self.grass_along(heading) - TackleEngagement::DISENGAGE).max(0.0);
+        point + (v * ticks).cap_magnitude(runway)
     }
 
     /// The point, given where the carrier's team-mates in our box stand.
@@ -247,6 +376,20 @@ impl StationKeeping {
     pub fn hold(man_velocity: Vector3<f32>, error: Vector3<f32>) -> Vector3<f32> {
         man_velocity + error * Self::GAIN
     }
+
+    /// Match the runner's velocity and close only as fast as the marker
+    /// can brake relative to him. The budget is per two simulation ticks,
+    /// so the stopping speed squared is budget times remaining distance.
+    pub fn track_runner(
+        ctx: &StateProcessingContext,
+        minute: u32,
+        man_velocity: Vector3<f32>,
+        error: Vector3<f32>,
+    ) -> Vector3<f32> {
+        let brake = MovementEffort::accel_budget(ctx.player, minute, false);
+        let closing = (error * Self::GAIN).cap_magnitude((brake * error.norm()).sqrt());
+        (man_velocity + closing).cap_magnitude(ctx.player.max_speed_with_condition_cached())
+    }
 }
 
 #[cfg(test)]
@@ -276,6 +419,24 @@ mod tests {
 
     fn heading(point: Vector3<f32>, from: Vector3<f32>) -> Vector3<f32> {
         (point - from).normalize()
+    }
+
+    #[test]
+    fn a_pursuer_takes_the_near_shoulder_when_he_catches_the_runner() {
+        for direction in [-1.0, 1.0] {
+            let run = Vector3::x() * (direction * 0.45);
+            let sprint = Vector3::x() * (direction * 0.55);
+            for side in [-1.0, 1.0] {
+                let gap = Vector3::new(5.0 * direction, side, 0.0);
+                let aim = ClosingPoint::round_carrier(gap, run, sprint, 0.55);
+                assert!(aim.y * side < 0.0 && aim.x * direction > 0.45);
+                assert!(aim.norm() <= 0.5501);
+                assert_eq!(
+                    ClosingPoint::round_carrier(gap * 6.0, run, sprint, 0.55),
+                    sprint
+                );
+            }
+        }
     }
 
     #[test]

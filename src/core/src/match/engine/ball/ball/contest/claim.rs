@@ -46,6 +46,7 @@ impl Ball {
         self.previous_owner = Some(keeper.id);
         self.pass_target_player_id = None;
         self.pending_pass_passer = None;
+        self.pressers_at_pass_count = 0;
         self.pending_pass_was_cross = false;
         self.flags.in_flight_state = 10;
         self.claim_cooldown = 0;

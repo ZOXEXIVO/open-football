@@ -380,6 +380,28 @@ fn a_fast_ball_across_the_box_does_not_drag_the_keeper_sideways() {
 }
 
 #[test]
+fn a_keeper_cannot_pick_up_a_deliberate_backpass_after_trapping_it() {
+    let (mut field, context, keeper) = scene((814.0, GOAL_Y));
+    let back = outfielders(&field, PlayerSide::Right)[0];
+    let team = field.get_player(keeper).unwrap().team_id;
+    field.ball.position = Vector3::new(814.0, GOAL_Y, 0.11);
+    let legal = |f: &MatchField| {
+        read(f, &context, keeper, |ctx| {
+            ctx.ball().handling_verdict().is_legal()
+        })
+    };
+    field.ball.note_deliberate_kick(back, team, 100);
+    for tick in [101, 102] {
+        field.ball.record_touch(keeper, team, tick, true);
+        assert!(field.ball.is_backpass_to(keeper, team));
+        assert!(!legal(&field));
+    }
+    field.ball.record_touch(back, team, 103, false);
+    assert!(!field.ball.is_backpass_to(keeper, team));
+    assert!(legal(&field));
+}
+
+#[test]
 fn keeper_covers_a_backpass_running_inside_the_posts_without_chasing_it() {
     let (mut field, context, keeper) = scene((814.0, GOAL_Y + 18.0));
     let back = outfielders(&field, PlayerSide::Right)[0];
@@ -498,6 +520,29 @@ fn breakaway(field: &mut MatchField, x: f32) -> u32 {
     field.ball.controlled_by = Some(striker);
     field.ball.previous_owner = Some(striker);
     striker
+}
+
+#[test]
+fn stay_set_for_a_wide_or_challenged_run_but_close_a_clear_central_run() {
+    let (mut field, context, keeper) = scene((800.0, GOAL_Y));
+    let runner = breakaway(&mut field, 680.0);
+    let defender = outfielders(&field, PlayerSide::Right)[0];
+    let duel = |field: &MatchField| {
+        read(field, &context, keeper, |ctx| {
+            KeeperOneOnOne::duel(ctx).is_some()
+        })
+    };
+    assert!(duel(&field));
+    put(&mut field, defender, 675.0, GOAL_Y + 10.0);
+    assert!(!duel(&field));
+    put(&mut field, defender, 400.0, GOAL_Y);
+    player_mut(&mut field, runner).position.y += 120.0;
+    field.ball.position.y += 120.0;
+    assert!(!duel(&field));
+
+    breakaway(&mut field, 776.0);
+    put(&mut field, defender, 771.0, GOAL_Y + 10.0);
+    assert!(duel(&field));
 }
 
 #[test]
@@ -1661,6 +1706,30 @@ fn a_keeper_caught_moving_reacts_later() {
         !reacted(&field, running).1,
         "the keeper caught running had reacted as soon as the set one"
     );
+}
+
+#[test]
+fn a_wide_ball_near_the_byline_keeps_the_set_point_at_the_near_post() {
+    for (x, dir) in [(0.0, 1.0), (840.0, -1.0)] {
+        let goal = Vector3::new(x, GOAL_Y, 0.0);
+        for side in [-1.0, 1.0] {
+            for depth in [-4.0, 0.0, 0.01, 4.0, 21.6, 48.0, 80.0] {
+                let ball = Vector3::new(x + dir * depth, GOAL_Y + side * 138.0, 0.0);
+                let set = KeeperSetPosition::guard_point(goal, ball, 840.0, 0.8);
+                let forward = (set.x - x) * dir;
+                let across = (set.y - GOAL_Y) * side;
+                assert!((0.0..=depth.max(3.0)).contains(&forward), "{set:?}");
+                assert!((0.0..=GOAL_WIDTH).contains(&across), "{set:?}");
+                if depth < 48.0 {
+                    assert!((across - GOAL_WIDTH).abs() < 0.01, "{set:?}");
+                }
+                if forward > 3.01 {
+                    let on_angle = KeeperSetPosition::guard_y(goal, ball, set.x);
+                    assert!((set.y - on_angle).abs() < 0.01, "{set:?}");
+                }
+            }
+        }
+    }
 }
 
 /// **On the bisector.** With the ball 16 m out and 16 m wide of the middle

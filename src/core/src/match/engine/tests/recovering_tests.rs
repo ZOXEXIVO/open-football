@@ -74,6 +74,47 @@ fn a_miss_puts_him_in_recovery_for_its_own_time() {
 }
 
 #[test]
+fn a_player_off_the_pitch_cannot_cut_out_a_pass() {
+    let (mut field, _) = pitch();
+    let mut player = defender(&field);
+    field.ball.position = player.position;
+    assert!(PlayerReach::can_receive(&field.ball, &player));
+    player.off_pitch = true;
+    assert!(!player.can_play_ball());
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+}
+
+#[test]
+fn a_receiver_can_stretch_at_closest_approach_only() {
+    let (mut field, _) = pitch();
+    let mut player = defender(&field);
+    player.velocity = Vector3::zeros();
+    field.ball.velocity = Vector3::x();
+    field.ball.position = player.position - Vector3::x() * 6.0;
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+    field.ball.position = player.position + Vector3::x() * 6.0;
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+    field.ball.position = player.position + Vector3::y() * 6.0;
+    assert!(PlayerReach::can_receive(&field.ball, &player));
+    assert!(!PlayerReach::can_touch(&field.ball, &player));
+    field.ball.position = player.position + Vector3::y() * 8.0;
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+    field.ball.position = player.position + Vector3::y() * 7.5;
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+    player.velocity.y = 0.15;
+    field.ball.velocity.y = 0.15;
+    assert!(PlayerReach::can_receive(&field.ball, &player));
+    field.ball.pending_pass_was_cross = true;
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+    field.ball.pending_pass_was_cross = false;
+    field.ball.position.z = 1.5;
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+    field.ball.position.z = 0.0;
+    player.on_challenge_missed(ChallengeKind::Block);
+    assert!(!PlayerReach::can_receive(&field.ball, &player));
+}
+
+#[test]
 fn while_recovering_he_cannot_play_a_ball_at_his_feet() {
     let (mut field, _) = pitch();
     let mut player = defender(&field);

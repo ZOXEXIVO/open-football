@@ -653,7 +653,7 @@ fn call_up_squad_does_not_add_pending_friendlies() {
     nt.country_id = 1;
 
     let date = d(2026, 9, 4);
-    nt.call_up_squad(Vec::new(), date, 1, &[(2, "Other".to_string())]);
+    nt.call_up_squad(Vec::new(), date, 1, &[]);
 
     let pending_friendlies = nt
         .schedule

@@ -625,6 +625,7 @@ impl Ball {
             if self.current_owner.is_none()
                 && self.awaiting_restart.is_none()
                 && self.is_delivery_spent()
+                && !self.separating_after_contact()
             {
                 self.flags.in_flight_state = 0;
                 self.check_ball_ownership(context, players, events);
@@ -656,6 +657,23 @@ impl Ball {
 
         self.position.z <= SPENT_HEIGHT
             && self.velocity.norm_squared() < InterceptionContest::MIN_SPEED.powi(2)
+    }
+
+    /// A player clearing the ball off another player's toes needs
+    /// separation even on a slow knock. A spill from his own hands
+    /// and a deflected shot have no such dispossessed runner.
+    fn separating_after_contact(&self) -> bool {
+        self.pass_target_player_id.is_none()
+            && self.flags.in_flight_state > 0
+            && self.previous_owner.is_some()
+            && self.last_release_player_id.is_some()
+            && self.last_release_player_id == self.last_touch_player_id
+            && self.last_touch_player_id != self.previous_owner
+            && !self.last_touch_was_controlled
+            && self
+                .current_tick_cached
+                .saturating_sub(self.last_touch_tick)
+                < Self::KNOCK_SEPARATION as u64
     }
 
     /// Skill-rolled first touch at pass reception — the producer for the
@@ -694,16 +712,21 @@ impl Ball {
         let quality = sc::receiving_first_touch(receiver, minute);
 
         // Arrival difficulty — every term continuous in [0, 1].
-        let speed01 = ((self.velocity.norm() - 1.5) / 5.0).clamp(0.0, 1.0);
+        // Use the range from a cushioned pass to a driven delivery at
+        // the receiver (about 7.5 to 30 m/s).
+        let speed01 = ((self.velocity.xy().norm() - 0.6) / 1.8).clamp(0.0, 1.0);
         let aerial01 = (self.position.z / 2.8).clamp(0.0, 1.0);
         let mut nearest_opp_dist = f32::MAX;
-        for p in players.iter().filter(|p| p.team_id != receiver.team_id) {
+        for p in players
+            .iter()
+            .filter(|p| p.team_id != receiver.team_id && !p.off_pitch && p.can_play_ball())
+        {
             let d = (p.position - receiver.position).norm();
             if d < nearest_opp_dist {
                 nearest_opp_dist = d;
             }
         }
-        let pressure01 = (1.0 - nearest_opp_dist / 10.0).clamp(0.0, 1.0);
+        let pressure01 = (1.0 - nearest_opp_dist / 16.0).clamp(0.0, 1.0);
         // A ball weighted to feet and one collected a stretch off its
         // line are different receptions. `pending_pass_error` is the
         // radial the delivery genuinely arrived off its ideal point
@@ -729,6 +752,11 @@ impl Ball {
         let stretch01 = ((self.pending_pass_error - STRETCH_FREE)
             / (CONTROL_DISTANCE - STRETCH_FREE))
             .clamp(0.0, 1.0);
+        let reach = (self.position - receiver.position).xy().norm();
+        let stretch01 = stretch01.max(
+            ((reach - LOOSE_CLAIM_DISTANCE) / (PlayerReach::STRETCH - LOOSE_CLAIM_DISTANCE))
+                .clamp(0.0, 1.0),
+        );
         let difficulty = (speed01 * 0.40
             + pressure01 * 0.40
             + aerial01 * 0.20
@@ -781,7 +809,7 @@ impl Ball {
         state: Option<&PsychState>,
     ) -> (f32, f32) {
         let settled =
-            ((0.006 + difficulty * 0.060) * (1.15 - quality).powf(1.6)).clamp(0.0005, 0.15);
+            ((0.014 + difficulty * 0.105) * (1.15 - quality).powf(1.6)).clamp(0.0005, 0.15);
         (
             ActionLapse::scaled(LapseFamily::Touch, settled, state),
             ActionLapse::scaled(LapseFamily::Touch, settled * 2.2, state).min(0.25),
@@ -1233,7 +1261,7 @@ impl Ball {
         let target = self
             .pass_target_player_id
             .and_then(|id| players.iter().find(|p| p.id == id));
-        if target.is_some() && !self.delivery_reaches_its_man(target) {
+        if target.is_some() && !self.pass_leaving_foot() && !self.delivery_reaches_its_man(target) {
             self.abandon_overrun_pass(context, players, events);
             return;
         }
@@ -1251,6 +1279,25 @@ impl Ball {
         }
 
         self.reclaim_bounced_pass(players, events);
+    }
+
+    /// A wayward pass is still a strike while it clears the passer's
+    /// feet. Otherwise the loose-ball scan can award a mark behind him
+    /// possession one tick after release. Blocks and interceptions have
+    /// already had their normal chance to meet the moving ball.
+    fn pass_leaving_foot(&self) -> bool {
+        self.last_release_player_id.is_some()
+            && self.last_release_player_id == self.pending_pass_passer
+            && self.last_release_player_id == self.last_touch_player_id
+            && self
+                .current_tick_cached
+                .saturating_sub(self.last_release_tick)
+                < 12
+            && (self.position - self.last_release_position)
+                .xy()
+                .norm_squared()
+                < (2.0 * LOOSE_CLAIM_DISTANCE).powi(2)
+            && !self.is_delivery_spent()
     }
 
     /// A pass that will never reach its man stops being his, and so does
@@ -1283,7 +1330,7 @@ impl Ball {
         players: &[MatchPlayer],
         events: &mut EventCollection,
     ) -> bool {
-        if !PlayerReach::can_touch(self, target_player) {
+        if !PlayerReach::can_receive(self, target_player) {
             return false;
         }
         // Receiver is becoming active. If we have an offside
@@ -2009,8 +2056,14 @@ impl Ball {
         let Some(target_player) = players.iter().find(|p| p.id == target_id) else {
             return false;
         };
-        if !PlayerReach::can_touch(self, target_player) {
+        if !PlayerReach::can_receive(self, target_player) {
             return false;
+        }
+        if let Some(snapshot) = self.offside_snapshot
+            && snapshot.flags(target_id)
+        {
+            self.award_offside(context, players, target_player, events);
+            return true;
         }
         let passer_id = self.current_owner.or(self.previous_owner);
         // First-touch resolution on the post-flight priority

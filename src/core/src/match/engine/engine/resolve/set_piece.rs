@@ -90,7 +90,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // last of the corner's three teleports.
         for station in take(&mut field.ball.pending_restart_stations) {
             if let Some(idx) = field.player_index(station.player_id) {
-                field.players[idx].set_piece_station = Some(station.position);
+                Self::assign_station(field, idx, station.position);
             }
         }
 
@@ -147,8 +147,29 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         Self::clear_expired_corner_stations(field);
     }
 
-    /// Anyone who walks where the laws do not let him while a free kick or
-    /// a penalty waits is sent back out. See [`RestartShape::restraint`].
+    fn assign_station(field: &mut MatchField, idx: usize, position: Vector3<f32>) {
+        let at = match field.ball.untaken_set_piece() {
+            Some((origin, _, spot))
+                if origin.is_free_kick()
+                    || matches!(
+                        origin,
+                        PassOriginRestart::ThrowIn | PassOriginRestart::Penalty
+                    ) =>
+            {
+                RestartShape::vacant_station(
+                    &field.players,
+                    position,
+                    spot,
+                    field.size.width as f32,
+                    field.size.height as f32,
+                )
+            }
+            _ => position,
+        };
+        field.players[idx].set_piece_station = Some(at);
+    }
+
+    /// Send late encroachers back out to a clear station.
     fn keep_opponents_off(field: &mut MatchField) {
         let Some((origin, taker_id, spot)) = field.ball.untaken_set_piece() else {
             return;
@@ -162,10 +183,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             field.size.height as f32,
         );
         for station in stations {
-            if let Some(idx) = field.player_index(station.player_id) {
-                field.players[idx]
-                    .set_piece_station
-                    .get_or_insert(station.position);
+            if let Some(idx) = field.player_index(station.player_id)
+                && field.players[idx].set_piece_station.is_none()
+            {
+                Self::assign_station(field, idx, station.position);
             }
         }
     }

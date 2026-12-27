@@ -274,6 +274,41 @@ Each decision SHALL assess the proposed loan as a temporary move with its term, 
 - **THEN** the original commitment fails the check and the reason distinguishes lost playing time from a change of parent authority, cost or eligibility
 - **AND** failure without an agreed lawful revision leaves the original registration intact and releases or refunds the failed deal's commitments once, including across countries
 
+### Requirement: The borrower needs a sporting reason to buy its loanee
+
+When the borrower considers initiating a permanent bid on the strength of a loan spell, it SHALL assess a specific senior role from the first possible permanent registration date. It SHALL use evidence available to its staff on the review date, including the player's demonstrated work in that duty, the standard of opposition and confidence in the assessment. The player SHALL meet the club's standard for the proposed duty and improve on the alternative for those minutes after the loan. The comparison SHALL exclude the loanee himself and account for competing commitments.
+
+Starts and minutes can prompt a review. They SHALL NOT by themselves establish the player's quality, a permanent vacancy or a future promise of starts. A favourable decision SHALL require a credible share of playing time and a fee within the borrower's limit. The method of arranging the loan and the Force Match Selection setting SHALL have no independent effect on this decision or the terms offered.
+
+#### Scenario: An attacking midfielder plays every week but falls short
+
+- **WHEN** a strong club reviews a two-season loan in the first January, the midfielder has started nearly every eligible game, and his performances to date put him below even the club's rotation standard with better cover available
+- **THEN** the borrower opens no permanent talks even if it can afford the owner's 6.7M price and could give him occasional minutes
+- **AND** it makes no purchase commitment, reserves no funds or squad place for him and leaves the current loan in force
+
+#### Scenario: Two players have the same appearance record
+
+- **WHEN** the same review is repeated with equal minutes and a performance record showing that the midfielder now meets a needed rotation role and improves on its alternative, and he is the only candidate with all terms and approach conditions satisfied
+- **THEN** the borrower approaches the owner for that permanent role even without a separate scouting assignment or a forecast of further improvement
+- **AND** the incumbent's superior ability as a starter does not disqualify the midfielder for rotation
+
+#### Scenario: A selection override changes no bid
+
+- **WHEN** identical observed football, terms, available roles and decision conditions are reviewed with Force Match Selection on and off, or with a manual and a negotiated loan
+- **THEN** the borrower reaches the same decision and, if it bids, offers the same role, wage and fee with the same limit
+- **AND** a later change in actual performance can affect a subsequent review
+
+#### Scenario: There is a record of starts but no assessment of the duty
+
+- **WHEN** the borrower has participation totals but lacks sufficient evidence to judge the proposed senior role
+- **THEN** the review produces no permanent offer on those totals alone and can reconsider the player when relevant evidence arrives
+
+#### Scenario: The place has already been promised
+
+- **WHEN** an agreed arrival will take the available minutes for the loanee's only suitable duty before his permanent registration
+- **THEN** the borrower cannot offer him those minutes or use this season's starts to justify buying him
+- **AND** declining to bid leaves an eligible third club free to pursue its own agreement with the owner
+
 ### Requirement: The owner accepts a qualifying offer for a player who gained value on loan
 
 For a player whose current valuation exceeds his valuation at the start of the active loan, the owner SHALL accept every admissible permanent offer whose guaranteed transfer fee equals or exceeds that current valuation. The comparison SHALL use the valuation at the seller's fee decision and include guaranteed instalments exactly once. Contingent payments, possible sell-on income, loan fees and wage savings SHALL add nothing to the qualifying amount. The owner SHALL neither demand more nor withhold acceptance on discretionary grounds. Other bids SHALL retain ordinary evaluation.

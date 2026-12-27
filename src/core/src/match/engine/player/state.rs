@@ -22,7 +22,9 @@ use crate::r#match::player::strategies::players::ops::forward_shot_decision::tim
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::TimeBandDiag;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::transition::TransitionSource;
-use crate::r#match::shared_states::ChallengeKind;
+use crate::r#match::shared_states::{
+    ChallengeKind, ClosingPoint, LooseBallChase, OffBallSpacing, ShapeTempo,
+};
 use crate::r#match::{
     ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort, PassOriginRestart,
     StateProcessingContext, StateProcessingResult,
@@ -368,7 +370,13 @@ impl DecisionCommitment {
     /// merely changes his mind about what he might do is exactly the case
     /// this guard exists for. A real player cannot re-decide a pass into
     /// a shot and back twice in a tenth of a second either.
-    fn holds(player: &MatchPlayer, target: PlayerState, result: &StateProcessingResult) -> bool {
+    fn holds(
+        player: &MatchPlayer,
+        target: PlayerState,
+        result: &StateProcessingResult,
+        context: &MatchContext,
+        tick: &GameTickContext,
+    ) -> bool {
         if player.state == PlayerState::Injured {
             return false;
         }
@@ -384,7 +392,34 @@ impl DecisionCommitment {
         if previous.compact_id() != target.compact_id() {
             return false;
         }
-        player.in_state_time < Self::latency_ticks(player)
+        let latency = Self::latency_ticks(player);
+        // After giving up a local mark, take a recovery stride before
+        // reversing that decision in the same phase. A fresh possession,
+        // ball in reach or a physical action needs an immediate read.
+        let recovering = matches!(
+            player.state,
+            PlayerState::Midfielder(MidfielderState::HoldingShape | MidfielderState::TrackingBack)
+                | PlayerState::Defender(DefenderState::HoldingLine | DefenderState::TrackingBack)
+        );
+        let marking = matches!(
+            target,
+            PlayerState::Midfielder(MidfielderState::Guarding)
+                | PlayerState::Defender(DefenderState::Marking)
+        );
+        let same_play = u64::from(tick.ball.control_ticks) > player.in_state_time.saturating_mul(2)
+            && tick.ball.pass_target.is_none()
+            && tick.ball.cached_shot_target.is_none()
+            && (tick.positions.ball.position - player.position).norm_squared() > 48.0 * 48.0;
+        player.in_state_time < latency
+            || (recovering
+                && marking
+                && same_play
+                && player.in_state_time < latency * 2
+                && context
+                    .plans_as_read(player.team_id, player.adherence.job_latency())
+                    .1
+                    .mark_of(player.id)
+                    .is_none())
     }
 }
 
@@ -533,10 +568,12 @@ impl PlayerMatchState {
         let player_position_group = player.tactical_position.current_position.position_group();
         #[cfg(feature = "match-logs")]
         let state_before_overrides = player.state;
+        #[cfg(feature = "match-logs")]
+        let could_challenge = player.can_attempt_tackle();
 
         let state_change_result =
             Self::run_handler(player, player_position_group, context, tick_context);
-        let new_state = Self::held_state(player, &state_change_result);
+        let new_state = Self::held_state(player, &state_change_result, context, tick_context);
 
         #[cfg(feature = "match-logs")]
         if state_before_overrides.compact_id() != player.state.compact_id()
@@ -599,6 +636,25 @@ impl PlayerMatchState {
         }
 
         Self::note_tick(player, tick_context, player_position_group);
+        #[cfg(feature = "match-logs")]
+        if tick_context.ball.current_owner.is_some()
+            && player_position_group != PlayerFieldPositionGroup::Goalkeeper
+        {
+            let ctx = StateProcessingContext {
+                player,
+                context,
+                tick_context,
+                in_state_time: player.in_state_time,
+            };
+            context.carry_census.borrow_mut().decision(
+                &ctx,
+                state_before_overrides,
+                state_change_result.velocity,
+                // A challenge may have happened in a subsequent handler
+                // while resolving the decision in the same tick.
+                could_challenge && !player.can_attempt_tackle(),
+            );
+        }
 
         if state_change_result.events.has_events() {
             events.add_from_collection(state_change_result.events);
@@ -643,6 +699,8 @@ impl PlayerMatchState {
     fn held_state(
         player: &MatchPlayer,
         state_change_result: &StateProcessingResult,
+        context: &MatchContext,
+        tick_context: &GameTickContext,
     ) -> Option<PlayerState> {
         state_change_result
             .state
@@ -657,13 +715,43 @@ impl PlayerMatchState {
             // leaves the timer running, which is what a no-op tick means.
             .filter(|target| target.compact_id() != player.state.compact_id())
             .filter(|target| {
-                let held = DecisionCommitment::holds(player, *target, state_change_result);
+                let held = DecisionCommitment::holds(
+                    player,
+                    *target,
+                    state_change_result,
+                    context,
+                    tick_context,
+                ) && !Self::read_new_press(player, *target, context, tick_context);
                 #[cfg(feature = "match-logs")]
                 if held {
                     StateCensus::note_hold(player.state, *target);
                 }
                 !held
             })
+    }
+
+    // A local intervention can end just before the side actually hands
+    // this player the press. His role has already asked to engage again.
+    // A new instruction is independent of that earlier local decision.
+    fn read_new_press(
+        player: &MatchPlayer,
+        target: PlayerState,
+        context: &MatchContext,
+        tick_context: &GameTickContext,
+    ) -> bool {
+        if !target.is_challenging() || player.state.is_challenging() {
+            return false;
+        }
+        let Some(owner) = tick_context.ball.controlled_by else {
+            return false;
+        };
+        let delay = player.adherence.job_latency();
+        let (_, plan) = context.plans_as_read(player.team_id, delay);
+        plan.new_pressure(
+            player.id,
+            owner,
+            context.current_tick().saturating_sub(delay),
+        )
     }
 
     fn resolve_transition(
@@ -949,6 +1037,26 @@ impl PlayerMatchState {
             };
             player.keeper_motion = Some(motion.request(&ctx, velocity, ceiling.max_speed));
         } else {
+            let velocity =
+                OffBallSpacing::adjust(player, tick_context, velocity, ceiling.max_speed);
+            let velocity = ClosingPoint::contain(
+                player,
+                tick_context,
+                velocity,
+                ceiling.max_speed,
+                sc::minute_from_ms(context.total_match_time),
+            );
+            // The restart taker may need to collect a ball beyond the line.
+            let velocity = if tick_context.ball.restart_taker == Some(player.id) {
+                velocity
+            } else {
+                MovementEffort::approach_boundary(
+                    player.position,
+                    &context.field_size,
+                    velocity,
+                    ceiling.max_speed,
+                )
+            };
             Self::integrate_velocity(player, context, &ceiling, velocity);
         }
     }
@@ -1174,7 +1282,27 @@ impl PlayerMatchState {
         tick: &GameTickContext,
         requested: f32,
     ) -> f32 {
-        if tick.ball.restart_taker.is_some() || tick.ball.pass_target == Some(player.id) {
+        if tick.ball.restart_taker.is_some() {
+            return requested;
+        }
+        if let Some(end) = tick.chase.path_end()
+            && end.uncontested
+            && !tick.ball.is_owned
+            && tick.ball.pass_target == Some(end.receiver)
+            && tick.positions.ball.position.z <= LooseBallChase::GROUND_H
+            && tick.positions.ball.cross_drop.is_none()
+            && end.tick > 20.0
+            && (player.state.is_challenging()
+                || (player.state.is_take_ball() && player.id == end.receiver))
+        {
+            // Leave 0.2 s to set for the touch. Keep a margin for the
+            // build-up to speed and a jog for short adjustments.
+            let gap = (end.point - player.position).xy().norm();
+            let required = gap / (end.tick - 20.0);
+            let full = player.max_speed_with_condition_cached();
+            return requested.min((1.5 * required).max(0.55 * full));
+        }
+        if tick.ball.pass_target == Some(player.id) {
             return requested;
         }
         let ball = tick.positions.ball.position;
@@ -1182,6 +1310,23 @@ impl PlayerMatchState {
             return requested;
         };
         let progress = side.attacking_progress_x(ball.x, context.field_size.width as f32);
+        let distance = (ball - player.position).xy().norm();
+        // A long recovery or overlap starts as a run. Open the stride for
+        // a ball nearby, a direct threat to goal, or a run behind the line.
+        if matches!(
+            player.state,
+            PlayerState::Defender(
+                DefenderState::Overlapping | DefenderState::Covering | DefenderState::TrackingBack
+            ) | PlayerState::Midfielder(MidfielderState::TrackingBack)
+        ) {
+            let attack = player.state == PlayerState::Defender(DefenderState::Overlapping);
+            let depth = if attack { progress } else { 1.0 - progress };
+            let urgency = ((depth - 0.55) * 4.0)
+                .max(1.0 - distance / 192.0)
+                .clamp(0.0, 1.0);
+            let fraction = 0.70 + 0.30 * urgency;
+            return requested.min(fraction * player.max_speed_with_condition_cached());
+        }
         let danger = match player.state {
             PlayerState::Defender(DefenderState::Marking | DefenderState::HoldingLine)
             | PlayerState::Midfielder(MidfielderState::Guarding) => 1.0 - progress,
@@ -1206,11 +1351,42 @@ impl PlayerMatchState {
             // already have their own urgency and physical limits.
             _ => return requested,
         };
-        let distance = (ball - player.position).xy().norm();
-        let nearby = (1.0 - distance / 144.0).clamp(0.0, 1.0);
+        // A defender adjusting to a switch still needs his covering
+        // pace beyond the immediate pressure radius. The state already
+        // slows him as he approaches his station or matches a runner.
+        let pressure = (1.0 - distance / 144.0).clamp(0.0, 1.0);
+        let nearby = if matches!(player.state, PlayerState::Defender(_)) {
+            // Moving across one channel calls for a jog. Keep the full
+            // closing pace for immediate pressure and danger in the box.
+            pressure.max(ShapeTempo::cover_urgency(distance) / 3.0)
+        } else {
+            pressure
+        };
         let final_third = ((danger - 0.66) / 0.22).clamp(0.0, 1.0);
-        let urgency = nearby.max(final_third);
-        let walk = 0.12;
+        // A central player stranded a line away has to close the gap
+        // before the next turnover, even when the ball is on the far wing.
+        let recall = if matches!(
+            player.state,
+            PlayerState::Midfielder(MidfielderState::HoldingShape | MidfielderState::Returning)
+                | PlayerState::Forward(ForwardState::HoldingShape | ForwardState::Returning)
+                | PlayerState::Defender(DefenderState::PushingUp | DefenderState::Returning)
+        ) {
+            context
+                .shape_for_team(player.team_id)
+                .anchor_of(player.id)
+                .map_or(0.0, |anchor| {
+                    ((anchor.x - player.position.x).abs() - 64.0) / 128.0
+                })
+                .clamp(0.0, 0.8)
+        } else {
+            0.0
+        };
+        let urgency = nearby.max(final_third).max(recall);
+        // With the play farther away a smaller share of the player's
+        // stride is needed to adjust his position. Keep a smooth transition
+        // beyond the immediate pressure radius.
+        let walk =
+            player.max_speed_with_condition_cached() * (0.15 + 0.19 * 192.0 / (192.0 + distance));
         requested.min(walk + (requested - walk).max(0.0) * urgency)
     }
 

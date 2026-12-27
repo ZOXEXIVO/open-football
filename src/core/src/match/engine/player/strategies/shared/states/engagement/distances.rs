@@ -31,6 +31,14 @@ use crate::r#match::{DefensiveDuty, StateProcessingContext};
 pub struct TackleEngagement;
 
 impl TackleEngagement {
+    /// Two standing players have half a metre between their centres
+    /// at shoulder contact. The remaining gap measures reach.
+    pub const SHOULDER: f32 = 4.0;
+
+    pub fn proximity(distance: f32, reach: f32) -> f32 {
+        ((reach - distance) / (reach - Self::SHOULDER)).clamp(0.0, 1.0)
+    }
+
     /// Contact range — the challenge itself (~1.25 m). Unchanged from the
     /// defenders' original threshold, so how and when a tackle is actually
     /// attempted is untouched.

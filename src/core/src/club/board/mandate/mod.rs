@@ -252,6 +252,16 @@ impl MinutesCurve {
     const IMMEDIATE: f32 = -10.0;
     const DEFAULT_WIDTH: f32 = 0.6;
 
+    /// An already projected senior role has a known share from day one.
+    pub(crate) fn fixed(share: f32) -> Self {
+        Self {
+            floor: share,
+            ceil: share,
+            s_half: Self::IMMEDIATE,
+            width: Self::DEFAULT_WIDTH,
+        }
+    }
+
     /// The minutes a purpose promises.
     ///
     /// `issued` and `player_age` place the curve in time: an heir's ramp is

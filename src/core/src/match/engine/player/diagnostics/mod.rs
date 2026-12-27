@@ -29,6 +29,8 @@ impl CensusIndex {
 /// Who takes the ball off a carrier and how, each duel, header and job a
 /// defender has, which situations each state acts on, and how he moves.
 #[cfg(feature = "match-logs")]
+pub mod carry_census;
+#[cfg(feature = "match-logs")]
 pub mod defender_census;
 /// How a forward moves, the job each assignment gives him, each run in
 /// behind, his duels and headers, the shots and passes his states ask for,

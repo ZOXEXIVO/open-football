@@ -1,4 +1,4 @@
-use crate::r#match::engine::ball::ball::{GRAVITY_PER_TICK, GROUND_FRICTION};
+use crate::r#match::engine::ball::ball::{Ball, GROUND_FRICTION};
 
 /// How far a ball rolling on the ground will still travel.
 ///
@@ -47,15 +47,26 @@ impl BallRoll {
         distance.max(0.0) * (1.0 - Self::KEPT) / Self::KEPT + Self::STOPPED
     }
 
-    /// …for a ball that leaves `height` metres up, rising at `rise` m/tick,
-    /// and flies before it rolls: the flight carries it at the same pace,
-    /// so the roll is that much shorter. At `height` and `rise` 0 it is
-    /// [`speed_to_rest_at`](Self::speed_to_rest_at).
+    /// Invert the short flight and subsequent roll of a spill or parry.
+    /// The impact loss depends on the incoming angle, so the flight and
+    /// roll cannot be solved as a single constant-speed interval.
     pub fn speed_to_rest_at_from(distance: f32, height: f32, rise: f32) -> f32 {
-        let fall = 2.0 * GRAVITY_PER_TICK * height.max(0.0);
-        let air = ((rise + (rise * rise + fall).sqrt()) / GRAVITY_PER_TICK).max(0.0);
-        let run = Self::KEPT / (1.0 - Self::KEPT);
-        (distance.max(0.0) + Self::STOPPED * run) / (air + run)
+        let ground = Self::speed_to_rest_at(distance);
+        if height <= 0.0 && rise == 0.0 {
+            return ground;
+        }
+        let mut low = 0.0;
+        let mut high = ground * 4.0;
+        for _ in 0..12 {
+            let speed = 0.5 * (low + high);
+            let (air, landing_speed) = Ball::rebound_flight(speed, height, rise);
+            if air + Self::range(landing_speed) < distance {
+                low = speed;
+            } else {
+                high = speed;
+            }
+        }
+        (low + high) * 0.5
     }
 
     /// Ticks until a ball rolling at `speed` decays to

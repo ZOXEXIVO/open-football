@@ -15,7 +15,7 @@ use crate::r#match::{
 };
 use nalgebra::Vector3;
 
-fn setup(side: PlayerSide) -> (MatchField, MatchContext) {
+pub(super) fn setup(side: PlayerSide) -> (MatchField, MatchContext) {
     let home = squad(1, 100);
     let away = squad(2, 200);
     let players = MatchPlayerCollection::from_squads(&home, &away);
@@ -293,7 +293,9 @@ fn closers_of_the_same_pace_take_the_same_point_whatever_their_role() {
         .map(|id| {
             let situation = ctx(&field, &context, &tick, id);
             let carrier = situation.players().opponents().with_ball().next().unwrap();
-            ClosingPoint::for_carrier(&situation, &carrier)
+            let point = ClosingPoint::for_carrier(&situation, &carrier);
+            assert_eq!(ClosingPoint::pressing(&situation, &carrier), point);
+            point
         })
         .collect();
     for point in &points[1..] {

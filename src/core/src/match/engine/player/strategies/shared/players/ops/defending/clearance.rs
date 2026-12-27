@@ -296,9 +296,10 @@ impl ClearanceCall {
 pub struct TouchlineCall;
 
 impl TouchlineCall {
-    /// Within this of his own touchline he can clear across it (7 m)…
-    const PINNED: f32 = 56.0;
-    /// …by an opponent within a stride (2 m).
+    /// Farther than four metres from touch he still has room for a
+    /// turn or a touch away from the press. Use his normal decisions.
+    const PINNED: f32 = 32.0;
+    /// An opponent within a stride (2 m).
     const STRIDE: f32 = 16.0;
     /// Running room up the line that is an out on its own: the lane ahead
     /// at least this open (9 m clear).

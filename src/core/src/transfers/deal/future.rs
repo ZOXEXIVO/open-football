@@ -3,6 +3,7 @@
 //! negotiation clock with the agreed registration interval.
 mod approach;
 mod recruitment;
+mod retention;
 
 use super::TransferClause;
 use super::offer::ArrivalTerm;

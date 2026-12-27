@@ -18,7 +18,9 @@ use core::competitions::GlobalCompetitions;
 use core::context::NaiveTime;
 use core::continent::Continent;
 use core::transfers::scouting::desk::StaffIdSequence;
-use core::{CompetitionScope, NationalCompetitionConfig, PlayerIdSequence, SimulatorData};
+use core::{
+    CompetitionScope, NationalCompetitionConfig, NationalTeam, PlayerIdSequence, SimulatorData,
+};
 use rayon::prelude::*;
 
 pub struct DatabaseGenerator;
@@ -44,16 +46,6 @@ impl DatabaseGenerator {
 
         let current_date = NaiveDateTime::new(WorldStart::date(), NaiveTime::default());
 
-        // Country code → id, built once. The transfer cards name each other
-        // by code (that is what the data tree's directories are), and every
-        // corridor list has to be resolved into ids before the simulator can
-        // read it.
-        let country_id_by_code: HashMap<String, u32> = data
-            .countries
-            .iter()
-            .map(|c| (c.code.to_ascii_lowercase(), c.id))
-            .collect();
-
         // Convert all national competition entities to runtime configs.
         // The compiled database predates the `team_level` field, so the
         // bundled UEFA U21 Championship is appended here to give the U21
@@ -63,11 +55,18 @@ impl DatabaseGenerator {
         // Separate global configs for GlobalCompetitions
         let global_competitions = Self::global_competitions(&all_configs);
 
-        let continents = Self::build_continents(data, &all_configs);
+        let mut continents = Self::build_continents(data, &all_configs);
+        Self::prepare_national_names(&mut continents, data);
+        // Opening squads are visible from day one. Build them before indexing
+        // the world, without releasing any players from their clubs.
+        NationalTeam::select_world_squads(&mut continents, current_date.date());
 
         let mut simulator_data = SimulatorData::new(current_date, continents, global_competitions);
 
-        Self::register_country_info(&mut simulator_data, data, &country_id_by_code);
+        if simulator_data.country_info.len() < data.countries.len() {
+            Self::register_country_info(&mut simulator_data, data);
+            simulator_data.rebuild_market_map();
+        }
         if let Some(odb) = &data.players_odb {
             for id in odb
                 .records()
@@ -84,12 +83,6 @@ impl DatabaseGenerator {
                 }
             }
         }
-
-        // The market map was built from the participating countries alone;
-        // rebuild it now that all 224 nationalities carry their card, so a
-        // Senegalese export corridor exists even though Senegal runs no
-        // league in this save.
-        simulator_data.rebuild_market_map();
 
         // Hydrate clubless players from `data/{cc}/free_agents/` directly
         // into `SimulatorData.free_agents` — same pool the runtime uses for
@@ -171,14 +164,14 @@ impl DatabaseGenerator {
             .collect()
     }
 
-    fn register_country_info(
-        simulator_data: &mut SimulatorData,
-        data: &DatabaseEntity,
-        country_id_by_code: &HashMap<String, u32>,
-    ) {
-        let converter = CountryTransferProfileConverter::new(country_id_by_code);
-        // Register ALL countries so nationality lookups always succeed
-        // (simulation only loads countries with active leagues)
+    /// Preserve nationality lookups when loading a subset of continents.
+    fn register_country_info(simulator_data: &mut SimulatorData, data: &DatabaseEntity) {
+        let country_id_by_code: HashMap<String, u32> = data
+            .countries
+            .iter()
+            .map(|c| (c.code.to_ascii_lowercase(), c.id))
+            .collect();
+        let converter = CountryTransferProfileConverter::new(&country_id_by_code);
         for country in &data.countries {
             simulator_data.add_country_info(
                 country.id,

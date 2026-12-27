@@ -87,6 +87,8 @@ pub(super) struct DutyAssigner<'a> {
     pub(super) team_id: u32,
     /// How loud the man behind this back line is — see [`KeeperVoice`].
     pub(super) keeper_voice: f32,
+    pub(super) tick: u64,
+    pub(super) grip: f32,
 }
 
 impl DutyAssigner<'_> {
@@ -108,7 +110,7 @@ impl DutyAssigner<'_> {
     /// four. See the note in `nearest_free`.
     const LAYER_BIAS: f32 = 0.9;
     /// The presser has to be able to actually get there (~25 m).
-    const PRESS_REACH: f32 = 200.0;
+    pub(super) const PRESS_REACH: f32 = 200.0;
     /// What a candidate for the PRESS duty is charged for being on a
     /// tackle cooldown, in the same units as the distance he is ranked
     /// by. 60u ≈ 7.5 m — comfortably more than the incumbency discount
@@ -244,6 +246,11 @@ impl DutyAssigner<'_> {
         #[cfg(feature = "match-logs")]
         self.note_mark_retention(plan, previous, &threats);
         self.hold_zones(plan, &unit, &taken);
+        plan.press_since = if previous.presser() == plan.presser() {
+            previous.press_since
+        } else {
+            self.tick
+        };
 
         #[cfg(feature = "match-logs")]
         DefenceDiag::note_plan_shape(
@@ -405,17 +412,26 @@ impl DutyAssigner<'_> {
             (Self::COVER_REACH, previous.cover())
         };
         // Anyone can press. Only a defender or midfielder provides cover.
-        if let Some(i) = self.nearest_free(
-            unit.members(),
-            taken,
-            point_of_attack,
-            reach,
-            incumbent,
-            0.0,
-            0.0,
-            !press,
-            true,
-        ) {
+        let projected = if press {
+            plan.carrier
+                .and_then(|id| self.field.get_player(id))
+                .and_then(|owner| self.meet_run(owner, unit.members(), previous))
+        } else {
+            None
+        };
+        if let Some(i) = projected.or_else(|| {
+            self.nearest_free(
+                unit.members(),
+                taken,
+                point_of_attack,
+                reach,
+                incumbent,
+                0.0,
+                0.0,
+                !press,
+                true,
+            )
+        }) {
             taken[i] = true;
             #[cfg(feature = "match-logs")]
             {

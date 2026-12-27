@@ -1,10 +1,10 @@
 use super::*;
-use crate::PlayerClubContract;
 use crate::PlayerPositionType as Shirt;
 use crate::transfers::gate::TransferPlausibilityReason;
 use crate::transfers::pipeline::{PlayerObservation, TransferRequestStatus};
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::view::player::PlayerSummaryBuilder;
+use crate::{ClubFinancialBalance, PlayerClubContract};
 
 struct Division;
 impl Division {
@@ -624,6 +624,13 @@ impl TestCountry {
         let host = country.club_mut(2).unwrap();
         host.finance.transfer_budget = Some(CurrencyValue::new(15_000_000.0, Currency::Usd));
         host.finance.wage_budget = Some(CurrencyValue::new(2_000_000.0, Currency::Usd));
+        for month in 1..=12 {
+            let mut closed = ClubFinancialBalance::new(10_000_000);
+            closed.income = 3_000_000;
+            host.finance
+                .history
+                .add(TestDate::on(2026, month, 1), closed);
+        }
         {
             for i in (1..=4).rev() {
                 Division::visit(&mut country, first - Duration::weeks(i), 90, 7.4, 5400);

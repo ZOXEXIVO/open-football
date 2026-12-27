@@ -146,6 +146,27 @@ fn keeping_the_ball_follows_the_plan_and_the_stance() {
 }
 
 #[test]
+fn mild_caution_keeps_the_option_of_progressing() {
+    let (field, mut context) = pitch();
+    let player = home_player(&field, |p| {
+        p.tactical_position.current_position.is_midfielder()
+    });
+    let tick = GameTickContext::new(&field, &context.players);
+    context.coach_home.plan = GamePlan::neutral();
+    context.tactical_home.stance = -0.25;
+    context.tactical_home.game_management_intensity = 0.25;
+    let ctx = context_for(&player, &context, &tick);
+    assert!(ctx.team().prefers_keeping_the_ball());
+    assert!(!ctx.team().prioritises_recycling());
+    protecting(&mut context);
+    assert!(
+        context_for(&player, &context, &tick)
+            .team()
+            .prioritises_recycling()
+    );
+}
+
+#[test]
 fn a_protecting_carrier_with_an_open_team_mate_passes_on_the_first_tick() {
     let (mut field, mut context) = pitch();
     protecting(&mut context);

@@ -195,7 +195,9 @@ impl Captions {
             else {
                 continue;
             };
-            Self::plate(canvas, area, name, 12., [0.95, 0.96, 1., 1.]);
+            if first_person.is_none() {
+                Self::plate(canvas, area, name, 12., [0.95, 0.96, 1., 1.]);
+            }
             if config.debug
                 && states
                 && let Some(state) = recording
@@ -217,5 +219,86 @@ impl Captions {
         };
         canvas.fit(shadow, name, Text::new(size, [0., 0., 0., 0.85]));
         canvas.fit(area, name, Text::new(size, ink));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::recording::playback::Playback;
+    use crate::recording::replay::StateEntry;
+    use serde_json::{from_value, json};
+
+    fn pitch() -> (ViewerConfig, Squad, View) {
+        let config = ViewerConfig::of_players(
+            from_value(json!([
+                {"id": 10, "shirt_number": 10, "last_name": "Lee", "position": "ST", "is_home": true},
+                {"id": 11, "shirt_number": 11, "last_name": "Ali", "position": "ST", "is_home": true},
+                {"id": 20, "shirt_number": 5, "last_name": "Diaz", "position": "DC", "is_home": false}
+            ]))
+            .unwrap(),
+        );
+        let mut squad = Squad::new(config.players.iter().map(|p| (p.id, false, p.is_home)));
+        for (slot, x) in squad.players.iter_mut().zip([0., -12., 12.]) {
+            slot.shown = true;
+            slot.root.translation.x = x;
+        }
+        // Keep the projection fixed so a camera turn cannot hide a stray label.
+        let mut view = View::default();
+        view.resize(Vec2::new(800., 450.), 800, 450);
+        (config, squad, view)
+    }
+
+    #[test]
+    fn surnames_follow_the_camera_while_paused() {
+        let (config, squad, mut view) = pitch();
+        let mut recording = Recording::new(Playback::new(10000.));
+        let mut canvas = Overlay::default();
+        let mut labels = |view: &View| {
+            canvas.begin(view.logical, 800, 450);
+            Captions::players(&mut canvas, &config, view, &squad, &mut recording, false);
+            canvas.boxes().collect::<Vec<_>>()
+        };
+
+        let broadcast = labels(&view);
+        for slot in &squad.players {
+            let x = view.project(slot.root.translation).unwrap().x;
+            assert!(broadcast.iter().any(|b| (b.center().x - x).abs() < 20.));
+        }
+        view.first_person(10, &squad);
+        assert!(labels(&view).is_empty());
+        view.first_person(20, &squad);
+        assert!(labels(&view).is_empty());
+        view.pick(view.project(Vec3::Y).unwrap(), &squad);
+        assert_eq!(view.subject.id(), Some(10));
+        assert_eq!(labels(&view), broadcast);
+        view.first_person(10, &squad);
+        view.reset();
+        assert_eq!(labels(&view), broadcast);
+    }
+
+    #[test]
+    fn first_person_keeps_only_other_players_debug_states() {
+        let (mut config, squad, mut view) = pitch();
+        config.debug = true;
+        let mut recording = Recording::new(Playback::new(10000.));
+        for player in &config.players {
+            let track = recording.tracks.states.entry(player.id).or_default();
+            track.merge(vec![StateEntry {
+                t: 0,
+                name: "Run".into(),
+            }]);
+        }
+        view.first_person(10, &squad);
+        let mut canvas = Overlay::default();
+        canvas.begin(view.logical, 800, 450);
+        Captions::players(&mut canvas, &config, &view, &squad, &mut recording, true);
+
+        for slot in &squad.players {
+            let x = view.project(slot.root.translation).unwrap().x;
+            let glyphs = canvas.boxes().filter(|b| (b.center().x - x).abs() < 44.);
+            // Each letter of Run has a shadow and a foreground glyph.
+            assert_eq!(glyphs.count(), if slot.actor.id == 10 { 0 } else { 6 });
+        }
     }
 }

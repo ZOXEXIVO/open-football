@@ -369,6 +369,13 @@ fn nobody_but_the_taker_and_the_keeper_is_in_the_area_at_the_kick() {
         penalty = penalty.or(field.ball.untaken_set_piece());
     }
     assert!(field.ball.cached_shot_target.is_some(), "never struck");
+    let keeper = field.get_player(keeper_of(&field, 2)).unwrap();
+    assert!(
+        (WIDTH - keeper.position.x - 2.0).abs() < 0.5,
+        "off his line: {:?}",
+        keeper.position
+    );
+    assert!((HEIGHT * 0.5 - keeper.position.y).abs() < 0.5);
     let (origin, taker_id, spot) = penalty.expect("never set up");
     let taker = field.get_player(taker_id).unwrap();
     let inside: Vec<(u32, f32, f32)> = field

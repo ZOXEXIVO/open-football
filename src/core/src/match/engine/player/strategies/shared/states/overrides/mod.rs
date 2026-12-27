@@ -41,6 +41,7 @@ pub mod loose_ball;
 pub mod restart_carry;
 pub mod set_piece_hold;
 pub mod set_piece_kick;
+pub mod spacing;
 pub mod throw_in;
 
 pub use keeper_space::*;
@@ -49,4 +50,5 @@ pub use loose_ball::*;
 pub use restart_carry::*;
 pub use set_piece_hold::*;
 pub use set_piece_kick::*;
+pub use spacing::*;
 pub use throw_in::*;

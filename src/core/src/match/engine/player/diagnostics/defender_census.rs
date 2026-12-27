@@ -751,6 +751,7 @@ impl DefenderCensus {
             return ChaseYield::Restart;
         }
         match why {
+            TakeBallYield::Restart => ChaseYield::Restart,
             TakeBallYield::RecollectBar => ChaseYield::RecollectBar,
             TakeBallYield::TeammatesPass => ChaseYield::TeammatesPass,
             TakeBallYield::Hysteresis => ChaseYield::Hysteresis,

@@ -225,16 +225,22 @@ impl FlightProtection {
     /// protect, only the brief separation that stops the clearer
     /// re-collecting his own hoof.
     pub fn for_launch(velocity: Vector3<f32>, launch_height: f32) -> usize {
+        Self::for_rebound(velocity, launch_height).max(Self::MIN_LAUNCH_TICKS)
+    }
+
+    /// A block has neither a receiver nor a kicker to protect. The contact
+    /// cooldown separates touches. Only an unreachable arc needs more time.
+    pub fn for_rebound(velocity: Vector3<f32>, launch_height: f32) -> usize {
         // A ball already on its way down has no apex left to reach.
         let apex = launch_height.max(0.0) + Ball::apex_for_launch(velocity.z.max(0.0));
         if apex <= AerialReach::HIGHEST {
-            return Self::MIN_LAUNCH_TICKS;
+            return 0;
         }
         // Up to the apex…
         let rise = velocity.z.max(0.0) / GRAVITY_PER_TICK;
         // …and back down to the highest reach on the pitch.
         let fall = (2.0 * (apex - AerialReach::HIGHEST) / GRAVITY_PER_TICK).sqrt();
-        ((rise + fall) as usize).clamp(Self::MIN_LAUNCH_TICKS, Self::MAX_TICKS)
+        ((rise + fall) as usize).min(Self::MAX_TICKS)
     }
 
     /// Ticks a ball launched at `velocity.z` spends off the deck.
@@ -490,11 +496,34 @@ impl Ball {
         (velocity.x * velocity.x + velocity.y * velocity.y + vertical * vertical).sqrt()
     }
 
+    /// Flight distance and remaining pace after the last bounce of a
+    /// short, spin-free deflection. Follow the same steps as live play.
+    pub(super) fn rebound_flight(speed: f32, height: f32, rise: f32) -> (f32, f32) {
+        let mut ball = FlightSample {
+            position: Vector3::new(0.0, 0.0, height),
+            velocity: Vector3::new(speed, 0.0, rise),
+            spin: Vector3::zeros(),
+        };
+        for _ in 0..600 {
+            if ball.position.z <= 0.0 {
+                if ball.velocity.z < 0.0 {
+                    Self::bounce_on_turf(&mut ball.velocity, &mut ball.spin);
+                }
+                if ball.velocity.z == 0.0 {
+                    break;
+                }
+            }
+            ball.advance();
+        }
+        (ball.position.x, ball.velocity.x)
+    }
+
     /// Apply the turf bounce to a ball's velocity and spin. The caller has
     /// already pinned the ball to the ground; this covers the vertical
     /// reflection, the surface kick, the spin the turf keeps, and the
     /// horizontal speed cap that stops a bounce from adding energy.
-    fn bounce_on_turf(velocity: &mut Vector3<f32>, spin: &mut Vector3<f32>) {
+    pub(super) fn bounce_on_turf(velocity: &mut Vector3<f32>, spin: &mut Vector3<f32>) {
+        let descent = -velocity.z * U_PER_M;
         velocity.z = -velocity.z * BOUNCE_COEFFICIENT;
         let incoming = (velocity.x * velocity.x + velocity.y * velocity.y).sqrt();
         let (kick, retained) = SpinModel::bounce_kick(*spin, *velocity);
@@ -502,13 +531,16 @@ impl Ball {
         velocity.y += kick.y;
         *spin *= retained;
         let after = (velocity.x * velocity.x + velocity.y * velocity.y).sqrt();
-        if after > incoming && after > 1.0e-6 {
-            let scale = incoming / after;
+        // The turf checks the ball in proportion to the normal impulse.
+        // Match the horizontal units before comparing the two components.
+        // Skimming drives skip on, steep punts lose pace at each bounce.
+        let loss = (0.42 * descent).clamp(0.05 * incoming, 0.55 * incoming);
+        if after > 1.0e-6 {
+            // Preserve a checking spin kick. Topspin cannot add energy.
+            let scale = (incoming - loss) / after.max(incoming);
             velocity.x *= scale;
             velocity.y *= scale;
         }
-        velocity.x *= 0.95;
-        velocity.y *= 0.95;
         if velocity.z.abs() < 0.012 {
             velocity.z = 0.0;
         }
@@ -578,7 +610,7 @@ impl Ball {
                 sample.position.z = 0.0;
                 Self::bounce_on_turf(&mut sample.velocity, &mut sample.spin);
             }
-            if p.z <= 0.1 && sample.velocity.z <= 0.0 {
+            if p.z <= 0.0 && sample.velocity.z <= 0.0 {
                 return (Vector3::new(p.x, p.y, 0.0), true);
             }
             sample.advance();
@@ -641,18 +673,12 @@ impl Ball {
             // pairing is pinned by
             // `the_crossing_solver_agrees_with_the_physics_it_inverts`.
             //
-            // ⚠ THE GROUND TEST IS `z <= 0.1 && vz <= 0.0`, NOT `z <= 0`.
-            // A shot is struck FROM THE DECK — `from.z` is exactly 0.0 on
-            // most of them — with an upward `vz`, and a bare `z <= 0` test
-            // took the rolling branch on the first tick and zeroed the
-            // launch. Every such shot then projected as arriving on the
-            // grass, which is the opposite of the bug this solver exists
-            // to fix.
+            // From the deck an upward strike is already in flight.
             if p.z <= 0.0 && v.z < 0.0 {
                 p.z = 0.0;
                 Self::bounce_on_turf(&mut v, &mut s);
             }
-            let rolling = p.z <= 0.1 && v.z <= 0.0;
+            let rolling = p.z <= 0.0 && v.z <= 0.0;
             if rolling {
                 v.x -= GROUND_FRICTION * v.x;
                 v.y -= GROUND_FRICTION * v.y;

@@ -32,9 +32,10 @@ impl RestartShape {
     /// Where a free-kick wall stands, out from the ball: the restraining
     /// distance and a step.
     pub const WALL_DISTANCE: f32 = Self::RETREAT + Self::MARGIN;
-    /// Close enough to his station to count as on it: `Arrive` settles a
-    /// man within three units of the point.
+    /// Outer tolerance for players walking into the shape.
     const ON_STATION: f32 = 8.0;
+    /// Two metres from the point on the touchline (Law 15).
+    const THROW_CLEARANCE: f32 = 16.0;
     /// A man on the 18-yard line is out of the area for the referee: one
     /// stride, 1 m. Measured at goal kicks, an opponent stood inside the
     /// area on 82% of the waiting ticks and 97% of them less than a metre
@@ -88,6 +89,11 @@ impl RestartShape {
         goal_x: f32,
         field_height: f32,
     ) -> bool {
+        if origin == PassOriginRestart::ThrowIn {
+            let point = Self::throw_point(spot, field_height);
+            return Self::opponents(players, taker)
+                .all(|p| (p.position - point).xy().norm() >= Self::THROW_CLEARANCE);
+        }
         if origin == PassOriginRestart::Penalty {
             return Self::area_clear(players, taker, spot, goal_x, field_height);
         }
@@ -99,9 +105,80 @@ impl RestartShape {
         Self::opponents(players, taker).all(|p| {
             p.tactical_position.current_position.is_goalkeeper()
                 || ((p.position - spot).xy().norm() >= Self::RETREAT
-                    && p.set_piece_station
-                        .is_none_or(|s| (p.position - s).xy().norm() <= Self::ON_STATION))
+                    && p.set_piece_station.is_none_or(|s| {
+                        (p.position - s).xy().norm() <= Self::ON_STATION
+                            && !Self::crowded_station(p, players)
+                    }))
         })
+    }
+
+    fn crowded_station(player: &MatchPlayer, players: &[MatchPlayer]) -> bool {
+        players.iter().any(|other| {
+            other.id != player.id
+                && !other.off_pitch
+                && other.set_piece_station.is_some()
+                && (other.position - player.position).xy().norm_squared()
+                    < (Self::WALL_SPACING - 1.0).powi(2)
+        })
+    }
+
+    /// A retreat can land on an existing wall slot or another retreat
+    /// along nearly the same ray. Walk farther away from the restart
+    /// until there is room, keeping the planned wall in its original order.
+    pub(crate) fn vacant_station(
+        players: &[MatchPlayer],
+        point: Vector3<f32>,
+        spot: Vector3<f32>,
+        width: f32,
+        height: f32,
+    ) -> Vector3<f32> {
+        let away = (point - spot)
+            .try_normalize(0.001)
+            .unwrap_or_else(Vector3::x);
+        let across = Vector3::new(-away.y, away.x, 0.0);
+        let occupied = |at: Vector3<f32>| {
+            players.iter().any(|p| {
+                !p.off_pitch
+                    && p.set_piece_station.is_some_and(|s| {
+                        (s - at).xy().norm_squared() < (Self::WALL_SPACING - 0.1).powi(2)
+                    })
+            })
+        };
+        if !occupied(point) {
+            return point;
+        }
+        for step in 1..=players.len() {
+            for axis in [away, across, -across] {
+                let at = point + axis * (step as f32 * Self::WALL_SPACING);
+                if (1.0..width - 1.0).contains(&at.x)
+                    && (1.0..height - 1.0).contains(&at.y)
+                    && !occupied(at)
+                {
+                    return at;
+                }
+            }
+        }
+        point
+    }
+
+    fn throw_point(spot: Vector3<f32>, height: f32) -> Vector3<f32> {
+        let line = if spot.y < height * 0.5 { 0.0 } else { height };
+        Vector3::new(spot.x, line, 0.0)
+    }
+
+    fn throw_retreat(at: Vector3<f32>, spot: Vector3<f32>, height: f32) -> Option<Vector3<f32>> {
+        let point = Self::throw_point(spot, height);
+        let stand_off = Self::THROW_CLEARANCE + Self::MARGIN;
+        if (at - point).xy().norm_squared() >= stand_off * stand_off {
+            return None;
+        }
+        // Step infield, even when exactly on the mark or near a corner.
+        let y = if point.y == 0.0 {
+            stand_off
+        } else {
+            height - stand_off
+        };
+        Some(Vector3::new(at.x, y, 0.0))
     }
 
     /// Who is standing where the laws do not let him while a free kick or
@@ -123,9 +200,17 @@ impl RestartShape {
             return Vec::new();
         };
         Self::opponents(players, taker)
-            .filter(|p| !p.tactical_position.current_position.is_goalkeeper())
+            .filter(|p| {
+                origin == PassOriginRestart::ThrowIn
+                    || !p.tactical_position.current_position.is_goalkeeper()
+            })
             .filter_map(|p| {
-                Self::outside_retreat(p.position, spot).map(|position| RestartStation {
+                let target = if origin == PassOriginRestart::ThrowIn {
+                    Self::throw_retreat(p.position, spot, field_height)
+                } else {
+                    Self::outside_retreat(p.position, spot)
+                };
+                target.map(|position| RestartStation {
                     player_id: p.id,
                     position,
                 })
@@ -172,7 +257,7 @@ impl RestartShape {
                 || p.off_pitch
                 || (p.team_id != taker.team_id
                     && p.tactical_position.current_position.is_goalkeeper())
-                || !(in_area || on_arc)
+                || (!(in_area || on_arc) && !Self::crowded_station(p, players))
         })
     }
 
@@ -352,6 +437,7 @@ impl RestartShape {
         let defending_keeper = |p: &MatchPlayer| {
             p.team_id != taker.team_id && p.tactical_position.current_position.is_goalkeeper()
         };
+        let mut occupied = Vec::<Vector3<f32>>::new();
         players
             .iter()
             .filter(|p| p.id != taker.id && !p.off_pitch && !defending_keeper(p))
@@ -367,6 +453,16 @@ impl RestartShape {
                         .sqrt();
                     at.x = spot.x + outward * need;
                 }
+                // Players coming out along the same channel can reach
+                // the same point on the arc. Queue the later arrivals
+                // behind it, always farther from both area and mark.
+                while occupied
+                    .iter()
+                    .any(|s| (at - s).norm_squared() < (Self::WALL_SPACING - 0.1).powi(2))
+                {
+                    at.x += outward * Self::WALL_SPACING;
+                }
+                occupied.push(at);
                 RestartStation {
                     player_id: p.id,
                     position: at,

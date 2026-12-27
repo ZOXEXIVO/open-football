@@ -5,14 +5,19 @@
 //! conceding 17-0 with an empty net.
 
 use super::NationalTeam;
-use super::types::{NationalSelectionPolicy, NationalTeamLevel, SYNTHETIC_POSITIONS};
+use super::types::{
+    NationalSelectionPolicy, NationalTeamLevel, SQUAD_SIZE, SYNTHETIC_POSITIONS,
+    TOURNAMENT_SQUAD_SIZE,
+};
 use crate::shared::FullName;
 use crate::utils::IntegerUtils;
 use crate::{
-    Mental, PersonAttributes, Physical, Player, PlayerAttributes, PlayerFieldPositionGroup,
-    PlayerPosition, PlayerPositionType, PlayerPositions, PlayerSkills, Technical,
+    Mental, PeopleNameGeneratorData, PersonAttributes, Physical, Player, PlayerAttributes,
+    PlayerFieldPositionGroup, PlayerIdSequence, PlayerPosition, PlayerPositionType,
+    PlayerPositions, PlayerSkills, Technical,
 };
 use chrono::{Datelike, NaiveDate};
+use std::collections::HashSet;
 use std::iter::repeat_n;
 
 impl NationalTeam {
@@ -24,11 +29,12 @@ impl NationalTeam {
         quotas: [usize; 4],
         real: [usize; 4],
         slots: usize,
+        names: &[FullName],
     ) {
-        // Derive ability from reputation (0-1000 reputation -> ~40-180 ability).
+        // Country reputation runs from 0 to 10,000, mapping to ability 40–180.
         // U21 stand-ins are pitched a touch below the senior baseline.
         let base_ability = {
-            let senior = (self.reputation as f32 / 1000.0) * 140.0 + 40.0;
+            let senior = (self.reputation as f32 / 10_000.0) * 140.0 + 40.0;
             match policy.level {
                 NationalTeamLevel::Senior => senior as u8,
                 NationalTeamLevel::Under21 => (senior * 0.85).clamp(30.0, 180.0) as u8,
@@ -36,11 +42,10 @@ impl NationalTeam {
         };
 
         let (age_min, age_max) = policy.synthetic_age_range();
-        // Offset U21 ids into a separate band so they can't collide with
-        // the same country's senior synthetic players.
-        let id_base = match policy.level {
-            NationalTeamLevel::Senior => 900_000,
-            NationalTeamLevel::Under21 => 1_000_000,
+        let name_offset = if policy.level.is_under21() {
+            TOURNAMENT_SQUAD_SIZE
+        } else {
+            0
         };
 
         let mut missing = quotas;
@@ -73,14 +78,43 @@ impl NationalTeam {
                 idx as u32,
                 age_min,
                 age_max,
-                id_base,
+                names
+                    .get(name_offset + idx)
+                    .cloned()
+                    .unwrap_or_else(|| Self::fallback_name(self.country_id, name_offset + idx)),
             );
             self.generated_squad.add(player);
         }
     }
 
-    /// Generate a single synthetic player with senior defaults (age 22-34,
-    /// id band 900_000). Used by the synthetic friendly-opponent builder.
+    /// Reserve distinct names for both levels. Small pools can come from the
+    /// players themselves, so skip full names already used by this nationality.
+    pub fn cover_names(
+        country_id: u32,
+        names: &PeopleNameGeneratorData,
+        registered: &HashSet<(&str, &str)>,
+    ) -> Vec<FullName> {
+        let first = &names.first_names;
+        let last = &names.last_names;
+        (0..first.len() * last.len())
+            .filter_map(|slot| {
+                // Rotate first names on each pass through the surnames.
+                let index = slot + country_id as usize;
+                let surname = index % last.len();
+                let given = &first[(surname + index / last.len()) % first.len()];
+                let family = &last[surname];
+                (!registered.contains(&(given.as_str(), family.as_str())))
+                    .then(|| FullName::new(given.clone(), family.clone()))
+            })
+            .take(TOURNAMENT_SQUAD_SIZE + SQUAD_SIZE)
+            .collect()
+    }
+
+    fn fallback_name(country_id: u32, slot: usize) -> FullName {
+        FullName::new(format!("NT{slot}"), format!("Player{country_id}"))
+    }
+
+    /// Generate a player with senior defaults for a friendly opponent.
     pub(super) fn generate_synthetic_player(
         country_id: u32,
         now: NaiveDate,
@@ -96,13 +130,11 @@ impl NationalTeam {
             seed_offset,
             22,
             34,
-            900_000,
+            Self::fallback_name(country_id, seed_offset as usize),
         )
     }
 
-    /// Generate a single synthetic player with an explicit age range and
-    /// id band, so U21 stand-ins are both age-appropriate and id-distinct
-    /// from senior ones.
+    /// Generate a player in the age range for this level.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn generate_synthetic_player_aged(
         country_id: u32,
@@ -112,7 +144,7 @@ impl NationalTeam {
         seed_offset: u32,
         age_min: i32,
         age_max: i32,
-        id_base: u32,
+        name: FullName,
     ) -> Player {
         // `IntegerUtils::random` is exclusive of `max`, matching the
         // original senior call of `random(22, 34)` (ages 22-33).
@@ -121,9 +153,6 @@ impl NationalTeam {
         let month = (country_id + seed_offset) % 12 + 1;
         let day = (country_id + seed_offset * 7) % 28 + 1;
 
-        // Use deterministic ID based on country + position + offset
-        let id = id_base + country_id * 100 + seed_offset;
-
         // Scale skills based on ability (ability 0-200 -> skill factor 0.25-1.0)
         let skill_factor = (ability as f32 / 200.0).clamp(0.25, 1.0);
         let base_skill = skill_factor * 20.0;
@@ -131,12 +160,10 @@ impl NationalTeam {
         let position_level = (skill_factor * 20.0) as u8;
 
         let mut player = Player::skeleton(
-            id,
-            FullName::with_full(
-                format!("NT{}", seed_offset),
-                format!("Player{}", country_id),
-                String::new(),
-            ),
+            // External country IDs can exceed 62 million. Multiplying them
+            // into player IDs overflows and can also alias a real player.
+            PlayerIdSequence::next(),
+            name,
             NaiveDate::from_ymd_opt(year, month, day)
                 .unwrap_or(NaiveDate::from_ymd_opt(year, 1, 1).unwrap()),
             country_id,

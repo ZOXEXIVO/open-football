@@ -47,7 +47,6 @@ use crate::r#match::engine::ball::ball::{
 use crate::r#match::events::EventCollection;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::TakeRule;
-use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
     SkillBands, SkillCategory,
 };
@@ -247,7 +246,7 @@ impl PassBlock {
             var("OF_CHARGE_GAIN")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(0.11)
+                .unwrap_or(0.22)
         })
     }
     /// The most any one man is ever given.
@@ -302,7 +301,7 @@ impl PassBlock {
             return 0.0;
         }
         let t = 1.0 - depth / half;
-        t * t
+        t * t * (3.0 - 2.0 * t)
     }
 
     /// The blocker's side of the duel: read the cue, be brave enough to
@@ -354,12 +353,15 @@ impl PassBlock {
         minute: u32,
         field_width: f32,
     ) -> f32 {
-        if MatchContext::box_defence_off() || blocker.tactical_positions.is_goalkeeper() {
+        if MatchContext::box_defence_off()
+            || !record.can_play_ball()
+            || blocker.tactical_positions.is_goalkeeper()
+        {
             return 0.0;
         }
         match BlockGeometry::at_strike(line, blocker.position, field_width) {
             Some(geometry) if geometry.is_live() => {
-                Self::chance(&geometry, Self::read(record, minute), line.delivery)
+                Self::blocking_chance(&geometry, Self::read(record, minute), line.delivery)
             }
             _ => 0.0,
         }
@@ -371,6 +373,20 @@ impl PassBlock {
     #[cfg(feature = "match-logs")]
     pub(crate) fn reaches(line: &StrikeLine, blocker: Vector3<f32>, field_width: f32) -> bool {
         BlockGeometry::at_strike(line, blocker, field_width).is_some_and(|g| g.is_live())
+    }
+
+    /// A ball driven directly at a set defender can hit him even if he
+    /// misses the active block. Price this same obstruction before the
+    /// pass and on its flight. Contact still has to occur on the pitch.
+    fn blocking_chance(geometry: &BlockGeometry, read: f32, delivery: f32) -> f32 {
+        let active = Self::chance(geometry, read, delivery);
+        // A defender surprised by a cutback has less time to set his feet,
+        // but the ball can still hit a shin. Taper at the outside of a
+        // braced stance and above the knees. Wider balls need a lunge.
+        let body = (1.0 - (geometry.perp / 5.0).powi(2)).max(0.0);
+        let low = ((0.90 - geometry.height) / 0.40).clamp(0.0, 1.0);
+        let square = body * low * geometry.danger * (1.0 - 0.35 * geometry.reaction());
+        (active + (1.0 - active) * square * 0.72).min(Self::CEILING)
     }
 
     /// The chance for one man. Skill enters as a duel
@@ -429,7 +445,7 @@ impl Ball {
     /// header is a deliberate act with a chosen direction, while a block
     /// is a ball coming off a leg, so it is less often aimed anywhere at
     /// all — including behind.
-    const BEHIND_AT_LINE: f32 = 0.38;
+    const BEHIND_AT_LINE: f32 = 0.58;
 
     /// One roll per pass at getting a body in its way. Runs on unowned
     /// balls in flight that are NOT shots — see the module note for why
@@ -570,7 +586,8 @@ impl Ball {
             if !geometry.is_live() {
                 continue;
             }
-            let chance = PassBlock::chance(&geometry, PassBlock::read(player, minute), delivery);
+            let chance =
+                PassBlock::blocking_chance(&geometry, PassBlock::read(player, minute), delivery);
             if chance > best_chance {
                 best_chance = chance;
                 best_blocker = Some((player.id, bit, geometry.reaction()));
@@ -695,20 +712,26 @@ impl Ball {
             self.pass_block_census = Some(census);
         }
         self.pass_target_player_id = None;
-        self.clear_pending_pass_metadata();
         self.pass_origin_restart = PassOriginRestart::OpenPlay;
         events.add_ball_event(BallEvent::Blocked(blocker_id, self.position));
 
         if controlled {
+            // Claimed settles the turnover and any pressure on the passer.
             self.keep_blocked_pass(blocker_id, blocker, context, tick, events);
             return;
         }
 
-        if self.glance_blocked_pass(speed, reaction, context) {
-            return;
+        self.clear_pending_pass_metadata();
+        if !self.glance_blocked_pass(speed, reaction, context) {
+            self.squirt_blocked_pass(speed, blocker, context);
         }
-
-        self.squirt_blocked_pass(speed, blocker, context);
+        // The receiver's protected roll ended at contact, even on a glance.
+        // The unowned-ball scan does not consult the owner cooldown.
+        // Give the rebound the same four ticks of separation on both paths.
+        const CONTACT_TICKS: u8 = 4;
+        self.flags.in_flight_state = FlightProtection::for_rebound(self.velocity, self.position.z)
+            .max(usize::from(CONTACT_TICKS));
+        self.claim_cooldown = self.claim_cooldown.max(u32::from(CONTACT_TICKS));
     }
 
     /// Rarely, and only if the ball was genuinely at his feet.
@@ -742,7 +765,7 @@ impl Ball {
         self.touch(blocker_id, Carrier::of(blocker));
         self.flags.in_flight_state = 0;
         self.claim_cooldown = 15;
-        events.add_player_event(PlayerEvent::ClaimBall(blocker_id));
+        events.add_ball_event(BallEvent::Claimed(blocker_id));
     }
 
     /// ── At point blank it glances ────────────────────────────────
@@ -759,7 +782,6 @@ impl Ball {
         let dir = Self::turned(own, (context.rng.unit_f32() - 0.5) * Self::GLANCE_SPREAD);
         let keep = 0.40 + context.rng.unit_f32() * 0.35;
         self.velocity = dir * speed * keep;
-        self.claim_cooldown = self.claim_cooldown.max(4);
         true
     }
 
@@ -802,9 +824,6 @@ impl Ball {
         // of a stretching leg runs.
         let keep = 0.25 + context.rng.unit_f32() * 0.35;
         self.velocity = dir * speed * keep;
-        // It stays a live loose ball at whatever height it was — nothing
-        // here writes the vertical axis, which is `ballistics`' business.
-        self.claim_cooldown = self.claim_cooldown.max(4);
     }
 
     /// ── …AND SOMETIMES IT GOES BEHIND ────────────────────────────
@@ -834,7 +853,7 @@ impl Ball {
             return false;
         }
         let urgency = 1.0 - depth / Self::BEHIND_DEPTH;
-        if context.rng.unit_f32() >= Self::BEHIND_AT_LINE * urgency.powf(1.2) {
+        if context.rng.unit_f32() >= Self::BEHIND_AT_LINE * urgency.sqrt() {
             return false;
         }
         // The same geometry the headed clearance uses, so a
@@ -844,8 +863,6 @@ impl Ball {
         // kick.
         self.velocity =
             Ball::hook_behind_velocity(self.position, own_goal, context.field_size.height as f32);
-        self.flags.in_flight_state = FlightProtection::for_launch(self.velocity, self.position.z);
-        self.claim_cooldown = self.claim_cooldown.max(4);
         true
     }
 
@@ -938,6 +955,33 @@ mod pass_block_tests {
     fn a_metre_off_the_line_the_charge_down_is_a_toe() {
         let toe = PassBlock::chance(&at(PassBlock::BODY - 0.1, 12.0, 0.0, 0.5, 0.0), 0.6, 0.6);
         assert!(toe < 0.01, "{toe}");
+    }
+
+    #[test]
+    fn a_close_cutback_can_hit_the_shin_before_a_lunge_is_possible() {
+        let obstruction = |offset, height, ticks| {
+            let g = at(offset, 3.0, ticks, height, 0.9);
+            PassBlock::blocking_chance(&g, 0.6, 0.6) - PassBlock::chance(&g, 0.6, 0.6)
+        };
+        let rushed = obstruction(2.0, 0.3, 0.0);
+        assert!(rushed > 0.0 && rushed < obstruction(2.0, 0.3, PassBlock::REACTION_TICKS));
+        assert_eq!(obstruction(6.0, 0.3, 0.0), 0.0);
+        assert_eq!(obstruction(2.0, 1.1, 0.0), 0.0);
+    }
+
+    #[test]
+    fn a_set_body_on_the_line_is_an_obstacle_even_when_the_foot_misses() {
+        let both = |offset| {
+            let g = at(offset, 10.0, PassBlock::REACTION_TICKS, 0.25, 0.85);
+            (
+                PassBlock::chance(&g, 0.5, 0.5),
+                PassBlock::blocking_chance(&g, 0.5, 0.5),
+            )
+        };
+        let (leg, body) = both(0.0);
+        assert!(body > leg && body <= PassBlock::CEILING);
+        let (leg, body) = both(6.0);
+        assert_eq!(leg, body);
     }
 
     #[test]

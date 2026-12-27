@@ -97,6 +97,35 @@ fn crossing_height(
     None
 }
 
+#[test]
+fn a_parry_from_a_rushing_keeper_loses_speed_and_still_clears_the_post() {
+    let (mut field, _) = kickoff();
+    let centre = HEIGHT as f32 * 0.5;
+    for (line, sign) in [(0.0, -1.0), (WIDTH as f32, 1.0)] {
+        for side in [-1.0, 1.0] {
+            let incoming = Vector3::new(sign * 2.22, -side * 0.1, 0.01);
+            let exit = Vector3::new(line, centre + side * (GOAL_WIDTH + 10.0), 0.0);
+            for depth in [8.0, 44.0, 88.0] {
+                let at = Vector3::new(line - sign * depth, centre + side * 16.0, 0.0);
+                let (velocity, window) = SaveModel::tip_round_post(incoming, exit - at);
+                assert!(velocity.norm() < incoming.xy().norm());
+                assert!(crossing_height(&mut field, at, velocity, line, window).is_some());
+                assert!(side * (field.ball.position.y - centre) > GOAL_WIDTH);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_weak_tip_cannot_gain_speed_or_lock_away_a_live_rebound() {
+    let path = Vector3::new(72.0, 12.0, 0.0);
+    for speed in [0.0, 0.2, 0.5] {
+        let (velocity, window) = SaveModel::tip_round_post(Vector3::x() * speed, path);
+        assert!(velocity.norm() <= speed);
+        assert_eq!(window, 10);
+    }
+}
+
 /// **The tipped ball clears the bar — from the line, and from three
 /// metres out.**
 ///

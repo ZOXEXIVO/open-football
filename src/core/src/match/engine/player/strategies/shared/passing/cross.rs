@@ -29,11 +29,14 @@
 
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::engine::ball::ball::contest::pass_block::{PassBlock, StrikeLine};
-use crate::r#match::engine::ball::ball::{AerialReach, Ball, GRAVITY_PER_TICK};
+use crate::r#match::engine::ball::ball::{
+    AerialReach, Ball, CONTROL_DISTANCE, GRAVITY_PER_TICK, OffsideLine, PlayerReach,
+};
 use crate::r#match::engine::corner_shape::CornerShape;
 use crate::r#match::engine::environment::EnvModifiers;
 use crate::r#match::engine::set_pieces::CornerRoutine;
 use crate::r#match::engine::zones::LateralLane;
+use crate::r#match::midfielders::states::shared::Opportunity;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::skills::SkillCurve;
 use crate::r#match::{
@@ -419,13 +422,35 @@ impl CrossModel {
     /// is, how deep it lands and how much of it is the keeper's.
     pub fn pick_rated(ctx: &StateProcessingContext<'_>) -> Option<(CrossDecision, f32)> {
         let pick = CrossPick::read(ctx);
+        let line = ctx.player.side.and_then(|side| {
+            if ctx
+                .tick_context
+                .ball
+                .pass_origin_restart
+                .is_offside_exempt()
+            {
+                return None;
+            }
+            OffsideLine::second_last(ctx.players().opponents().all().map(|o| o.position.x), side)
+                .map(|x| (side, x))
+        });
 
         let mut best: Option<(CrossDecision, f32)> = None;
         for teammate in ctx.players().teammates().all() {
-            if teammate.id == ctx.player.id {
+            if teammate.id == ctx.player.id || teammate.tactical_positions.is_goalkeeper() {
                 continue;
             }
             if (teammate.position - pick.goal_pos).magnitude() > 260.0 {
+                continue;
+            }
+            if let Some((side, x)) = line
+                && OffsideLine::is_beyond(
+                    side,
+                    teammate.position.x,
+                    ctx.tick_context.positions.ball.position.x,
+                    x,
+                )
+            {
                 continue;
             }
 
@@ -461,6 +486,9 @@ impl CrossModel {
         let composure = (runner.skills.mental.composure / 20.0).clamp(0.0, 1.0);
         let finishing = (runner.skills.technical.finishing / 20.0).clamp(0.0, 1.0);
 
+        // The crossing state checks the run again at the kick. Keep the
+        // preference for this runner stable while allowing the picture to change.
+        const STYLE_SALT: u64 = 0x1672_91C4_3BD1_AFE0;
         let picked = [Self::pick_type(
             ctx,
             pick.crosser_pos,
@@ -468,6 +496,7 @@ impl CrossModel {
             teammate.position,
             pick.goal_pos,
             heading,
+            Opportunity::draw_vs(ctx, STYLE_SALT, teammate.id),
         )];
         let types: &[CrossType] = if pick.from_inside {
             &Self::FROM_INSIDE
@@ -551,11 +580,7 @@ impl CrossModel {
             )
         };
 
-        // How far the runner has to travel to attack the delivery. A
-        // ball hung to a spot nobody can reach is a bad cross however
-        // good the runner is.
-        let runner_gap = (teammate.position - aim_point).magnitude();
-        let reachability = (1.0 - (runner_gap / 130.0)).clamp(0.0, 1.0);
+        let reachability = Self::arrival_room(ctx, teammate, cross_type, aim_point)?;
 
         // Marker proximity around the AIM POINT, not around the runner
         // — that is the space actually being contested.
@@ -801,6 +826,35 @@ impl CrossModel {
         )
     }
 
+    /// A runner already heading to the post has a start on a stationary
+    /// one. Project his current stride for the first half second and allow
+    /// full pace after that. A ball beyond even a sprint is not an option.
+    fn arrival_room(
+        ctx: &StateProcessingContext,
+        runner: MatchPlayerLite,
+        kind: CrossType,
+        aim: Vector3<f32>,
+    ) -> Option<f32> {
+        let players = &ctx.tick_context.positions.players;
+        let length = (ctx.player.position - aim).xy().norm();
+        let (pace, _) = kind.launch(length, &ctx.context.conditions);
+        let ticks = length / pace.max(0.01);
+        let speed = players.max_speed(runner.id);
+        let delta = (aim - runner.position).xy();
+        let reach = if kind.is_lofted() {
+            PlayerReach::HEAD_REACH
+        } else {
+            CONTROL_DISTANCE
+        };
+        if delta.norm() > reach + speed * ticks {
+            return None;
+        }
+        let first = ticks.min(50.0);
+        let gap = (delta - players.velocity(runner.id).xy() * first).norm();
+        let room = reach + speed * (ticks - first);
+        Some((1.0 - (gap - reach).max(0.0) / room).clamp(0.0, 1.0))
+    }
+
     fn pick_type(
         ctx: &StateProcessingContext,
         crosser_pos: Vector3<f32>,
@@ -808,6 +862,7 @@ impl CrossModel {
         target_pos: Vector3<f32>,
         goal_pos: Vector3<f32>,
         target_heading_skill: f32,
+        preference: f32,
     ) -> CrossType {
         // ⚠ THE BYLINE IS A DEPTH, NOT A RADIUS.
         //
@@ -860,7 +915,7 @@ impl CrossModel {
             // to the goal centre, nobody in the box was ever behind a
             // crosser standing wide on the byline.
             let trailing = (goal_pos.x - target_pos.x).abs() > byline_depth;
-            if trailing && ctx.context.rng.unit_f32() < p_poor_header_byline {
+            if trailing && preference < p_poor_header_byline {
                 return CrossType::Cutback;
             }
             return CrossType::WhippedNearPost;
@@ -882,7 +937,7 @@ impl CrossModel {
         // the bar and 98% of crosses came out `FloatedFarPost`. Distance
         // is a property of the pitch's geometry here, not of the crosser's
         // decision.
-        let poor_header = ctx.context.rng.unit_f32() < p_poor_header_wide;
+        let poor_header = preference < p_poor_header_wide;
         if poor_header {
             // Foot-runner profile — keep it out of the air. Deep enough
             // in and the pull-back is the better ball. Depth again, not

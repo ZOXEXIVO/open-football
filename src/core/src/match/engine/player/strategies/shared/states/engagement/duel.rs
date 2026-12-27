@@ -278,7 +278,7 @@ impl TackleDecision {
     /// One second of contact, goal-side and in reach. A block can only
     /// be attempted after jockeying. Subsequent touches use the same
     /// contact clock while the defender stays set.
-    const BASE: f32 = 0.19;
+    const BASE: f32 = 0.23;
 
     /// Commitment multiplier inside the defender's own penalty area when
     /// there is cover behind him — see [`Self::box_restraint`].
@@ -340,7 +340,7 @@ impl TackleDecision {
     /// match against a real 0.25-0.30 there is room for a ×1.4 on box
     /// challenges before the spot-kick rate reaches its own reference,
     /// and both numbers move toward real together.
-    const BOX_RESTRAINT: f32 = 0.44;
+    const BOX_RESTRAINT: f32 = 0.50;
     /// The value before that, kept as the A/B arm — see
     /// `MatchContext::box_defence_off`.
     const BOX_RESTRAINT_LEGACY: f32 = 0.32;
@@ -490,8 +490,7 @@ impl TackleDecision {
 
         // Angle. At the outer edge of contact range the ball is a lunge
         // away; at his feet it is a clean block tackle.
-        let proximity =
-            (1.0 - moment.distance / TackleEngagement::CONTACT.max(1.0)).clamp(0.0, 1.0);
+        let proximity = TackleEngagement::proximity(moment.distance, TackleEngagement::CONTACT);
         let reach = 0.65 + proximity * 0.70;
 
         (Self::BASE
@@ -886,59 +885,10 @@ impl BlockChallenge {
         }
         base_foul += (1.0 - self.condition).max(0.0) * 0.08;
         base_foul *= 1.0 + Self::RUSH_FOUL * self.rush;
-        // Own-box restraint: real defenders stay on their feet inside
-        // their own penalty area — they jockey, contain and block
-        // rather than commit, because the downside is a spot kick.
-        // Without this, the foul-rate lift would inflate penalties
-        // (already over real rate before the lift). Uses the actual
-        // penalty-area RECTANGLE (the same one the restart award
-        // checks) — an earlier radius-from-goal proxy missed the box
-        // corners and let wide-channel box fouls escape the restraint.
-        // ⚠ 0.008 → 0.06, AND THE OLD VALUE WAS BELOW ITS OWN CLAMP.
-        //
-        // `base_foul` before this line is 0.34-0.68 for a plausible
-        // defender, so ×0.008 lands on 0.003-0.005 — under the
-        // `clamp(0.006, …)` two lines down. Every in-box challenge
-        // therefore fouled at exactly 0.6%, identically, whatever the
-        // defender's aggression, discipline or condition and whether or
-        // not he won it: the constant was saturating a floor rather than
-        // expressing a tendency, and any value below ~0.012 produced the
-        // same match.
-        //
-        // It was also the THIRD restraint stacked on one event.
-        // `TackleDecision::box_restraint` already prices whether he
-        // commits at all (0.44 with cover, 0.72 as the last man) and
-        // `ContactFoul::BOX_PENALTY_RESTRAINT` prices the non-challenge
-        // fouls; between them the tackle path was contributing on the
-        // order of 0.02 penalties a match and the engine sat at 0.18
-        // against a real 0.25-0.30 — under the target while reading as
-        // if the penalty budget were spent, which is why every previous
-        // pass over this area correctly refused to loosen anything.
-        //
-        // 0.06 says a challenge in your own box is about fifteen times
-        // less likely to be a foul than the same challenge in open play
-        // — he goes in with his feet and not through the man — which is
-        // a tendency rather than a floor, and lets the attributes
-        // upstream reach the outcome again.
-        //
-        // ⚠ 0.06 → 0.032, PAIRED WITH `TackleDecision::BOX_RESTRAINT`.
-        //
-        // That constant went 0.14 → 0.32 because a defender was
-        // challenging the carrier in his own area less than half as often
-        // as in open play, which is not how anybody defends a penalty
-        // box. This is a per-CHALLENGE rate and the challenge count
-        // roughly doubles with it, so holding it at 0.06 would have
-        // bought the defending with penalties: the pair together keep the
-        // per-match penalty rate near where it was calibrated.
-        //
-        // It is also the more honest of the two numbers. The whole reason
-        // a defender may commit inside his own box is that he commits
-        // DIFFERENTLY there — front foot, ball first, no follow-through —
-        // and the rate at which that produces a spot kick is the thing
-        // this line is for. ~1.8% of box challenges, against a real ~2.5%
-        // of which the shirt-pull path owns a share of its own.
+        // A defender who does commit in the area still tries to avoid
+        // following through. Use the same penalty area as the restart.
         if self.in_own_box {
-            base_foul *= 0.032;
+            base_foul *= 0.10;
         }
         if self.booked {
             base_foul *= 0.70;
@@ -1107,6 +1057,23 @@ impl RecoveryChallenge {
         }
     }
 
+    /// A player level with the carrier can stay on his feet and play
+    /// the ball from the side. Give him up to 30 degrees behind square
+    /// inside tackling distance. A direct chase still needs a stretch.
+    /// Once jockeying he stays with the runner until half a metre past.
+    pub fn can_contain(
+        ctx: &StateProcessingContext,
+        carrier: &MatchPlayerLite,
+        jockeying: bool,
+    ) -> bool {
+        let lead = Self::lead(ctx, carrier.position);
+        if lead > 0.0 || (jockeying && lead > -4.0) {
+            return true;
+        }
+        let distance = carrier.distance(ctx);
+        distance <= TackleEngagement::CONTACT && lead > -(distance * 0.5).min(3.0)
+    }
+
     /// How comprehensively the man has gone past, 0 to 1.
     ///
     /// Scaled on [`TackleEngagement::DISENGAGE`] — the distance at which
@@ -1123,10 +1090,8 @@ impl RecoveryChallenge {
 
     /// Can this defender stretch for it at all?
     ///
-    /// Inside his own reach, off cooldown, and not in front of the man.
-    /// The goal-side test is `lead <= 0` with no slack: a defender with any
-    /// of the carrier's body between him and the goal is jockeying, and
-    /// jockeying is right.
+    /// The press checks for a standing challenge first. A player still
+    /// behind can only stretch within reach and off cooldown.
     pub fn is_available(ctx: &StateProcessingContext, distance: f32, lead: f32) -> bool {
         !Self::legacy() && distance <= Self::REACH && lead <= 0.0 && ctx.player.can_attempt_tackle()
     }
@@ -1348,46 +1313,15 @@ impl ContactFoul {
     /// The two foul models are coupled through dwell: a defender who
     /// declines the challenge stays engaged, and this rate runs for as long
     /// as he is. Anything that lengthens engagements raises the fouls here.
-    const BASE: f32 = 0.013;
+    const BASE: f32 = 0.016;
 
-    /// Restraint when a foul here would be a PENALTY (the ball is in our
-    /// own area).
-    ///
-    /// Fitted to the real penalty rate rather than asserted. The previous
-    /// 0.004 was written as "nobody grabs a shirt inside his own area",
-    /// which is an exaggeration of a real tendency: the shirt-pull at a
-    /// corner and the clumsy challenge on a crosser are precisely where
-    /// real penalties come from, and at 0.004 the engine emitted **four
-    /// box contacts in twenty matches** and awarded 0.08 penalties a match
-    /// against a real 0.25-0.30.
-    ///
-    /// 0.30 said a defender is about three times less likely to foul with
-    /// the ball in his own box than in open play — the real tendency, at
-    /// a strength that produced the real rate **for the engagement volume
-    /// of the day**.
-    ///
-    /// Re-fitted down from 0.30 when the marking work landed. This model
-    /// rolls once a second *per engagement*, so its output scales with
-    /// how many defenders are engaged, and putting the back line on its
-    /// men took box contacts from 95 to 154 per 200 matches (`FOUL SOURCE
-    /// CENSUS`, `Defender: Standing` 42 → 114) with penalties following
-    /// 0.35 → 0.55 a match against a real 0.25-0.30. The rate per
-    /// engagement was never the thing that was calibrated; the rate per
-    /// MATCH was, and the divisor moved.
-    ///
-    /// Fitted in two steps because the first (0.17) recovered only a
-    /// third of it — 0.55 → 0.45 — which is the measurement that says the
-    /// box contacts really had roughly tripled rather than risen 60%.
-    ///
-    /// The engagement clock raised it again, because the resets it replaced
-    /// fell hardest on marking spells near the box, and marking spells grew
-    /// again when churn fell: 0.38-0.43 penalties a match with 0.06 here, and
-    /// 0.30 at this value (n=300).
-    const BOX_PENALTY_RESTRAINT: f32 = 0.0375;
+    /// Restraint when a foul here would award a penalty. A mark away
+    /// from the ball has its own restraint below.
+    const BOX_PENALTY_RESTRAINT: f32 = 0.085;
     /// Restraint when the player is in his own area but the ball is not
     /// yet — marking a runner at the back post, tracking into the box.
     /// Careful, but not the catastrophic case. Re-fitted with the one above.
-    const BOX_POSITION_RESTRAINT: f32 = 0.034;
+    const BOX_POSITION_RESTRAINT: f32 = 0.12;
 
     /// Nobody grabs a shirt when the downside is a penalty, and real
     /// defenders visibly stop doing it. Graded, because "would this be a
@@ -1445,7 +1379,7 @@ impl ContactFoul {
         // Being beaten is what turns contact into a foul.
         let desperation = if losing_him { 2.1 } else { 1.0 };
         // Touch-tight contact fouls more than a covering position.
-        let proximity = (1.0 - gap / Self::CONTACT_RANGE).clamp(0.0, 1.0);
+        let proximity = TackleEngagement::proximity(gap, Self::CONTACT_RANGE);
         let closeness = 0.55 + proximity * 0.90;
 
         let box_restraint = Self::box_restraint(ctx);

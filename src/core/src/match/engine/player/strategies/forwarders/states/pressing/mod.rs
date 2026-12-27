@@ -64,7 +64,7 @@ impl StateProcessingHandler for ForwardPressingState {
             let target = if MatchContext::cross_line_off() {
                 ctx.tick_context.positions.ball.position
             } else {
-                ClosingPoint::for_carrier(ctx, &carrier)
+                ClosingPoint::pressing(ctx, &carrier)
             };
             let separation = if carrier.distance(ctx) < 25.0 {
                 ctx.player().separation_velocity() * 0.05
@@ -85,6 +85,9 @@ impl StateProcessingHandler for ForwardPressingState {
         // Nobody has it — a pass in flight the plan has sent him with. A
         // press is made on the pass, not after it lands.
         if !ctx.ball().is_owned() {
+            if let Some(closing) = ClosingPoint::press_reception(ctx) {
+                return Some(closing + ctx.player().separation_velocity() * 0.15);
+            }
             return Some(
                 SteeringBehavior::Pursuit {
                     target: ctx.tick_context.positions.ball.position,

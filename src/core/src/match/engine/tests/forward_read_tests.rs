@@ -14,11 +14,11 @@ use crate::r#match::engine::teamplay::possession::TeamPossession;
 use crate::r#match::events::{Event, EventCollection, EventDispatcher};
 use crate::r#match::forwarders::states::shared::{ForwardRead, RunLine};
 use crate::r#match::forwarders::states::{
-    ForwardCreatingSpaceState, ForwardCrossReceivingState, ForwardHeadingState,
-    ForwardHoldingShapeState, ForwardHoldingWidthState, ForwardInterceptingState,
-    ForwardJockeyingState, ForwardPassingState, ForwardPressingState, ForwardReturningState,
-    ForwardRunningInBehindState, ForwardRunningState, ForwardStandingState, ForwardState,
-    ForwardTacklingState, ForwardTakeBallState, ForwardWalkingState,
+    ForwardCreatingSpaceState, ForwardCrossReceivingState, ForwardDribblingState,
+    ForwardHeadingState, ForwardHoldingShapeState, ForwardHoldingWidthState,
+    ForwardInterceptingState, ForwardJockeyingState, ForwardPassingState, ForwardPressingState,
+    ForwardReturningState, ForwardRunningInBehindState, ForwardRunningState, ForwardStandingState,
+    ForwardState, ForwardTacklingState, ForwardTakeBallState, ForwardWalkingState,
 };
 use crate::r#match::passing::{CrossModel, CrossType, FlankPlay};
 use crate::r#match::player::events::PlayerEvent;
@@ -346,6 +346,18 @@ fn the_ball_arrives_in_the_state_that_decides_what_to_do_with_it() {
 /// A runner who gets the ball eight metres out on the byline hands the
 /// decision to `Running` on that tick, and no shot is struck that the shot
 /// helper did not approve: there it sees no goal to aim at and holds.
+#[test]
+fn a_byline_view_is_closed_outside_either_post_at_the_same_range_as_a_central_shot() {
+    let mut pitch = Pitch::new();
+    let view = |p: &Pitch| p.with_ctx(FL, |ctx| ctx.player().goal_sight().angle_quality);
+    for sign in [-1.0, 1.0] {
+        pitch.stand(FL, 839.0, 272.5 + sign * 64.0).on_the_ball(FL);
+        assert_eq!(view(&pitch), 0.0);
+    }
+    pitch.stand(FL, 776.0, 272.5).on_the_ball(FL);
+    assert!(view(&pitch) > 0.99);
+}
+
 #[test]
 fn a_runner_on_the_ball_near_goal_does_not_shoot_when_the_helper_holds() {
     let mut pitch = Pitch::new();
@@ -1346,6 +1358,49 @@ fn a_box_place_is_attacked_by_box_movement() {
     }
 }
 
+#[test]
+fn a_wide_runner_checks_back_instead_of_waiting_beyond_the_line() {
+    use crate::r#match::engine::Adherence;
+    use crate::r#match::team::WideChannel;
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(AWAY_GK, 830.0, 272.0)
+        .stand(AWAY_DCL, 660.0, 280.0)
+        .stand(FL, 680.0, 50.0)
+        .stand(HOME_MCL, 630.0, 80.0)
+        .on_the_ball(HOME_MCL);
+    pitch.field.get_player_mut(FL).unwrap().adherence = Adherence::NEUTRAL;
+    let wide = &mut pitch.context.attack_home.wide;
+    wide.active = true;
+    wide.overlap_runner = Some(FL);
+    let aim = |p: &Pitch| p.with_ctx(FL, |c| WideChannel::target(c, WideChannel::intent(c)));
+    assert!(aim(&pitch).x <= 660.0);
+    pitch.stand(FL, 655.0, 50.0);
+    assert!(aim(&pitch).x <= 660.0);
+    pitch.ball_in_the_air(Vector3::new(630.0, 80.0, 1.0), Vector3::new(1.0, 0.1, 0.1));
+    pitch.field.ball.pass_target_player_id = Some(FL);
+    assert!(aim(&pitch).x > 660.0);
+}
+
+#[test]
+fn a_box_runner_waits_onside_until_the_delivery() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(AWAY_GK, 830.0, 272.0)
+        .stand(AWAY_DCL, 660.0, 280.0)
+        .stand(FL, 680.0, 270.0)
+        .stand(HOME_MCL, 630.0, 80.0)
+        .on_the_ball(HOME_MCL)
+        .refresh();
+    let point = |p: &Pitch| p.with_ctx(FL, |c| BoxMovement::target(c, BoxSlot::NearPost));
+    assert!(point(&pitch).x <= 660.0);
+    pitch.stand(HOME_MCL, 753.0, 80.0).on_the_ball(HOME_MCL);
+    assert!((660.0..=753.0).contains(&point(&pitch).x));
+    pitch.ball_in_the_air(Vector3::new(630.0, 80.0, 1.0), Vector3::new(1.0, 1.0, 0.1));
+    pitch.field.ball.pass_target_player_id = Some(FL);
+    assert!(point(&pitch).x > 660.0);
+}
+
 /// **The runners move for the byline ball.** With a team-mate carrying the
 /// ball inside the box at the byline, the near-post runner goes to the near
 /// post and the edge runner to the edge of the area, instead of holding the
@@ -1456,6 +1511,50 @@ fn with_the_ball_dead_he_walks_into_his_place() {
 
 /// Two equally fresh forwards without the ball, one four seconds into
 /// `Running` and one just in it, move at the same speed.
+#[test]
+fn an_open_central_run_continues_until_the_forward_needs_an_outlet() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(FL, 485.0, 272.0)
+        .stand(HOME_MCL, 405.0, 296.0)
+        .on_the_ball(FL)
+        .refresh();
+    pitch.field.get_player_mut(FL).unwrap().skills.physical.pace = 16.0;
+    let ball = &mut pitch.field.ball;
+    ball.controlled_by = Some(FL);
+    ball.carry_owner = Some(FL);
+    ball.carry_start_tick = 1_000;
+    ball.current_tick_cached = 1_200;
+    ball.ownership_duration = 200;
+    assert!(pitch.process(FL, ForwardState::Running).is_none());
+    pitch.field.ball.current_tick_cached = 1_250;
+    pitch.field.ball.ownership_duration = 250;
+    assert!(pitch.process(FL, ForwardState::Running).is_some());
+}
+
+#[test]
+fn a_forward_can_leave_a_blocked_pass_scan_with_two_opponents_close() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(FL, 415.0, 100.0)
+        .stand(AWAY_DCL, 422.0, 100.0)
+        .stand(AWAY_DCR, 415.0, 118.0)
+        .on_the_ball(FL);
+    pitch.field.ball.controlled_by = Some(FL);
+    let change = pitch.process(FL, ForwardState::Passing).unwrap();
+    assert_eq!(
+        change.state,
+        Some(PlayerState::Forward(ForwardState::Dribbling))
+    );
+    pitch.put_in(FL, ForwardState::Dribbling);
+    pitch.in_state_time = 0;
+    pitch.with_ctx(FL, |ctx| {
+        let dribble = ForwardDribblingState::default();
+        assert!(dribble.process(ctx).is_none());
+        assert!(dribble.velocity(ctx).unwrap().norm() > 0.0);
+    });
+}
+
 #[test]
 fn a_forward_in_the_final_third_finishes_his_scan_before_rejecting_the_pass() {
     let mut pitch = Pitch::new();

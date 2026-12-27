@@ -149,9 +149,18 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     pub(crate) fn refresh_tactical_states(
         field: &mut MatchField,
         context: &mut MatchContext,
-        possession: TeamPossession,
+        mut possession: TeamPossession,
         tick_interval: u32,
     ) {
+        // A claim dispatched at the end of the last tick can change the
+        // owner after the player snapshot was taken. Give both plans the
+        // same confirmed owner without disturbing loose-ball hysteresis.
+        if field.ball.current_owner.is_some()
+            && field.ball.current_owner == field.ball.controlled_by
+            && !DefensivePlan::distance_control()
+        {
+            possession.update(field);
+        }
         let (home_avg_cond, away_avg_cond) = Self::average_condition(field, context);
 
         Self::refresh_skill_aggregates(field, context);
@@ -364,12 +373,16 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             home_keeper_voice: context.home_skill_aggregates.keeper_voice,
             away_keeper_voice: context.away_skill_aggregates.keeper_voice,
         };
-        DefensivePlan::refresh(
+        // The ball cache still holds the previous tick here. The plan
+        // history and the first player read use the actual match clock.
+        let tick = context.current_tick();
+        DefensivePlan::refresh_at(
             &mut context.defence_home,
             &mut context.defence_away,
             &defence_inputs,
+            tick,
+            1.0 + context.conditions.acceleration,
         );
-        let tick = context.current_tick();
         context.defence_home.call_line_step(
             field,
             context.field_home_team_id,

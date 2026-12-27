@@ -74,6 +74,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         #[cfg(feature = "match-logs")]
         context.defender_census.get_mut().finish(&mut result.tally);
         #[cfg(feature = "match-logs")]
+        {
+            result.tally.carries = context.carry_census.get_mut().finish();
+        }
+        #[cfg(feature = "match-logs")]
         context
             .midfielder_census
             .get_mut()

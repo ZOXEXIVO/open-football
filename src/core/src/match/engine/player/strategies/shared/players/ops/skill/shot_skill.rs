@@ -373,6 +373,19 @@ impl ShotConditioning {
 }
 
 impl ShotSkillProfile {
+    /// Horizontal launch speed in pitch units per tick. The force already
+    /// includes distance, strength and technique. Leave room for placement
+    /// and contact quality before the final safety cap.
+    pub(crate) fn launch_pace(&self, force: f32) -> f32 {
+        if self.shot_type.is_header() && HeaderStrike::armed() {
+            // Header execution uses heading and strength. A close redirect
+            // does not inherit the power of a long shot with the foot.
+            0.90 + 1.05 * self.execution_skill
+        } else {
+            force * (1.10 + 0.25 * self.power_skill)
+        }
+    }
+
     /// Build the profile for `player` at the moment described by `inputs`.
     /// All technical / mental / physical skills are routed through
     /// `effective_skill` so fatigue is already applied before the curve.

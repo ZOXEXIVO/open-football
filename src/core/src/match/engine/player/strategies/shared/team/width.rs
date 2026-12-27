@@ -31,6 +31,7 @@
 //! stays put.
 
 use crate::r#match::engine::ball::ball::OffsideLine;
+use crate::r#match::player::strategies::players::BoxMovement;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::shared::passing::CrossModel;
 use crate::r#match::{Flank, MatchContext, StateProcessingContext, SteeringBehavior, WidePlan};
@@ -216,7 +217,7 @@ impl WideChannel {
         let forward = side.forward_dir_x();
         let ball = ctx.tick_context.positions.ball.position;
 
-        match intent {
+        let target = match intent {
             WideIntent::Hold => anchor,
             WideIntent::Advance => {
                 // Level with the ball plus a stride, on his own line.
@@ -237,6 +238,10 @@ impl WideChannel {
                     0.0,
                 )
             }
-        }
+        };
+        // The ball plus a stride can still be beyond the last line when
+        // the winger checks back from a byline run. Keep his lateral
+        // assignment and time the forward step with the delivery.
+        BoxMovement::wait_onside(ctx, target)
     }
 }

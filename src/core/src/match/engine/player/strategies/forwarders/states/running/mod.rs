@@ -663,17 +663,14 @@ impl ForwardRunningState {
         ctx: &StateProcessingContext,
         distance_to_goal: f32,
     ) -> Option<ForwardStep> {
-        // Priority 0.8: Open path to goal — KEEP RUNNING, don't pass or dribble
-        // But only if still far from shooting range. Once in range, shooting
-        // checks above should have triggered. If they didn't (no clear shot),
-        // don't keep running into the GK — fall through to passing/dribbling.
-        // `> MAX_SHOOTING_DISTANCE (320u) && < 180u` — a condition no
-        // distance can satisfy, so this branch had never once run and
-        // the forward had no drive-at-goal path at all. What it means
-        // to say is the comment above it: keep running from beyond
-        // 22.5 m (180u) with space ahead. The shot blocks above ask the
-        // helper out to 320u (40 m), so here it has already declined
-        // this tick.
+        // A hold ends this decision tick. Falling through would immediately
+        // let the passing checks undo the decision to run into space.
+        if ctx.tick_context.ball.control_ticks >= Self::STALL
+            || !ctx.ball().has_stable_possession()
+            || ctx.players().opponents().exists(10.0)
+        {
+            return None;
+        }
         if distance_to_goal > 180.0 && self.has_open_space_ahead(ctx) {
             let dribbling = ctx.player.skills.technical.dribbling / 20.0;
             let composure = ctx.player.skills.mental.composure / 20.0;
@@ -683,7 +680,7 @@ impl ForwardRunningState {
                 dribbling * 0.35 + composure * 0.25 + determination * 0.2 + pace * 0.2;
             if carry_quality > 0.55 {
                 StuckExitStats::note(3, ctx.in_state_time, ctx.player.velocity.norm());
-                return None;
+                return Some(ForwardStep::Hold);
             }
         }
         None

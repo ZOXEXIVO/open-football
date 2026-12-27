@@ -3,6 +3,11 @@
 //! between modules so future refactors don't drift combined behavior.
 
 mod aerial_arrival_tests;
+mod carrier_handover_tests;
+#[cfg(all(feature = "match-logs", not(feature = "match-stub")))]
+mod carry_batch_tests;
+#[cfg(feature = "match-logs")]
+mod carry_census_tests;
 mod corner_setup_tests;
 mod counter_press_tests;
 mod cross_booking_tests;

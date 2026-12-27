@@ -8,7 +8,7 @@ use crate::views::{MenuSection, SubTitleFlag};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
 use axum::extract::{Path, State};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Redirect};
 use core::Country;
 use serde::Deserialize;
 
@@ -39,6 +39,7 @@ pub struct CountryGetTemplate {
     pub active_tab: &'static str,
     pub country_slug: String,
     pub team_suffix: &'static str,
+    pub has_leagues: bool,
     /// League sections in tier order: grouped competitions (Primera
     /// Division zones, MLS conferences) carry a heading, consecutive
     /// ungrouped divisions share an unnamed section.
@@ -138,7 +139,12 @@ impl CountryGetPage {
         let (country, continent) =
             CountryLookup::by_slug(simulator_data, &route_params.country_slug)?;
 
-        Ok(Self::template(country, continent, i18n, &route_params))
+        if !country.has_domestic_leagues() {
+            let squad = format!("/{}/countries/{}", route_params.lang, country.slug);
+            return Ok(Redirect::temporary(&squad).into_response());
+        }
+
+        Ok(Self::template(country, continent, i18n, &route_params).into_response())
     }
 
     fn template(
@@ -176,6 +182,7 @@ impl CountryGetPage {
             lang: route_params.lang.clone(),
             i18n,
             active_tab: "leagues",
+            has_leagues: country.has_domestic_leagues(),
             country_slug: route_params.country_slug.clone(),
             team_suffix: "",
             sections,

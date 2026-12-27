@@ -41,6 +41,7 @@ pub struct CountryFreeAgentsTemplate {
     pub active_tab: &'static str,
     pub country_slug: String,
     pub team_suffix: &'static str,
+    pub has_leagues: bool,
     pub players: Vec<FreeAgentPlayerDto>,
 }
 
@@ -163,6 +164,7 @@ impl CountryFreeAgentsPage {
             lang: route_params.lang.clone(),
             i18n,
             active_tab: "free_agents",
+            has_leagues: country.has_domestic_leagues(),
             country_slug: route_params.country_slug.clone(),
             team_suffix: "",
             players,

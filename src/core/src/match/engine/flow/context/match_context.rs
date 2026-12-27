@@ -30,6 +30,8 @@ use crate::r#match::engine::teamplay::census::TeamCensus;
 use crate::r#match::engine::teamplay::history::PlanHistory;
 use crate::r#match::engine::teamplay::standard::StandardReading;
 #[cfg(feature = "match-logs")]
+use crate::r#match::player::diagnostics::carry_census::CarryCensus;
+#[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::DefenderCensus;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::forward_census::ForwardCensus;
@@ -115,6 +117,8 @@ pub struct MatchContext {
     /// handlers.
     #[cfg(feature = "match-logs")]
     pub defender_census: RefCell<DefenderCensus>,
+    #[cfg(feature = "match-logs")]
+    pub carry_census: RefCell<CarryCensus>,
 
     /// The midfielder action census's open episodes, in a cell for the same
     /// reason.
@@ -487,6 +491,8 @@ impl MatchContext {
             #[cfg(feature = "match-logs")]
             defender_census: Default::default(),
             #[cfg(feature = "match-logs")]
+            carry_census: Default::default(),
+            #[cfg(feature = "match-logs")]
             midfielder_census: Default::default(),
             #[cfg(feature = "match-logs")]
             forward_census: Default::default(),
@@ -627,6 +633,10 @@ impl MatchContext {
     /// Keep both sides' plans as just refreshed.
     pub fn record_plans(&mut self) {
         let tick = self.current_tick();
+        #[cfg(feature = "match-logs")]
+        {
+            self.carry_census.get_mut().refreshed = tick;
+        }
         self.plan_history_home
             .record(tick, &self.attack_home, &self.defence_home);
         self.plan_history_away
@@ -743,27 +753,34 @@ impl MatchContext {
         }
     }
 
-    /// How long `team_id` drags out a restart of this kind: as long as its
-    /// stance has turned toward protecting what it has.
+    /// A cautious plan can outlast the lead that prompted it. The taker
+    /// knows the current score immediately, even while the coach adjusts.
     pub fn time_wasting_delay_ms(
         &self,
         team_id: u32,
         aggression: f32,
         kind: TimeWastingRestart,
     ) -> u64 {
-        let protecting = (-self.tactical_for_team(team_id).stance).max(0.0);
+        if self.lead(team_id) <= 0 {
+            return 0;
+        }
+        let protecting =
+            (-self.tactical_for_team(team_id).stance).max(0.0) * self.closing_half_progress();
         TimeWasting::delay_ms(protecting, kind, aggression)
     }
 
-    /// How far the clock is against `team_id` getting a restart taken,
-    /// 0..1: the share of the second half gone while it is behind. Level
-    /// or ahead it has no reason to hurry.
+    fn closing_half_progress(&self) -> f32 {
+        let minute = self.total_match_time as f32 / 60_000.0;
+        ((minute - 45.0) / 45.0).clamp(0.0, 1.0)
+    }
+
+    /// A side still a goal down after the break can set up its play.
+    /// Save the hurried routine for the closing minutes.
     pub fn restart_hurry(&self, team_id: u32) -> f32 {
         if self.lead(team_id) >= 0 {
             return 0.0;
         }
-        let minute = self.total_match_time as f32 / 60_000.0;
-        ((minute - 45.0) / 45.0).clamp(0.0, 1.0)
+        self.closing_half_progress().powi(3)
     }
 
     fn lead(&self, team_id: u32) -> i32 {

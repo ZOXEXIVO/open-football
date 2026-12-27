@@ -160,12 +160,10 @@ impl FlankPlay {
     const RUN_ROOM: f32 = 40.0;
 
     /// The bar a delivery's appetite has to clear, drawn once per
-    /// possession. Appetite at the decision sits between 0.55 and 0.95;
-    /// with no bar every possession that reached it crossed, 31
-    /// deliveries a team a match against a real 16-18. 0.70-1.00 measured
-    /// 15.7.
-    const DELIVERY_BAR_BASE: f32 = 0.70;
-    const DELIVERY_BAR_SPREAD: f32 = 0.30;
+    /// possession. A viable delivery to a marked runner can score in
+    /// the mid sixties after pricing the block and the keeper's reach.
+    const DELIVERY_BAR_BASE: f32 = 0.50;
+    const DELIVERY_BAR_SPREAD: f32 = 0.35;
     const DELIVERY_SALT: u64 = 0x5C2B_77A1_D3E9_0F41;
 
     /// Is this player standing in a wide area at all?

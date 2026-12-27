@@ -272,6 +272,57 @@ fn keeper_smother_depends_on_both_players_and_the_contact_available() {
 }
 
 #[test]
+fn a_slow_smother_block_leaves_the_runners_feet_before_the_next_claim() {
+    type Engine = FootballEngine<840, 545>;
+    for seed in 0..100 {
+        let (mut field, mut context) = kickoff();
+        context.rng = MatchRng::from_seed(seed);
+        let keeper = keeper_of(&field, PlayerSide::Right);
+        let runner = outfielder_of(&field, PlayerSide::Left);
+        for p in &mut field.players {
+            p.position = Vector3::new(400., 40., 0.);
+            p.velocity = Vector3::zeros();
+        }
+        player_mut(&mut field, keeper).position = Vector3::new(800., 272., 0.);
+        player_mut(&mut field, runner).position = Vector3::new(790., 272., 0.);
+        field.ball.position = Vector3::new(790., 272., 0.);
+        field.ball.current_owner = Some(runner);
+        field.ball.controlled_by = Some(runner);
+        field.ball.kickoff_taker = None;
+        let tick = GameTickContext::new(&field, &context.players);
+        let mut events = EventCollection::new();
+        let mut data = ResultMatchPositionData::empty();
+        Engine::play_goalkeepers(&mut field, &mut context, &tick, &mut events);
+        let at = field.get_player(keeper).unwrap().position - Vector3::x() * 2.;
+        player_mut(&mut field, runner).position = at;
+        field.ball.position = at;
+        Engine::resolve_smother(&mut field, &mut context, &tick, &mut events, &mut data);
+        if !field
+            .ball
+            .keeper_contacts
+            .iter()
+            .any(|c| c.result == KeeperResult::Block)
+        {
+            continue;
+        }
+        assert_eq!(field.ball.current_owner, None);
+        assert_eq!(field.ball.controlled_by, None);
+        assert_eq!(field.ball.flags.in_flight_state, 12);
+        field.ball.velocity = Vector3::y() * 0.09;
+        for _ in 0..4 {
+            context.increment_time();
+            field
+                .ball
+                .update_light(&mut context, &field.players, &mut events);
+            assert_eq!(field.ball.current_owner, None);
+        }
+        assert!(field.ball.position.y > at.y);
+        return;
+    }
+    panic!("expected a parry in the seeded encounters");
+}
+
+#[test]
 fn keeper_smother_trip_is_booked_once_where_the_runner_was_clipped() {
     type Engine = FootballEngine<840, 545>;
     // The referee can play on. Replay the contact until a foul is given.

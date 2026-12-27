@@ -1,3 +1,4 @@
+use super::retention::Retention;
 use crate::club::player::mind::observation::CareerComparison;
 use crate::club::player::statistics::AppearanceCompetition;
 use crate::shared::{Currency, CurrencyValue};
@@ -17,9 +18,8 @@ use std::cmp::Reverse;
 struct Interest {
     player: u32,
     buyer: u32,
-    request: Option<u32>,
+    request: Option<(u32, f64)>,
     evidence: u32,
-    limit: f64,
     reason: TransferReason,
 }
 
@@ -39,7 +39,6 @@ impl Club {
                 buyer: self.id,
                 request: None,
                 evidence: usage.minutes.min(900),
-                limit: f64::INFINITY,
                 reason: TransferReason::key("signing_reason_transfer"),
             })
         })
@@ -95,9 +94,8 @@ impl Club {
                     cases.push(Interest {
                         player: report.player_id,
                         buyer: self.id,
-                        request: Some(request.id),
+                        request: Some((request.id, request.budget_allocation)),
                         evidence: minutes,
-                        limit: request.budget_allocation,
                         reason: TransferReason::key(request.reason.as_signing_reason_key()),
                     });
                 }
@@ -202,37 +200,51 @@ impl PlayerObservation {
 }
 
 impl Interest {
-    fn offer(&self, target: &PlayerSummary, date: NaiveDate) -> Option<TransferOffer> {
+    fn price(target: &PlayerSummary, limit: Option<f64>) -> Option<f64> {
+        let limit = limit.filter(|v| v.is_finite() && *v > 0.0)?;
         let owner = target.authority()?;
         let spell = target.loan.as_ref()?.spell;
-        if owner.club == self.buyer {
+        if let Some(value) = owner
+            .valuation
+            .filter(|v| v.appreciated(spell) && limit >= v.current)
+        {
+            return Some(value.current);
+        }
+        if owner.protected || !owner.price.is_finite() || owner.price <= 0.0 {
             return None;
         }
-        let price = if let Some(value) = owner
-            .valuation
-            .filter(|v| v.appreciated(spell) && self.limit >= v.current)
-        {
-            value.current
-        } else {
-            if owner.protected || owner.price <= 0.0 {
-                return None;
-            }
-            let premium = if owner.listed { 1.0 } else { 1.12 };
-            let price = (owner.price * premium).round().min(self.limit);
-            if price < owner.price * 0.9 {
-                return None;
-            }
-            price
-        };
-        let mut offer =
-            TransferOffer::new(CurrencyValue::new(price, Currency::Usd), self.buyer, date);
+        let premium = if owner.listed { 1.0 } else { 1.12 };
+        let price = (owner.price * premium).round().min(limit);
+        (price >= owner.price * 0.9).then_some(price)
+    }
+
+    fn offer(
+        &self,
+        country: &Country,
+        target: &PlayerSummary,
+        date: NaiveDate,
+    ) -> Option<(TransferOffer, Option<Retention>)> {
+        if target.authority()?.club == self.buyer {
+            return None;
+        }
         let full = f64::from(target.loan.as_ref()?.full_wage?);
         let wage = target.asking_wage.max(full * 1.12).ceil() as u32;
+        let retention = match self.request {
+            Some(_) => None,
+            None => Some(Retention::assess(country, self.buyer, target, wage, date)?),
+        };
+        let limit = retention
+            .as_ref()
+            .map(|r| r.limit)
+            .or_else(|| self.request.map(|(_, budget)| budget));
+        let price = Self::price(target, limit)?;
+        let mut offer =
+            TransferOffer::new(CurrencyValue::new(price, Currency::Usd), self.buyer, date);
         offer
             .personal_terms
             .get_or_insert_with(Default::default)
             .annual_wage = Some(wage);
-        Some(offer)
+        Some((offer, retention))
     }
 }
 impl Country {
@@ -267,16 +279,61 @@ impl Country {
             let Some(target) = pool.find(interest.player) else {
                 continue;
             };
-            let Some(offer) = interest.offer(target, date) else {
+            let Some((offer, retention)) = interest.offer(self, target, date) else {
                 continue;
             };
-            let result = self.bid_after_loan(target, offer, interest.reason, map, date);
+            let result = self.bid_after_loan(target, offer, retention, interest.reason, map, date);
             if let Ok(id) = result {
                 if let Some(talk) = self.transfer_market.negotiations.get_mut(&id) {
-                    talk.shortlist_request_id = interest.request;
+                    talk.shortlist_request_id = interest.request.map(|(id, _)| id);
                 }
                 approached = Some(interest.buyer);
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Interest;
+    use crate::transfers::loan::LoanValuation;
+    use crate::transfers::tests::kit::{TestCountry, TestDate};
+    use crate::transfers::view::player::PlayerSummaryBuilder;
+    use std::sync::Arc;
+
+    #[test]
+    fn owner_terms_are_subject_to_the_buyers_limit() {
+        let day = TestDate::on(2027, 6, 7);
+        let country = TestCountry::senior_loan_market(day);
+        let host = country.club(2).unwrap();
+        let (_, player) = host.teams.loanees().next().unwrap();
+        let mut target = PlayerSummaryBuilder::one(&country, host, player, day).unwrap();
+        for (increased, limit, expected) in [
+            (Some(6_700_000.0), Some(400_000.0), None),
+            (Some(300_000.0), Some(300_000.0), Some(300_000.0)),
+            (None, Some(420_000.0), Some(420_000.0)),
+            (None, Some(359_999.0), None),
+        ] {
+            let loan = Arc::make_mut(target.loan.as_mut().unwrap());
+            let owner = loan.authority.as_mut().unwrap();
+            owner.protected = increased.is_some();
+            owner.listed = false;
+            owner.price = 400_000.0;
+            owner.valuation = increased.map(|current| LoanValuation {
+                spell: loan.spell,
+                opening: 200_000.0,
+                current,
+            });
+            assert_eq!(Interest::price(&target, limit), expected);
+        }
+        for limit in [
+            None,
+            Some(0.0),
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+        ] {
+            assert_eq!(Interest::price(&target, limit), None);
         }
     }
 }

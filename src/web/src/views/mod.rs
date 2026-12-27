@@ -114,44 +114,47 @@ pub struct MenuParams<'a> {
 }
 
 impl<'a> MenuParams<'a> {
-    fn home_and_country_sections(&self) -> Vec<MenuSection> {
-        // Country landing (→ leagues), then the two national-team squads.
+    fn home_and_country_sections(&self, has_leagues: bool) -> Vec<MenuSection> {
+        // Show the league landing page only where a domestic pyramid exists.
         // The level switch lives here in the left menu, not on-page tabs:
         //   "England"      → senior squad (base country URL)
         //   "England U21"  → U21 squad (`/u21`)
         // Each national-team row is active only on its own page.
         let senior_url = format!("/{}/countries/{}", self.lang, self.country_slug);
         let u21_url = format!("/{}/countries/{}/u21", self.lang, self.country_slug);
-        let leagues_url = format!("/{}/countries/{}/leagues", self.lang, self.country_slug);
-        vec![
+        let mut sections = vec![
             Menus::home_section(self.i18n, self.lang),
             Menus::search_section(self.i18n, self.lang, self.current_path),
-            MenuSection::plain(vec![MenuItem {
+        ];
+        if has_leagues {
+            let leagues_url = format!("/{}/countries/{}/leagues", self.lang, self.country_slug);
+            sections.push(MenuSection::plain(vec![MenuItem {
                 title: self.country_name.to_string(),
                 active: self.current_path == leagues_url,
                 url: leagues_url,
                 icon: "fa-home".to_string(),
-            }]),
-            MenuSection::plain(vec![
-                MenuItem {
-                    active: self.current_path == senior_url,
-                    title: format!("{} {}", self.country_name, self.i18n.t("team")),
-                    url: senior_url,
-                    icon: "fa-users".to_string(),
-                },
-                MenuItem {
-                    active: self.current_path == u21_url,
-                    title: format!(
-                        "{} {} {}",
-                        self.country_name,
-                        self.i18n.t("u21"),
-                        self.i18n.t("team")
-                    ),
-                    url: u21_url,
-                    icon: "fa-users".to_string(),
-                },
-            ]),
-        ]
+            }]));
+        }
+        sections.push(MenuSection::plain(vec![
+            MenuItem {
+                active: self.current_path == senior_url,
+                title: format!("{} {}", self.country_name, self.i18n.t("team")),
+                url: senior_url,
+                icon: "fa-users".to_string(),
+            },
+            MenuItem {
+                active: self.current_path == u21_url,
+                title: format!(
+                    "{} {} {}",
+                    self.country_name,
+                    self.i18n.t("u21"),
+                    self.i18n.t("team")
+                ),
+                url: u21_url,
+                icon: "fa-users".to_string(),
+            },
+        ]));
+        sections
     }
 }
 
@@ -429,7 +432,7 @@ impl Menus {
         cup: Option<(&str, &str)>,
         playoffs: &[(&str, &str)],
     ) -> Vec<MenuSection> {
-        let mut sections = p.home_and_country_sections();
+        let mut sections = p.home_and_country_sections(!country_leagues.is_empty());
 
         if !country_leagues.is_empty() {
             sections.push(Self::leagues_section(p, country_leagues));
@@ -457,7 +460,7 @@ impl Menus {
         playoffs: &[(&str, &str)],
         continent_id: u32,
     ) -> Vec<MenuSection> {
-        let mut sections = p.home_and_country_sections();
+        let mut sections = p.home_and_country_sections(!country_leagues.is_empty());
         if !country_leagues.is_empty() {
             sections.push(Self::leagues_section(p, country_leagues));
         }
@@ -483,7 +486,7 @@ impl Menus {
         playoffs: &[(&str, &str)],
         continent_id: u32,
     ) -> Vec<MenuSection> {
-        let mut sections = p.home_and_country_sections();
+        let mut sections = p.home_and_country_sections(!country_leagues.is_empty());
         if !country_leagues.is_empty() {
             sections.push(Self::leagues_section(p, country_leagues));
         }
@@ -506,7 +509,7 @@ impl Menus {
         neighbor_teams: &[(&str, &str)],
         leagues: &[(&str, &str)],
     ) -> Vec<MenuSection> {
-        let mut sections = p.home_and_country_sections();
+        let mut sections = p.home_and_country_sections(!leagues.is_empty());
 
         if !leagues.is_empty() {
             sections.push(MenuSection::collapsible_after_two(
@@ -557,7 +560,7 @@ impl Menus {
         playoffs: &[(&str, &str)],
         continent_id: u32,
     ) -> Vec<MenuSection> {
-        let mut sections = p.home_and_country_sections();
+        let mut sections = p.home_and_country_sections(!country_leagues.is_empty());
 
         if !country_leagues.is_empty() {
             sections.push(Self::leagues_section(p, country_leagues));

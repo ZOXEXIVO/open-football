@@ -191,11 +191,24 @@ impl MoneySlack {
     /// Read one club's slack. `committed` is what the brief has already
     /// allocated this pass.
     pub fn of(club: &Club, date: NaiveDate, budget: f64, committed: f64) -> Self {
+        Self::after_release(club, date, budget, committed, 0)
+    }
+
+    /// Exclude pay that ends before the new contract starts. The valuation
+    /// charges the incoming wage separately, in full.
+    pub(crate) fn after_release(
+        club: &Club,
+        date: NaiveDate,
+        budget: f64,
+        committed: f64,
+        released_wage: u32,
+    ) -> Self {
         let annual_wages: f64 = club
             .teams
             .iter()
             .map(|t| t.get_annual_salary() as f64)
-            .sum();
+            .sum::<f64>()
+            - f64::from(released_wage);
         let idle_cash =
             (club.finance.balance.balance as f64 - annual_wages * Self::WAGE_COVER_YEARS).max(0.0);
         // What the club earns, plus what its owner puts in.

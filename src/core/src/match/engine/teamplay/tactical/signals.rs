@@ -109,8 +109,10 @@ impl TeamTacticalState {
     pub const STANCE_LINE: f32 = 0.12;
     pub const STANCE_REST: f32 = 2.0;
     pub const STANCE_PRESS: f32 = 0.4;
-    pub const STANCE_RISK: f32 = 0.2;
-    pub const STANCE_PATIENCE: f32 = 0.3;
+    pub const STANCE_RISK: f32 = 0.13;
+    // Risk appetite already adjusts recycling in the same direction.
+    // Keep the build-up close to the plan while chasing an equaliser.
+    pub const STANCE_PATIENCE: f32 = 0.065;
     pub const STANCE_COMPACT: f32 = 0.15;
     /// The press, with half the stance on it, at which a side presses high.
     pub const HIGH_PRESS_FROM: f32 = 0.8;

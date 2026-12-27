@@ -75,6 +75,80 @@ The seeded run passed 39 of 58 checks. The earlier run before balancing passed 3
 
 In the 100-match sample, four or more players clustered within three metres in 18% of final-third samples, down from 21% in the original 200-match sample. Attackers in the defending third had no defender within three metres in 35% of samples, up from 31%. Track both measurements. Better spacing can still leave attackers free. Distance alone does not measure whether the defender blocked a pass.
 
+### Matched movement and tempo check, 27 December 2026
+
+The `carry_batch` test seeds the lineups and the match. I compared commit `d01c82824` with the revised movement, passing and shooting decisions. The same 30 seeds ran once per formation pair, giving 90 full matches per version. Starters were level 14 and substitutes level 11. The pairing means carry equal weight. Goal totals include own goals.
+
+| Measure | Before | After | 4-4-2 vs 4-4-2 | 4-2-3-1 vs 4-3-3 | 3-5-2 vs 4-4-2 |
+|---|---:|---:|---:|---:|---:|
+| Pass attempts per team | 870.2 | 627.7 | 627.4 | 627.1 | 628.5 |
+| Shots | 14.99 | 23.14 | 23.50 | 24.27 | 21.67 |
+| Expected goals | 1.73 | 2.77 | 2.71 | 2.88 | 2.72 |
+| Goals | 1.86 | 2.42 | 2.37 | 2.53 | 2.37 |
+| Minutes in play | 70.62 | 60.88 | 61.00 | 59.37 | 62.28 |
+
+The revised means fall within 40 of 58 checked ranges, up from 30. The scoring mean is sensitive to two lopsided matches. Removing the 8–1 and 7–1 results would give 2.28 goals. Pass attempts still exceed the league mean above. Interceptions remain high at 14.59 per team and corners low at 5.21 per match. The share of eligible runs with no defensive response fell from 8.82% to 4.59%, while the share of box runner time with no opposing outfielder within three metres rose from 9.96% to 18.97%.
+
+For fixtures 0, 30, 31, 32 and 60, I sampled all players at 25 Hz over the first 20 minutes. I measured speed from 0.4-second displacements, differenced consecutive speeds over 0.4 seconds, then averaged player percentiles. Outfield 99th-percentile acceleration fell from 5.82 to 3.46 m/s². Goalkeepers went from 5.87 to 3.23 m/s². The same windows of [Metrica Sports sample games 1 and 2](https://github.com/metrica-sports/sample-data) gave 2.50 and 2.47 for outfielders, 1.59 and 1.49 for goalkeepers. The two examples give context for the remaining gap.
+
+Run the fixture batch from the workspace root with `cargo test -p core --profile fast --features match-logs --lib carry_batch_tests::carry_batch -- --ignored --nocapture`. The local `artifacts/tempo` directory holds the position audit, two interactive replays and the optional test instrumentation.
+
+The separate `realism 200` release run with generated level-14 squads averaged 630.29 passes per team, 28.33 shots, 3.24 xG and 2.95 goals per match. Those measures were inside the existing bands. The overall run returned a failure with 34 of 58 checks inside range. Crosses (15.82), corners (4.99) and fouls (14.99) were low. Interceptions (12.83 per team) and dribble success (65.6%) were high. The generated players differ from the uniform lineups in the paired comparison.
+
+### Matched role and crossing check, 27 December 2026
+
+I repeated the uniform-squad comparison above against `1ce7fecd5` with the same 30 seeds per pairing. The last three columns show the revised engine. The separate movement sample covers all players and substitutes at 25 Hz for 18 complete matches per version. Nine more matched fixtures using 1-3-3-3 cover the sweeper, bringing the movement sample to all 22 positions. The extra games are excluded from the following figures.
+
+| Measure | Before | After | 4-4-2 vs 4-4-2 | 4-2-3-1 vs 4-3-3 | 3-5-2 vs 4-4-2 |
+|---|---:|---:|---:|---:|---:|
+| Pass attempts per team | 627.7 | 599.4 | 597.2 | 593.6 | 607.5 |
+| Shots | 23.14 | 22.04 | 22.33 | 22.47 | 21.33 |
+| Expected goals | 2.77 | 2.65 | 2.65 | 2.70 | 2.61 |
+| Goals including own goals | 2.42 | 2.20 | 2.07 | 2.30 | 2.23 |
+| Crosses | 15.61 | 22.67 | 21.20 | 25.63 | 21.17 |
+| Save rate | 71.5% | 72.9% | 74.2% | 71.7% | 72.9% |
+
+During live play, a player's outward velocity fell from over 3 m/s to under 0.5 m/s within 40 ms at a pitch edge 211 times before and four times after anticipatory braking. Wide entries into the keeper's one-on-one state fell from 47 to zero. Entries with the attacker within 16 m of goal went from 25 to 26. The first 20 minutes in the same five fixtures as above still showed high acceleration at the 99th percentile, 3.49 m/s² for outfielders and 3.05 m/s² for keepers.
+
+The opposition received tactical possession for at least 0.2 s while an untouched cross was above 3.1 m on 17 of 59 high crosses before and none of 138 after. The median closest approach by the intended receiver when the ball was playable went from 2.19 m to 1.16 m. Cross completion fell from 33.4% to 24.8%.
+
+The former strike calculation put 386 of 426 sampled shots at or above 38 m/s. The revised sample had none of 392. Median initial horizontal speed was 18.86 m/s for six headers and 28.13 m/s for the other 386 shots. The final 90 matches produced 617 save rolls at a mean 1.982 pitch units per tick, close to the 1.97 used for keeper timing. Keeping the former save probabilities with the new strike speeds had produced 76.5% saves and 1.96 goals per match. Scaling the keeper skill floor and slope together brought saves back into range.
+
+The matched batch met 35 of 58 checked ranges, down from 40. Goals remained below the 2.30 lower bound. Keeper time down fell to 0.41 s. Unanswered carries fell from 4.59% to 4.36%. Uncovered box runner time fell from 74.9 to 64.4 player-seconds per game, while its share of total box runner time rose from 18.97% to 20.76%. The local `artifacts/roles` directory contains the full comparison, all position rows, four interactive replays and the optional test instrumentation.
+
+The separate `cargo run --profile diag -- realism 100` run from `.dev/match` used generated level-14 squads. Shots (28.19), expected goals (3.36), goals (2.83) and saves (71.2%) were within range. Pass attempts averaged 600.01 per team. The command exited unsuccessfully with 31 of 58 checks in range. Draws (40%), fouls (14.66), corners (5.40), defender distance (9.08 km per 90) and keeper time down (0.44 s) remained outside the bands. These games have no paired baseline.
+
+### Matched pressure and movement check, 27 December 2026
+
+The preceding role and crossing check is the baseline here. I kept its 30 seeds across three formation pairings, including 18 complete matches recorded at 25 Hz per version. Nine extra matches per version covered the sweeper. The comparison uses synthetic matches. A shared seed gives comparable starting conditions, but the plays diverge.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Encounters within 1.25 m in 18 games | 9,914 | 8,556 |
+| Of those, player centres under 45 cm apart | 2,213 | 157 |
+| Of those, crossing with possession retained | 225 | 6 |
+| Time under 45 cm with established control in 18 games | 482.76 s | 19.36 s |
+| Unanswered carries in 90 games | 4.36% | 4.10% |
+| Shots per game | 22.04 | 23.83 |
+| Goals per game including own goals | 2.20 | 2.31 |
+| Passes attempted per team | 599.39 | 576.84 |
+| Dribbles attempted per game | 25.39 | 17.18 |
+| Dribble success | 63.8% | 52.9% |
+| Successful pressures per game | 21.01 | 17.27 |
+| Tackles per team | 14.69 | 14.49 |
+
+An encounter follows the same live outfield owner and opponent within reach. A crossing requires the line between them to rotate more than 90 degrees, the carrier to advance across the initial gap and possession to continue. This can include a sharp turn. Three remaining crossings were within 40 ms of the first frame of control. In three others, the ball had an assigned owner without established control. Contact slows the closing component of a standing pair's movement. It does not award possession.
+
+In the first 20 minutes of fixtures 0, 30, 31, 32 and 60, mean player acceleration at the 99th percentile fell from 3.49 to 3.28 m/s² for outfielders and from 3.05 to 2.39 for keepers. These still exceed the two tracking samples above. Over full matches, all 22 positions had lower 99th percentiles. The sweeper played deeper than the median centre-back in 78.7% of sampled defensive play, up from 76.5%. Abrupt stops at a pitch edge rose from four to eleven.
+
+The former parry around the post aimed for a 0.18 s flight even when the keeper had come well off his line. The new speed depends on the incoming pace and the angle of deflection. Across 90 games the ball left the keeper faster than the last recorded horizontal shot speed on 21 of 557 sampled touches before and none of 616 after. The last shot sample can precede contact. In fixture 30 at 37:28, with the movement changes already applied, the same 27.79 m/s shot came off the diving keeper at 37.50 m/s before the parry fix and 22.53 m/s after. Both went for a corner. Keeper time down rose from 0.41 to 0.74 s because the diagnostic now follows the committed dive and excludes the preparation hop. Physical recovery time is unchanged.
+
+Successful pressures require a nearby opponent at pass release and a subsequent regain. Live passes with an opponent closer than 45 cm fell from 74.90 to 1.88 per game. Those with the nearest opponent 45 cm to 1 m away rose from 193.19 to 218.06. These distances precede the pressure cooldown. Unanswered carries fell in every time segment, while the avoidable share of reachable ticks rose from 2.43% to 2.48%. Uncovered box runner time fell from 64.38 to 62.21 player-seconds per game and its share rose from 20.76% to 21.14%.
+
+The matched batch met 39 of 58 checks, up from 35. Resampling the 30 seeds across all three pairings gave exploratory 95% intervals of +0.53 to +3.07 shots and −4.84 to −2.62 successful pressures per game. The change in goals excluding own goals remains uncertain (−0.26 to +0.63). Dribble attempts and pressure wins fell below their target ranges. Corners, fouls and defender distance remained low.
+
+The separate generated-squad run of `cargo run --profile diag -- realism 100` in `.dev/match` produced 28.45 shots, 3.44 expected goals and 3.14 goals per game, with 574.3 passes per team. It exited with status 1 because only 34 of 58 checks were in range. The local `artifacts/continuation/report.html` links to the position data, four replays, individual incidents, calibration results and reproduction notes.
+
 ## Check skill effects
 
 Use the same formation on both sides. Each command compares one position over six squad draws with three home-and-away pairs per draw. Each pair uses the same match seed for its two legs.

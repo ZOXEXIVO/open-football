@@ -157,6 +157,7 @@ impl SimulatorData {
         self.continents
             .iter()
             .flat_map(|continent| &continent.countries)
+            .filter(|country| !country.clubs.is_empty())
             .any(|country| {
                 TransferWindowManager::for_country(country.id, &country.code, date)
                     .is_window_open(country.id, date)

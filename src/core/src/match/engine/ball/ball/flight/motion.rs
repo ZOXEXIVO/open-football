@@ -275,7 +275,6 @@ impl Ball {
     const CARRY_RATE: f32 = 0.10;
 
     pub fn update_velocity(&mut self) {
-        use crate::r#match::engine::ball::ball::flight::ballistics::BOUNCE_COEFFICIENT;
         // Global ball velocity safety cap. Sits above every action-specific
         // cap (shot 3.2, pass 3.2, clearance 7.0) so it never clamps real
         // physics but still catches runaway bug velocities. Clearances are
@@ -346,64 +345,13 @@ impl Ball {
             velocity_norm = MAX_VELOCITY;
         }
 
-        // GROUND COLLISION FIRST.
-        //
-        // This used to sit at the BOTTOM of the function, after the
-        // ground/aerial split, which made it unreachable for any ball
-        // moving at a normal speed: a descending ball reaches the deck
-        // with `position.z` clamped to 0 by `apply_movement`, the "on
-        // ground" branch then sees `velocity.z <= 0.0` and zeroes it, and
-        // the bounce test below — which requires `velocity.z < 0.0` — can
-        // no longer fire. Only a ball already slow enough to fall into the
-        // near-stopped branch ever bounced. Everything else simply died
-        // where it landed, which is why lofted balls read as hitting glue.
-        //
-        // Testing the collision before the roll/fly split restores it: a
-        // ball arriving at the ground bounces, and only a ball that has
-        // finished bouncing is treated as rolling.
+        // Resolve impact before deciding between flight and rolling. In
+        // particular a descending ball in the last few centimetres of
+        // flight still has its full impact velocity.
         if self.position.z <= 0.0 && self.velocity.z < 0.0 {
             self.position.z = 0.0;
-            self.velocity.z = -self.velocity.z * BOUNCE_COEFFICIENT;
-
-            // Spin grips the turf: topspin skids the ball on, backspin
-            // checks it back, sidespin skews it across. Computed BEFORE
-            // the flat speed loss so it reads as a change of pace and
-            // direction rather than a rescale of one.
-            let incoming_horizontal =
-                (self.velocity.x * self.velocity.x + self.velocity.y * self.velocity.y).sqrt();
-            let (kick, spin_retained) = SpinModel::bounce_kick(self.spin, self.velocity);
-            self.velocity.x += kick.x;
-            self.velocity.y += kick.y;
-            self.spin *= spin_retained;
-
-            // A bounce redirects momentum; it never creates it. Contact
-            // friction can stop a backspun ball dead or skew a sidespun
-            // one across its line, but it cannot send the ball off faster
-            // than it arrived — and nothing else in the integrator is in
-            // a position to say so, because this runs AFTER the speed
-            // clamp above. Without this the spin term was free to add
-            // pace on every bounce, and a ball with the rotation the
-            // solved-spin sites used to produce simply accelerated off
-            // the pitch.
-            let after =
-                (self.velocity.x * self.velocity.x + self.velocity.y * self.velocity.y).sqrt();
-            if after > incoming_horizontal && after > 1.0e-6 {
-                let scale = incoming_horizontal / after;
-                self.velocity.x *= scale;
-                self.velocity.y *= scale;
-            }
-
-            // Horizontal speed loss on bounce.
-            self.velocity.x *= 0.95;
-            self.velocity.y *= 0.95;
-
-            // If the bounce is too small, stop vertical movement. 0.012
-            // m/tick = 1.2 m/s, which peaks at ~7 cm — below that the ball
-            // is rolling, not bouncing. (Was 0.3, i.e. 30 m/s, from when
-            // the vertical axis carried unit-scale speeds.)
-            if self.velocity.z.abs() < 0.012 {
-                self.velocity.z = 0.0;
-            }
+            Self::bounce_on_turf(&mut self.velocity, &mut self.spin);
+            velocity_norm = Ball::flight_speed(self.velocity);
         }
 
         // **A BALL OFF THE GROUND IS NEVER "NEARLY STOPPED".**
@@ -421,13 +369,9 @@ impl Ball {
         //
         // Anything above the deck therefore takes the aerial branch however
         // slowly it is moving, and gravity brings it down at gravity's pace.
-        let airborne = self.position.z > 0.1 || self.velocity.z > 0.0;
+        let airborne = self.position.z > 0.0 || self.velocity.z > 0.0;
         if velocity_norm > BallRoll::STOPPED || airborne {
-            // A ball that has just bounced is on its way UP, so it is not
-            // rolling however low it is.
-            let is_on_ground = self.position.z <= 0.1 && self.velocity.z <= 0.0;
-
-            if is_on_ground {
+            if !airborne {
                 // GROUND PHYSICS: Rolling friction proportional to velocity (smooth deceleration)
                 let horizontal_speed_sq =
                     self.velocity.x * self.velocity.x + self.velocity.y * self.velocity.y;
@@ -1079,6 +1023,31 @@ mod tests {
     /// run AFTER the roll/fly split, which zeroed the downward velocity
     /// first and left the branch unreachable for anything moving at a
     /// normal speed — lofted balls simply died where they landed.
+    #[test]
+    fn a_descending_ball_still_in_the_air_keeps_its_impact_speed() {
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.position = Vector3::new(220.0, 270.0, 0.06);
+        ball.velocity = Vector3::new(1.2, 0.0, -0.12);
+        ball.update_velocity();
+        assert!(ball.position.z > 0.0 && ball.velocity.z < -0.11);
+        ball.position.z = 0.0;
+        ball.update_velocity();
+        assert!(ball.velocity.z > 0.0 && ball.velocity.x < 1.0);
+    }
+
+    #[test]
+    fn a_steep_punt_loses_more_horizontal_pace_than_a_skipping_drive() {
+        let after = |descent: f32| {
+            let mut ball = Ball::with_coord(840.0, 545.0);
+            ball.position = Vector3::new(100.0, 272.0, 0.0);
+            ball.velocity = Vector3::new(1.5, 0.0, -descent);
+            ball.update_velocity();
+            ball.velocity.x
+        };
+        assert!(after(0.16) < after(0.04));
+        assert!(after(0.04) > 1.3);
+    }
+
     #[test]
     fn a_descending_ball_bounces_instead_of_dying_on_contact() {
         let mut ball = Ball::with_coord(840.0, 545.0);

@@ -68,9 +68,6 @@ impl ForwardRead {
     /// distance per point of deficit.
     const TIRED_BELOW: f32 = 0.70;
     const TIRED_SHRINK: f32 = 2.0;
-    /// How far past a containing forward the carrier has to be (0.5 m)
-    /// before he is closing again.
-    const GONE_PAST: f32 = 4.0;
     /// How far beyond their last line (1 m) a forward is stranded while his
     /// side does not have the ball.
     const STRANDED: f32 = 8.0;
@@ -185,16 +182,10 @@ impl ForwardRead {
         }
     }
 
-    /// In front of the carrier on his line to goal. A man already
-    /// containing is gone past only once the carrier is half a body by him,
-    /// as he gives the carrier up at `DISENGAGE` rather than `COMMIT`.
+    /// Goal-side or close enough to block from the carrier's shoulder.
     pub fn is_goal_side(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> bool {
-        let slack = if ctx.player.state == PlayerState::Forward(ForwardState::Jockeying) {
-            Self::GONE_PAST
-        } else {
-            0.0
-        };
-        RecoveryChallenge::lead(ctx, carrier.position) > -slack
+        let jockeying = ctx.player.state == PlayerState::Forward(ForwardState::Jockeying);
+        RecoveryChallenge::can_contain(ctx, carrier, jockeying)
     }
 
     /// His job in his side's attack, as the attack plan gives it: a

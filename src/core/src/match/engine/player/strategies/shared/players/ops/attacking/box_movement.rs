@@ -63,6 +63,7 @@
 //! behaviour — target, cadence, evasion and the steering that serves it —
 //! lives here and the states ask for a velocity.
 
+use crate::r#match::engine::ball::ball::OffsideLine;
 use crate::r#match::passing::CrossModel;
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
@@ -380,7 +381,7 @@ impl BoxMovement {
     /// there was no such thing as holding off from the box: any state
     /// that tried was dragged in by the layer above it.
     pub fn hold(ctx: &StateProcessingContext, slot: BoxSlot) -> Vector3<f32> {
-        Self::staged_point(ctx, slot, Self::stage(ctx))
+        Self::wait_onside(ctx, Self::staged_point(ctx, slot, Self::stage(ctx)))
     }
 
     /// Where this occupant should actually be moving to this tick — the
@@ -395,7 +396,45 @@ impl BoxMovement {
         // `MarkerEvasion` is bounded, so it adjusts the angle he attacks
         // his patch from without ever letting him evade his way out of
         // the assignment.
-        MarkerEvasion::evade(ctx, base + Self::work(ctx, stage))
+        Self::wait_onside(
+            ctx,
+            MarkerEvasion::evade(ctx, base + Self::work(ctx, stage)),
+        )
+    }
+
+    /// Time the run from the shoulder of the second-last opponent.
+    /// A pass across midfield is still build-up. Once the delivery
+    /// leaves the boot the receiver can run past a stepping defence.
+    pub(crate) fn wait_onside(ctx: &StateProcessingContext, mut aim: Vector3<f32>) -> Vector3<f32> {
+        let ball = &ctx.tick_context.ball;
+        if ball.restarting_team.is_some()
+            || (!ball.is_owned
+                && (ball.pass_target == Some(ctx.player.id)
+                    || ball.pending_pass_was_cross
+                    || Self::in_flight(ctx)))
+        {
+            return aim;
+        }
+        let Some(side) = ctx.player.side else {
+            return aim;
+        };
+        let half = ctx.context.field_size.width as f32 * 0.5;
+        if (aim.x - half) * side.forward_dir_x() <= 0.0 {
+            return aim;
+        }
+        let opponents = ctx.players().opponents();
+        if let Some(line) = OffsideLine::for_run(opponents.all().map(|o| o.position.x), side, half)
+        {
+            // Leave a step for the final stride and steering tolerance.
+            let shoulder = line - 5.0 * side.forward_dir_x();
+            aim.x = OffsideLine::onside_x(
+                side,
+                aim.x,
+                ctx.tick_context.positions.ball.position.x,
+                shoulder,
+            );
+        }
+        aim
     }
 
     /// **The byline ball.** While a team-mate carries the ball inside the

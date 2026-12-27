@@ -12,6 +12,7 @@
 //! a match, the largest loop in the engine.
 
 use crate::r#match::MatchField;
+use crate::r#match::engine::ball::ball::{AerialReach, Ball, CONTROL_DISTANCE};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TeamPossession {
@@ -44,11 +45,37 @@ impl TeamPossession {
             .and_then(team_of)
             .or_else(|| taker.and_then(team_of))
             .or_else(|| ball.pass_target_player_id.and_then(team_of))
+            // A sprayed pass loses its intended receiver's exclusive claim.
+            // Running under or across the path of a pass does not transfer
+            // possession. The loose-ball contest still runs independently.
+            .or_else(|| {
+                ball.pending_pass_passer
+                    .filter(|&id| {
+                        ball.last_touch_player_id == Some(id) && Self::still_travelling(ball)
+                    })
+                    .and_then(team_of)
+            })
             .or_else(|| Self::loose_ball_holder(field, self.holder));
     }
 
     pub fn holder(&self) -> Option<u32> {
         self.holder
+    }
+
+    fn still_travelling(ball: &Ball) -> bool {
+        if ball.position.z > AerialReach::HIGHEST {
+            return true;
+        }
+        let Some(aim) = ball.pending_pass_aim else {
+            return false;
+        };
+        // Until the pass reaches the receiver's neighbourhood, the
+        // nearest player changes every time it crosses a line of players.
+        // A slow ball or one that has run past its target is loose.
+        let ahead = (aim - ball.position).xy();
+        let velocity = ball.velocity.xy();
+        let speed_sq = velocity.norm_squared();
+        speed_sq > 0.6 * 0.6 && ahead.dot(&velocity) > CONTROL_DISTANCE * speed_sq.sqrt()
     }
 
     #[inline]
@@ -62,7 +89,11 @@ impl TeamPossession {
     fn loose_ball_holder(field: &MatchField, incumbent: Option<u32>) -> Option<u32> {
         let ball = field.ball.position;
         let mut sides: [Option<(u32, f32)>; 2] = [None, None];
-        for player in field.players.iter().filter(|p| !p.off_pitch) {
+        for player in field
+            .players
+            .iter()
+            .filter(|p| !p.off_pitch && p.can_play_ball())
+        {
             let distance_sq = (player.position - ball).norm_squared();
             let side = sides
                 .iter_mut()

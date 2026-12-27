@@ -33,12 +33,13 @@ use super::types::{
 };
 use crate::club::staff::perception::AbilityEstimator;
 use crate::continent::Continent;
+use crate::shared::FullName;
 use crate::{
     Country, InternationalCalendar, Player, PlayerFieldPositionGroup, PlayerPositionType,
     PlayerStatistics, Tactics,
 };
 use chrono::{Datelike, NaiveDate};
-use log::{debug, warn};
+use log::debug;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
@@ -549,13 +550,13 @@ impl NationalTeam {
         candidates: Vec<CallUpCandidate>,
         date: NaiveDate,
         country_id: u32,
-        country_ids: &[(u32, String)],
+        names: &[FullName],
     ) {
         self.call_up_squad_with_policy(
             candidates,
             date,
             country_id,
-            country_ids,
+            names,
             &NationalSelectionPolicy::senior(),
         );
     }
@@ -569,7 +570,7 @@ impl NationalTeam {
         candidates: Vec<CallUpCandidate>,
         date: NaiveDate,
         country_id: u32,
-        country_ids: &[(u32, String)],
+        names: &[FullName],
         policy: &NationalSelectionPolicy,
     ) {
         // Capture incumbents BEFORE we clear — continuity scoring needs
@@ -618,11 +619,7 @@ impl NationalTeam {
             missing_keepers
         };
         if stand_ins > 0 {
-            warn!(
-                "National team {} ({:?}) needs {} stand-ins",
-                self.country_name, policy.level, stand_ins
-            );
-            self.generate_synthetic_cover(date, policy, quotas, real, stand_ins);
+            self.generate_synthetic_cover(date, policy, quotas, real, stand_ins, names);
         }
 
         // Schedule retention rules:
@@ -643,10 +640,6 @@ impl NationalTeam {
             }
             true
         });
-
-        // Friendly fixtures intentionally not auto-scheduled here; see
-        // the comment in the previous implementation for the rationale.
-        let _ = (window_type, country_ids);
 
         debug!(
             "National team {} (country {}) called up {} players ({} from clubs, {} synthetic) for window {:?}",

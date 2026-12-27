@@ -12,7 +12,11 @@ impl ContinentResult {
         debug!("📊 Updating continental rankings");
 
         // Update country coefficients based on club performances
-        for country in &mut continent.countries {
+        for country in continent
+            .countries
+            .iter()
+            .filter(|c| c.has_domestic_leagues())
+        {
             let coefficient =
                 Self::calculate_country_coefficient(country, &continent.continental_competitions);
             continent

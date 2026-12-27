@@ -84,6 +84,45 @@ fn the_charge_survives_the_ball_going_into_the_net() {
 }
 
 #[test]
+fn pressure_requires_an_opponent_who_can_challenge() {
+    use crate::r#match::shared_states::ChallengeKind;
+    let (mut field, context) = kickoff();
+    let at = Vector3::new(240.0, 144.0, 0.0);
+    field.get_player_mut(STRIKER).unwrap().position = at + Vector3::x() * 9.0;
+    let down = field.get_player_mut(RUNNER).unwrap();
+    down.position = at + Vector3::x() * 3.0;
+    down.on_challenge_missed(ChallengeKind::Block);
+    PlayerEventDispatcher::credit_pressures_on_pass(GIVER, at, HOME, &mut field, &context);
+    assert_eq!(field.get_player(STRIKER).unwrap().statistics.pressures, 1);
+    assert_eq!(field.get_player(RUNNER).unwrap().statistics.pressures, 0);
+}
+
+#[test]
+fn pressure_follows_the_pass_until_control_and_is_credited_once() {
+    for (event, elapsed_ms, expected) in [
+        (BallEvent::Intercepted(RUNNER), 500, 1),
+        (BallEvent::Claimed(RUNNER), 500, 1),
+        (BallEvent::Claimed(TEAMMATE), 500, 0),
+        (BallEvent::Claimed(RUNNER), 4_010, 0),
+    ] {
+        let (mut field, mut context) = kickoff();
+        let at = Vector3::new(240.0, 144.0, 0.0);
+        field.get_player_mut(STRIKER).unwrap().position = at + Vector3::x() * 5.0;
+        PlayerEventDispatcher::credit_pressures_on_pass(GIVER, at, HOME, &mut field, &context);
+        field.ball.pending_pass_passer = Some(GIVER);
+        field.ball.pending_pass_set_tick = context.current_tick();
+        context.total_match_time += elapsed_ms;
+        BallEventDispatcher::dispatch(event, &mut field, &context, &mut EventCollection::new());
+        assert!(field.ball.pending_pass_passer.is_none());
+        assert_eq!(field.ball.pressers_at_pass_count, 0);
+        PlayerEventDispatcher::resolve_pending_pass_on_control(RUNNER, &mut field, &context);
+        let stats = &field.get_player(STRIKER).unwrap().statistics;
+        assert_eq!(stats.pressures, 1);
+        assert_eq!(stats.successful_pressures, expected);
+    }
+}
+
+#[test]
 fn a_misplaced_pass_collected_loose_is_an_error() {
     let (mut field, mut context) = kickoff();
     field.ball.pending_pass_passer = Some(GIVER);
@@ -166,6 +205,34 @@ fn an_uncontrolled_touch_by_his_side_does_not_end_it() {
     goal_by(RUNNER, &mut field, &mut context);
 
     assert_eq!(errors(&field, GIVER), (1, 1));
+}
+
+#[test]
+fn clean_targeted_receptions_cannot_also_be_first_touch_losses() {
+    let (mut field, mut context) = kickoff();
+    let at = Vector3::new(300.0, 270.0, 0.0);
+    for player in &mut field.players {
+        if player.team_id == AWAY || player.id == GIVER {
+            player.position = at;
+        }
+    }
+    field
+        .get_player_mut(GIVER)
+        .unwrap()
+        .skills
+        .technical
+        .first_touch = 1.0;
+    for tick in 0..250 {
+        context.total_match_time = KICKOFF_MS + tick * 10;
+        BallEventDispatcher::dispatch(
+            BallEvent::PassCompleted(GIVER, TEAMMATE),
+            &mut field,
+            &context,
+            &mut EventCollection::new(),
+        );
+    }
+    let stats = &field.get_player(GIVER).unwrap().statistics;
+    assert_eq!((stats.miscontrols, stats.heavy_touches), (0, 0));
 }
 
 #[test]

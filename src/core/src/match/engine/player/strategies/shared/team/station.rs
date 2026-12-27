@@ -9,9 +9,7 @@ use nalgebra::Vector3;
 pub struct ShapeStation;
 
 impl ShapeStation {
-    /// Recovery run is complete inside this radius. Same value
-    /// `MidfielderReturningState` has always used to hand back to
-    /// `Running`, so "arrived" means exactly what it did before.
+    /// Handoff distance for a forward returning to his shape.
     pub const HOME: f32 = 80.0;
     /// A midfielder already home is only sent back out once he has
     /// drifted past this. The gap to `HOME` is the commitment that stops
@@ -42,24 +40,20 @@ impl ShapeStation {
         )
     }
 
-    /// Is there a recovery run left to make?
-    ///
-    /// Hysteretic on the current state: a player already on a recovery run
-    /// keeps going until he is inside `HOME`, while one who is not has to
-    /// have drifted past `DISPLACED` before a fresh recovery is worth
-    /// starting. Both sides of the hand-off read this, so neither can
-    /// contradict the other.
+    /// A midfielder slides with the block as a pass travels across him.
+    /// He can hold his lane during a lateral shift, but a gap in depth
+    /// demands immediate recovery. Once he starts, finish within 6 m of
+    /// the moving anchor before handing back to ordinary positioning.
     pub fn should_recover(ctx: &StateProcessingContext) -> bool {
-        let returning = matches!(
-            ctx.player.state,
-            PlayerState::Midfielder(MidfielderState::Returning | MidfielderState::TrackingBack)
-                | PlayerState::Forward(ForwardState::Returning)
-        );
-        let band = if returning {
-            Self::HOME
-        } else {
-            Self::DISPLACED
+        let offset = (ctx.player.position - ctx.team().my_anchor()).xy();
+        let band = match ctx.player.state {
+            PlayerState::Midfielder(MidfielderState::Returning | MidfielderState::TrackingBack) => {
+                48.0
+            }
+            PlayerState::Midfielder(_) if offset.x.abs() < Self::HOME => 144.0,
+            PlayerState::Forward(ForwardState::Returning) => Self::HOME,
+            _ => Self::DISPLACED,
         };
-        Self::drift(ctx) > band
+        offset.norm_squared() > band * band
     }
 }

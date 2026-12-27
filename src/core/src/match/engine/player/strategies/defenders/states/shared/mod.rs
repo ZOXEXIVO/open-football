@@ -653,7 +653,14 @@ impl DefensiveLine {
         // it needed to be. At full danger and compactness a back four that
         // lines up across 50 m now defends its own box across ~27, which
         // is what a deep block actually looks like.
-        let squeeze = 1.0 - (0.30 + compactness * 0.35) * danger;
+        // Split to offer the keeper two outlets during buildup. On loss
+        // of possession the same pair tuck in to protect the centre.
+        let tuck = if ctx.team().is_control_ball() {
+            -0.12
+        } else {
+            0.30 + compactness * 0.35
+        };
+        let squeeze = 1.0 - tuck * danger;
         let slot = centre_y + (ctx.player.start_position.y - pitch_centre_y) * squeeze;
         // The block may hang off the pitch — it narrows to fit rather
         // than sliding back to the middle — but a defender may not stand
@@ -795,6 +802,28 @@ impl DefensiveLine {
         // everybody holding shape reads the same one.
         let forward = ctx.player.side.map_or(1.0, |s| s.forward_dir_x());
         let line_x = Self::position_x(ctx);
+        if ctx
+            .player
+            .tactical_position
+            .current_position
+            .is_defensive_midfielder()
+        {
+            // The pivot shares the defender states, but is the link in
+            // front of the centre backs. A mark or cover assignment still
+            // takes precedence, as does a ball already behind the screen.
+            if man.is_some() || !matches!(ctx.team().my_duty(), DefensiveDuty::HoldZone) {
+                return Vector3::new(target.x, leashed, target.z);
+            }
+            let ball_x = ctx.tick_context.positions.ball.position.x;
+            let space = (ball_x - line_x) * forward;
+            // Stay two metres goal-side while screening. Once the ball
+            // has broken the line recover level with it, even if the
+            // line reference still allows an offside step.
+            let screen = ((target.x - line_x) * forward)
+                .clamp(72.0, 112.0)
+                .min(space - space.clamp(0.0, 16.0));
+            return Vector3::new(line_x + screen * forward, leashed, target.z);
+        }
         let ahead_of_line = (target.x - line_x) * forward;
         // "As far up as your man, no further" — see `hold_shape_on_man`.
         // Never TIGHTER than the ordinary allowance: a man behind the line

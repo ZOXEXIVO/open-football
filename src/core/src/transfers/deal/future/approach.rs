@@ -1,3 +1,4 @@
+use super::retention::Retention;
 use super::{LoanPurchase, TransferNegotiation, TransferPlausibilityReason as Reason};
 use crate::Country;
 use crate::club::staff::coach::projection::ArrivalCandidate;
@@ -30,6 +31,7 @@ impl Country {
         &mut self,
         target: &PlayerSummary,
         mut offer: TransferOffer,
+        retention: Option<Retention>,
         reason: TransferReason,
         map: &MarketMap,
         date: NaiveDate,
@@ -65,10 +67,16 @@ impl Country {
                 .unwrap_or(Reason::NoSportingUpside));
         }
         let (start, _) = loan.delivery(self, date)?;
-        let role = suitor
-            .post_loan_role(target, start)
-            .filter(|r| r.share > 0.0)
-            .ok_or(Reason::NoSportingUpside)?;
+        let (role, ceiling) = match retention {
+            Some(review) => (review.role, review.limit),
+            None => (
+                suitor
+                    .post_loan_role(target, start)
+                    .filter(|r| r.share > 0.0)
+                    .ok_or(Reason::NoSportingUpside)?,
+                suitor.spend(),
+            ),
+        };
         let proposed = offer.personal_terms.get_or_insert_with(Default::default);
         let wage = *proposed
             .annual_wage
@@ -116,7 +124,7 @@ impl Country {
             target.region,
             buyer,
         ));
-        talk.buyer_ceiling_fee = Some(suitor.spend());
+        talk.buyer_ceiling_fee = Some(ceiling);
         talk.foreign_seller_floor = Some(owner.price);
         self.transfer_market.negotiations.insert(id, talk);
         self.transfer_market.next_negotiation_id += 1;

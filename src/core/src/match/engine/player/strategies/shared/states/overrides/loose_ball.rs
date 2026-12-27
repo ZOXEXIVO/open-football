@@ -140,8 +140,14 @@ impl ChasePath {
             bounds: RunOff::ball_bounds(field_width, field_height),
             rest: origin,
             rest_ticks,
-            landing: flat(ball.landing_position),
-            aerial: t * t * (3.0 - 2.0 * t),
+            landing: ball
+                .cross_drop
+                .unwrap_or_else(|| flat(ball.landing_position)),
+            aerial: if ball.cross_drop.is_some() {
+                1.0
+            } else {
+                t * t * (3.0 - 2.0 * t)
+            },
         };
         // A carried ball has zero velocity. All twelve samples are the
         // same point at t=0, including the run-off clamp.
@@ -416,6 +422,9 @@ impl LooseBallChase {
     /// where he is steered cannot disagree.
     pub fn interception_point(ctx: &StateProcessingContext) -> Vector3<f32> {
         let ball = &ctx.tick_context.positions.ball;
+        if let Some(drop) = ball.cross_drop {
+            return drop;
+        }
         let is_aerial = (ball.position - ball.landing_position).norm_squared() > 5.0 * 5.0;
         if is_aerial {
             return ball.landing_position;
@@ -473,6 +482,18 @@ impl LooseBallChase {
         let player = ctx.player;
         let ball = &ctx.tick_context.positions.ball;
         let (ball_pos, ball_vel, landing) = (ball.position, ball.velocity, ball.landing_position);
+        // Both challengers run to the same contact as the aerial contest.
+        // The rolling interception and the post-bounce landing point can
+        // each be several metres beyond it.
+        if let Some(target) = ball.cross_drop {
+            let velocity = SteeringBehavior::Arrive {
+                target,
+                slowing_distance: SLOWING_DISTANCE,
+            }
+            .calculate(player)
+            .velocity;
+            return (target, velocity);
+        }
 
         // **A pass played to him is not a loose ball.** He takes it where
         // it was played, and the spot is a fixed point to arrive at, like a
@@ -482,7 +503,7 @@ impl LooseBallChase {
         // passes were aimed within 5-10 m of a touchline and 2.8% were
         // received there. See [`Self::receiving`].
         if ctx.tick_context.ball.pass_target == Some(player.id)
-            && let Some((spot, _)) = ctx.tick_context.ball.pass_aim.and_then(|aim| {
+            && let Some((spot, ticks)) = ctx.tick_context.ball.pass_aim.and_then(|aim| {
                 ChasePath::receiving(
                     aim,
                     player.position,
@@ -499,6 +520,17 @@ impl LooseBallChase {
                 )
             })
         {
+            // Match an uncontested ground pass in stride. Sprinting to a
+            // fixed spot and braking only in the final 1.25 m sends the
+            // receiver past it before the ball arrives.
+            if ball_pos.z <= Self::GROUND_H && ticks > 1.0 {
+                let offset = spot - player.position;
+                let velocity = Vector3::new(offset.x, offset.y, 0.0) / ticks;
+                return (
+                    spot,
+                    velocity.cap_magnitude(player.max_speed_with_condition_cached()),
+                );
+            }
             let velocity = SteeringBehavior::Arrive {
                 target: spot,
                 slowing_distance: SLOWING_DISTANCE,

@@ -32,7 +32,7 @@ impl Ball {
     const CARRIED: f32 = 0.5;
     /// Ticks the knocked ball is nobody's, so it separates from the two
     /// men before either can claim it — the failed first touch's window.
-    const KNOCK_SEPARATION: usize = 12;
+    pub(crate) const KNOCK_SEPARATION: usize = 12;
 
     /// A won tackle. True when the tackler comes away with the ball;
     /// false when his challenge knocked it loose, driven on the line of

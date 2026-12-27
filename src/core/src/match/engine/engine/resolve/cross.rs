@@ -237,7 +237,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             var("OF_CROSS_WIN")
                 .ok()
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(0.28)
+                .unwrap_or(0.22)
         })
     }
 
@@ -361,9 +361,15 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             Self::note_corner_box(field, setup.att_team, setup.attacked_goal.x);
         }
 
-        // Nobody attacking it — the delivery just runs through, which is
-        // what a bad cross does.
         let Some((att_idx, att_score)) = contestants.best_att else {
+            // A keeper who has already left his line still has to meet
+            // an unopposed delivery. Reserve the claim until contact.
+            if contestants.gk_coming
+                && let Some(k) = contestants.gk_idx
+            {
+                field.ball.aerial_decided = true;
+                Self::reserve_claim(field, context, k);
+            }
             field.ball.cross_contest_resolved = true;
             return;
         };
@@ -374,16 +380,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             .get_mut()
             .note_flight_decided(field.ball.last_release_tick, false);
 
-        // An unmarked header is rare; an empty box is not a free goal
-        // either, because the keeper is still there.
-        let def_score = if contestants.defenders_contesting == 0 {
-            0.30
-        } else {
-            // Each extra body in the challenge makes it harder to get a
-            // clean contact, independent of the best defender's quality.
-            contestants.best_def_score
-                + (contestants.defenders_contesting.saturating_sub(1) as f32) * 0.06
-        };
+        // Each extra body makes clean contact harder.
+        let def_score = contestants.best_def_score
+            + (contestants.defenders_contesting.saturating_sub(1) as f32) * 0.06;
 
         // Keeper first: he either takes it off everyone or he doesn't come.
         if Self::resolve_keeper_cross_contest(field, context, &setup, &contestants) {
@@ -397,27 +396,14 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // contest and the crosser's own risk estimate read one source.
         let type_edge = setup.cross_type.map(CrossType::contest_edge).unwrap_or(0.0);
 
-        // Attacker vs defender. Base is low because most crosses are
-        // headed clear — the spread comes from the aerial mismatch.
-        //
-        // Re-based 0.32 → 0.16 when the contest ordering fix landed
-        // (2026-08-31). 0.32 was itself a re-derivation ("0.26 → 0.32,
-        // once open-play crossing existed at all") — but it was fitted
-        // while the receiver-priority claim was eating 22.9 in-band
-        // deliveries a match before this contest could fire, so it was
-        // priced against a fraction of the real volume. With the
-        // contests running before `play_ball`, every lofted box
-        // delivery is genuinely contested (~35-40 a match), and at 0.32
-        // that produced an absurd ~12 headed attempts a match against a
-        // real ~2.5-4 TOTAL headed shots. 0.16 prices the binary
-        // contest honestly: a "win" here is a clean attacking header,
-        // not mere first contact (flick-ons and knock-downs live inside
-        // the cleared majority), and most crosses ARE headed clear. The
-        // `(att_score - def_score) * 0.55` term still decides WHO wins
-        // the ones that are won. `OF_CROSS_WIN` overrides the base for
-        // titration.
-        let att_win =
-            (Self::cross_win_base() + (att_score - def_score) * 0.55 + type_edge).clamp(0.04, 0.55);
+        // Only a contested header needs the aerial mismatch calculation.
+        // A free header has no opponent to win the duel. The ball still
+        // has to reach his head and the player still chooses how to play it.
+        let att_win = if contestants.best_def.is_none() {
+            1.0
+        } else {
+            (Self::cross_win_base() + (att_score - def_score) * 0.55 + type_edge).clamp(0.04, 0.55)
+        };
         if setup.corner {
             Self::note_corner_routine(field, context, setup.att_team, att_win);
         }
@@ -464,17 +450,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         #[cfg(feature = "match-logs")]
         CROSS_CONTEST_SEEN.fetch_add(1, Ordering::Relaxed);
 
-        // Resolve at the point the ball is actually attackable — head
-        // height on the way DOWN. Above that it is still travelling; below
-        // it, the ordinary reception path has it.
-        //
-        // Widening this band to 5.0 m was tried, on the theory that the
-        // ordinary receiver claim (which starts at 2.8 m, and resolves
-        // EARLIER in the tick than this does) was pre-empting the duel.
-        // It moved contests from 3.9 to 4.7 a match — inside run-to-run
-        // noise — and was reverted, because the diagnosis was wrong.
-        const CONTEST_CEILING: f32 = 2.9;
-        const CONTEST_FLOOR: f32 = 1.5;
+        // Start on entry into the heading band so a receiver with a high
+        // jumping ceiling cannot take a routine first touch ahead of the duel.
+        const CONTEST_CEILING: f32 = AerialReach::HIGHEST;
+        const CONTEST_FLOOR: f32 = AerialReach::VOLLEY;
         if ball.position.z > CONTEST_CEILING
             || ball.position.z < CONTEST_FLOOR
             || ball.velocity.z > 0.0
@@ -531,10 +510,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// the best defending header, and the keeper with the width of his
     /// area.
     fn cross_contestants(field: &MatchField, setup: &CrossSetup) -> CrossContestants {
-        // Only players who can actually get their head on it contest it,
-        // and they are measured from where it comes down to head height,
-        // not from where it is now. 24u is 3 m — a stride and a jump.
-        const CONTEST_RADIUS: f32 = 24.0;
+        // Allow one further head's reach for a step towards the drop.
+        // Contact itself is still checked against the actual head position.
+        const CONTEST_RADIUS: f32 = PlayerReach::HEAD_REACH * 2.0;
         let (drop, ticks_to_drop) = field
             .ball
             .natural_drop(AerialReach::ATTACKED)
@@ -595,6 +573,12 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 // home takes what drops near him — a keeper on his line
                 // does not command a ball at the back post.
                 let coming = p.claim_intent.is_some();
+                if !coming
+                    && !MatchContext::cross_clear_flat()
+                    && !KeeperAerialClaim::contest_reach(p, setup.ball_pos)
+                {
+                    continue;
+                }
                 gk_coming = coming;
                 gk_command = if coming {
                     Self::KEEPER_CLAIM_FLOOR + raw * Self::KEEPER_CLAIM_SPAN
@@ -696,27 +680,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         }
         #[cfg(feature = "match-logs")]
         CROSS_CONTEST_GK.fetch_add(1, Ordering::Relaxed);
-        // ⚠ **…and only if he can actually get a glove to it.**
-        //
-        // He is elected from a 58 u (7.25 m) command radius — far
-        // wider than an outfielder's — and this branch takes three
-        // quarters of the pace off the ball WHERE THE BALL IS.
-        // Measured over 200 matches before the gate, 0.44 a match at a
-        // mean 1.60 m with the ball 2.77 m up, three quarters of them
-        // beyond anything the replay rig can draw a contact on: the
-        // ball stops dead in mid-air with the keeper still coming.
-        //
-        // If he is not on it yet the delivery simply carries on and
-        // his own claim model comes out for it — which is what this
-        // branch's own comment says it is handing over to.
-        // `OF_CROSS_CLEAR_FLAT` restores the old arm.
-        let on_it = MatchContext::cross_clear_flat()
-            || contestants.gk_idx.is_some_and(|k| {
-                KeeperAerialClaim::contest_reach(&field.players[k], field.ball.position)
-            });
-        // Booked either way, with `deferred` carrying which: the gap is
-        // the geometry at the CONTEST, and that is the before/after
-        // quantity. See `BlockDiag::CHANNELS`.
+        // A stationary keeper was checked for contact before entering the draw.
         #[cfg(feature = "match-logs")]
         if let Some(k) = contestants.gk_idx {
             BlockDiag::note_contact(
@@ -724,14 +688,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 field.ball.position.z,
                 (field.players[k].position - setup.ball_pos).magnitude(),
                 AerialReach::HIGHEST,
-                !on_it,
+                false,
             );
-        }
-        if !on_it {
-            // The delivery carries on to him, reserved for nobody.
-            field.ball.pass_target_player_id = None;
-            field.ball.cross_contest_resolved = true;
-            return true;
         }
         // Leave the ball live and low in front of the keeper — his own
         // claim/catch model in the GK state machine takes it from

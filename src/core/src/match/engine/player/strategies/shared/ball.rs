@@ -221,9 +221,11 @@ impl<'b> BallOperationsImpl<'b> {
         if self.ctx.tick_context.ball.hands_released_by == Some(keeper.id) {
             return HandlingVerdict::SecondTouch;
         }
-        if let Some((kicker, team)) = self.ctx.tick_context.ball.deliberate_kick_by
-            && team == keeper.team_id
-            && kicker != keeper.id
+        let ball = &self.ctx.tick_context.ball;
+        if ball.received_backpass_by == Some(keeper.id)
+            || ball
+                .deliberate_kick_by
+                .is_some_and(|(kicker, team)| team == keeper.team_id && kicker != keeper.id)
         {
             return HandlingVerdict::BackPass;
         }
@@ -284,7 +286,7 @@ impl<'b> BallOperationsImpl<'b> {
         // outlet to move. A closing marker cuts this short on any tick.
         let patience = ctx.team().build_up_patience().clamp(0.0, 1.0);
         let seconds =
-            0.55 + (1.0 - tempo) * 1.15 + patience * 0.85 + (1.0 - control.clamp(0.0, 1.0)) * 0.40;
+            0.75 + (1.0 - tempo) * 1.35 + patience * 0.65 + (1.0 - control.clamp(0.0, 1.0)) * 0.40;
         ctx.tick_context.ball.control_ticks as f32 * (MATCH_TIME_INCREMENT_MS as f32)
             < seconds * 1000.0
     }
@@ -312,10 +314,24 @@ impl<'b> BallOperationsImpl<'b> {
         let control = (skills.technical.first_touch + skills.technical.technique) / 40.0;
         let reading = (skills.mental.vision + skills.mental.decisions) / 40.0;
         let pace = (touch.velocity.xy().norm() / 1.6).clamp(0.0, 1.0);
-        let settle = (0.15 + 0.45 * (1.0 - control)) * pace;
+        // A hard delivery takes longer to cushion. A moving receiver
+        // also needs to set his feet before a deliberate second pass.
+        let stride = (ctx.player.velocity.xy().norm() / 0.4).min(1.0);
+        let settle = (0.15 + 1.55 * (1.0 - control)) * pace + 0.35 * stride;
         let scan = 0.45 + 0.55 * (1.0 - reading);
-        let quick = ctx.team().counter_window() || ctx.players().opponents().exists(10.0);
-        let seconds = settle + scan * if quick { 0.35 } else { 1.0 };
+        // Pressure shortens the look up progressively over the last
+        // 2.5 m. It cannot remove the time it takes to control the ball.
+        let hurry = if ctx.team().counter_window() {
+            1.0
+        } else {
+            let gap = ctx
+                .tick_context
+                .grid
+                .nearest_dist_sq(ctx.player.id, false)
+                .sqrt();
+            ((20.0 - gap) / 12.0).clamp(0.0, 1.0)
+        };
+        let seconds = settle + scan * (1.0 - 0.4 * hurry);
         ball.control_ticks as f32 * (MATCH_TIME_INCREMENT_MS as f32) < seconds * 1000.0
     }
 

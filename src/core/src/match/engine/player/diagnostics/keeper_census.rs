@@ -644,7 +644,9 @@ impl KeeperCensus {
     ) -> Option<(bool, u64, f32)> {
         let diving = keeper.state == PlayerState::Goalkeeper(GoalkeeperState::Diving);
         let getting_up = keeper.state == PlayerState::Goalkeeper(GoalkeeperState::GettingUp);
-        let airborne = keeper.is_airborne();
+        // A split-step can land during the load for a save. Only the
+        // committed leap starts a flight whose landing puts him down.
+        let airborne = keeper.is_launched();
         let mut ended = None;
         if diving {
             let dive = watch.dive.get_or_insert_with(|| {

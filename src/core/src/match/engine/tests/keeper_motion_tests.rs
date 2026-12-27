@@ -778,7 +778,9 @@ struct DuelFrame {
 #[derive(Clone, Copy, Debug)]
 struct Breakaway {
     start: f32,
+    keeper_y: f32,
     from: f32,
+    runner_y: f32,
     speed: f32,
     shot: Option<usize>,
     seed: u64,
@@ -787,7 +789,9 @@ struct Breakaway {
 impl Breakaway {
     const SET: Self = Self {
         start: 64.,
+        keeper_y: 272.,
         from: 104.,
+        runner_y: 272.,
         speed: 0.32,
         shot: None,
         seed: 1703,
@@ -811,7 +815,7 @@ impl Breakaway {
         let at = |depth| Vector3::new(goal + dir * depth, 272.0, 0.0);
         for (i, p) in field.players.iter_mut().enumerate() {
             p.position = if p.id == keeper {
-                at(self.start)
+                Vector3::new(goal + dir * self.start, self.keeper_y, 0.0)
             } else {
                 at(360.0) + Vector3::y() * (i as f32 * 20. - 220.)
             };
@@ -833,9 +837,9 @@ impl Breakaway {
             let depth = self.from - step as f32 * self.speed;
             if carrying {
                 let p = field.get_player_mut(runner).unwrap();
-                p.position = at(depth);
+                p.position = Vector3::new(goal + dir * depth, self.runner_y, 0.0);
                 p.velocity.x = -dir * self.speed;
-                field.ball.position = at(depth);
+                field.ball.position = p.position;
                 field.ball.velocity = Vector3::zeros();
             }
             if self.shot == Some(step) {
@@ -1493,6 +1497,73 @@ fn an_assigned_backpass_still_needs_a_first_touch() {
 }
 
 #[test]
+fn distant_play_calls_for_a_measured_first_step_from_the_keeper() {
+    let home = squad(1, 100);
+    let away = squad(2, 200);
+    let players = MatchPlayerCollection::from_squads(&home, &away);
+    let mut field = MatchField::new(840, 545, home, away);
+    let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+    ctx.total_match_time = START;
+    field.ball.kickoff_taker = None;
+    field.ball.current_owner = Some(106);
+    field.ball.controlled_by = Some(106);
+    field.ball.position = Vector3::new(420.0, 120.0, 0.0);
+    let keeper = field.get_player_mut(100).unwrap();
+    keeper.position = Vector3::new(32.0, 305.0, 0.0);
+    keeper.velocity = Vector3::zeros();
+    keeper.transition_to(
+        PlayerState::Goalkeeper(GoalkeeperState::Walking),
+        TransitionSource::Handler,
+    );
+    let tick = GameTickContext::new(&field, &ctx.players);
+    Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut EventCollection::new());
+    let step = field.get_player(100).unwrap().velocity.norm();
+    assert!(step > 0.0 && step * 12.5 / 0.01 < 4.0, "first step {step}");
+}
+
+#[test]
+fn lowering_the_set_speed_takes_multiple_strides_at_either_end() {
+    let home = squad(1, 100);
+    let away = squad(2, 200);
+    let players = MatchPlayerCollection::from_squads(&home, &away);
+    let mut field = MatchField::new(840, 545, home, away);
+    let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+    ctx.total_match_time = START;
+    field.ball.kickoff_taker = None;
+    field.ball.current_owner = Some(106);
+    field.ball.controlled_by = Some(106);
+    field.ball.position = Vector3::new(420.0, 272.0, 0.0);
+    for (id, x, dir) in [(100, 24.0, 1.0), (200, 816.0, -1.0)] {
+        let p = field.get_player_mut(id).unwrap();
+        p.position = Vector3::new(x, 272.0, 0.0);
+        p.velocity = Vector3::y() * 0.68 * dir;
+        p.transition_to(
+            PlayerState::Goalkeeper(GoalkeeperState::PreparingForSave),
+            TransitionSource::Handler,
+        );
+    }
+    let mut tick = GameTickContext::new(&field, &ctx.players);
+    let mut events = EventCollection::new();
+    for _ in 0..50 {
+        tick.update(&field, &ctx.players);
+        Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut events);
+        for id in [100, 200] {
+            let p = field.get_player(id).unwrap();
+            let change = (p.velocity - tick.positions.players.velocity(id)).norm();
+            assert!(
+                change <= 0.022,
+                "{id} changed speed by {} m/s",
+                change * 12.5
+            );
+        }
+        ctx.increment_time();
+    }
+    for id in [100, 200] {
+        assert!(field.get_player(id).unwrap().velocity.norm() <= 0.321);
+    }
+}
+
+#[test]
 fn a_keeper_stranded_wide_recovers_the_angle_before_setting() {
     for side in [PlayerSide::Left, PlayerSide::Right] {
         let home = squad(1, 100);
@@ -1550,5 +1621,64 @@ fn a_keeper_stranded_wide_recovers_the_angle_before_setting() {
             player.position
         );
         assert!(player.velocity.norm() * 12.5 <= 4.0);
+    }
+}
+
+#[test]
+fn an_early_shot_and_a_carry_to_the_keepers_feet_require_different_responses() {
+    // Russia–Hungary at 33:01.170, just before the strike. Continue the
+    // observed pace straight ahead in the alternative where he keeps it.
+    let scene = Breakaway {
+        start: 55.4,
+        keeper_y: 269.9,
+        from: 181.6,
+        runner_y: 261.2,
+        speed: 27.12 * 8.0 / 432.0,
+        ..Breakaway::SET
+    };
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let strike = Breakaway {
+            shot: Some(3),
+            ..scene
+        };
+        let early = strike.trace(side, &mut ResultMatchPositionData::empty());
+        assert!(early[2].gap > 120.0 && early[3].live_shot);
+        assert!(
+            early
+                .iter()
+                .all(|f| f.action.is_none_or(|a| a.kind != KeeperActionKind::Smother))
+        );
+        let mut gathered = false;
+        for seed in 1..=16 {
+            let play = Breakaway { seed, ..scene };
+            let frames = play.trace(side, &mut ResultMatchPositionData::empty());
+            let dive = frames
+                .iter()
+                .find(|f| {
+                    f.action
+                        .is_some_and(|a| a.kind == KeeperActionKind::Smother)
+                })
+                .expect("close a direct carry that reaches the keeper");
+            assert!(dive.gap <= 15.0 && !dive.held);
+            assert!(dive.depth > scene.start);
+            if let Some(touch) = frames.iter().find(|f| f.held) {
+                assert!(touch.ms > dive.ms);
+                assert_eq!(touch.result, Some(KeeperResult::Scoop));
+                assert_eq!(
+                    touch.owner,
+                    Some(if side == PlayerSide::Left { 100 } else { 200 })
+                );
+                println!(
+                    "{side:?} seed={seed} smother at {} ms gap {:.2} m, gathered at {} ms, depth {:.2} m",
+                    dive.ms - START,
+                    dive.gap / 8.0,
+                    touch.ms - START,
+                    touch.depth / 8.0
+                );
+                gathered = true;
+                break;
+            }
+        }
+        assert!(gathered, "the push never leads to possession");
     }
 }

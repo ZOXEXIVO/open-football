@@ -265,6 +265,54 @@ fn after_the_change_of_ends_an_own_goal_is_still_one_and_a_goal_still_a_goal() {
 }
 
 #[test]
+fn celebrating_players_brake_before_reversing_their_run() {
+    let (mut field, mut context) = kickoff();
+    let id = score_at_the_home_end(&mut field, &mut context);
+    let player = field.get_player_mut(id).unwrap();
+    player.position = Vector3::new(180.0, 272.0, 0.0);
+    player.velocity = Vector3::new(0.35, 0.0, 0.0);
+    GoalSequence::handle_reset(&mut field, &mut context);
+    let mut previous = field.get_player(id).unwrap().velocity;
+    for _ in 0..100 {
+        context.total_match_time += 10;
+        GoalSequence::advance(&mut field, &mut context);
+        let now = field.get_player(id).unwrap().velocity;
+        assert!((now - previous).norm() <= 0.0061, "{previous:?} to {now:?}");
+        previous = now;
+    }
+    assert!(previous.x < 0.0, "the scorer never turned");
+}
+
+#[test]
+fn the_kickoff_whistle_does_not_move_the_taker_partner_or_opponents() {
+    for chasing in [false, true] {
+        let (mut field, mut context) = kickoff();
+        score_at_the_home_end(&mut field, &mut context);
+        if chasing {
+            context.score.increment_away_goals();
+        }
+        GoalSequence::handle_reset(&mut field, &mut context);
+        let end = context.dead_ball_until_ms;
+        while context.total_match_time + 10 < end {
+            context.total_match_time += 10;
+            GoalSequence::advance(&mut field, &mut context);
+        }
+        let positions: Vec<_> = field.players.iter().map(|p| (p.id, p.position)).collect();
+        let ball = field.ball.position;
+        context.total_match_time = end;
+        GoalSequence::advance(&mut field, &mut context);
+        for (id, before) in positions {
+            let after = field.get_player(id).unwrap().position;
+            assert!(
+                (before - after).norm() < 0.5,
+                "player {id} jumped from {before:?} to {after:?}"
+            );
+        }
+        assert!((ball - field.ball.position).norm() < 0.5);
+    }
+}
+
+#[test]
 fn the_restart_lands_at_the_end_of_the_dead_ball_window_not_the_start() {
     let (mut field, mut context) = kickoff();
     score_at_the_home_end(&mut field, &mut context);
@@ -482,17 +530,17 @@ fn the_beaten_keeper_does_not_stroll_off_the_instant_it_goes_in() {
         (now.position - keeper.1).norm()
     );
 
-    // By the restart he HAS moved: the reaction is a beat, not a freeze.
+    // Measure his excursion. A keeper who returns after putting the
+    // ball down can finish at the very spot where he started.
     let restart_at = context.dead_ball_until_ms;
+    let mut furthest = 0.0_f32;
     while context.total_match_time < restart_at - 10 {
         context.total_match_time += 10;
         GoalSequence::advance(&mut field, &mut context);
+        let at = field.get_player(keeper.0).unwrap().position;
+        furthest = furthest.max((at - keeper.1).norm());
     }
-    let later = field.players.iter().find(|p| p.id == keeper.0).unwrap();
-    assert!(
-        (later.position - keeper.1).norm() > 5.0,
-        "he never got up at all"
-    );
+    assert!(furthest > 5.0, "he never got up at all");
 }
 
 /// A trudge must not sit on the replay viewer's own walk/run threshold.

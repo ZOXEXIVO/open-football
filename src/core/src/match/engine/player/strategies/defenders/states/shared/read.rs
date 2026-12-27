@@ -108,9 +108,6 @@ impl DefenderRead {
     /// does between `MarkEngagement::ENGAGE` and `RELEASE`.
     const ZONE_HALF_WIDTH: f32 = 50.0;
     const ZONE_HOLD: f32 = 25.0;
-    /// How far past a containing defender the carrier has to be (0.5 m)
-    /// before he is closing again.
-    const GONE_PAST: f32 = 4.0;
 
     /// The phase distances of design D1, in units, and the margin a phase
     /// has to be crossed by before it changes back.
@@ -248,18 +245,10 @@ impl DefenderRead {
         }
     }
 
-    /// In front of the carrier on his line to goal — the side of him the
-    /// block tackle is made from. Level or behind, he has been gone past,
-    /// and the stretch is his challenge (`RecoveryChallenge`). A man already
-    /// containing is gone past only once the carrier is half a body by him,
-    /// as he gives the carrier up at `DISENGAGE` rather than `COMMIT`.
+    /// Goal-side or close enough to block from the carrier's shoulder.
     pub fn is_goal_side(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> bool {
-        let slack = if ctx.player.state == PlayerState::Defender(DefenderState::Jockeying) {
-            Self::GONE_PAST
-        } else {
-            0.0
-        };
-        RecoveryChallenge::lead(ctx, carrier.position) > -slack
+        let jockeying = ctx.player.state == PlayerState::Defender(DefenderState::Jockeying);
+        RecoveryChallenge::can_contain(ctx, carrier, jockeying)
     }
 
     fn cover(ctx: &StateProcessingContext) -> Option<DefenderState> {

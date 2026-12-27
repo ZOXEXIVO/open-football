@@ -12,7 +12,7 @@ use crate::r#match::goalkeepers::states::shared::{
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
-use crate::r#match::{MatchPlayer, PlayerSide, StateProcessingContext};
+use crate::r#match::{MatchPlayer, PassOriginRestart, PlayerSide, StateProcessingContext};
 pub use flight::{KeeperAction, KeeperActionKind};
 pub(crate) use low::LowInterception;
 use nalgebra::Vector3;
@@ -238,7 +238,12 @@ impl KeeperMotion {
             ctx.context.field_size.width as f32,
             read,
         );
-        let threshold = if returning { 12.0 } else { 28.0 };
+        // Finish the running stride facing the retreat before turning
+        // to watch the ball again. The last metre is a set shuffle.
+        if returning && p.velocity.norm() > Self::SET {
+            return Some(point);
+        }
+        let threshold = if returning { 8.0 } else { 28.0 };
         ((p.position.y - point.y).abs() > threshold).then_some(point)
     }
 
@@ -329,6 +334,14 @@ impl KeeperMotion {
         // handler has already applied the reaction delay and step speed.
         if ball.cached_shot_target.is_some() && state != GoalkeeperState::GettingUp {
             return (KeeperIntent::Set, None);
+        }
+        // The general arrival tolerance lets him stand more than half
+        // a metre off his line. Finish the shuffle to his penalty stance
+        // with the same braking steps as a live positioning adjustment.
+        if ball.pass_origin_restart == PassOriginRestart::Penalty
+            && let Some(mark) = KeeperSetPieceStance::point(ctx)
+        {
+            return (KeeperIntent::Set, Some(mark));
         }
         if let Some(point) = Self::backpass_cover(ctx) {
             return (KeeperIntent::Approach, Some(point));
@@ -439,7 +452,7 @@ impl KeeperMotion {
         let limit = match intent {
             KeeperIntent::Backing => limit.min(0.22),
             KeeperIntent::Retreat
-                if target.is_some()
+                if target.is_some_and(|p| (p - ctx.player.position).norm() > 20.0)
                     && ctx.player.state
                         == PlayerState::Goalkeeper(GoalkeeperState::PreparingForSave) =>
             {
@@ -496,6 +509,37 @@ impl KeeperMotion {
         .normalize();
     }
 
+    /// Scale routine footwork with the threat. The keeper takes a step
+    /// every 10 ms, so even half a dive's drive is a very sharp movement.
+    /// Keep the full response for a shot, a claim or a specific recovery
+    /// point, and allow him to brake a sprint before settling.
+    fn positioning_effort(player: &MatchPlayer, request: Footwork) -> f32 {
+        if request.shot_step || request.target.is_some() {
+            return 1.0;
+        }
+        let close = match player.state {
+            PlayerState::Goalkeeper(
+                GoalkeeperState::Standing
+                | GoalkeeperState::Walking
+                | GoalkeeperState::ReturningToGoal,
+            ) => 0.32,
+            PlayerState::Goalkeeper(GoalkeeperState::PreparingForSave) => 1.0,
+            _ => return 1.0,
+        };
+        if player.velocity.norm_squared() > Self::SET * Self::SET {
+            return close;
+        }
+        // Ease the shuffle for a distant pass once he has braked to
+        // setting speed. A shot or an explicit target keeps full effort.
+        let urgency = ((160.0 - request.watch.norm()) / 80.0).clamp(0.0, 1.0);
+        // A position adjustment is a shuffle even near the box. Reserve
+        // the explosive push for a strike or a specific interception.
+        let close = 0.16 + (close - 0.32) * 0.4 * urgency;
+        // Ease off between 8 and 24 m from the ball.
+        let space = ((request.watch.norm() - 64.0) / 128.0).clamp(0.0, 1.0);
+        close + (0.08 - close) * space
+    }
+
     pub(super) fn advance(&mut self, player: &MatchPlayer) -> Vector3<f32> {
         let Some(r) = self.request else {
             return player.velocity;
@@ -521,6 +565,9 @@ impl KeeperMotion {
                 .side
                 .map_or(self.facing, |s| Vector3::x() * s.forward_dir_x()),
             KeeperIntent::Recover => self.facing,
+            KeeperIntent::Retreat if current.norm() > Self::SET && goal.norm() <= Self::SET => {
+                current
+            }
             KeeperIntent::Retreat if goal.norm() > Self::SET => {
                 goal + r.watch.try_normalize(0.01).unwrap_or_default() * 0.22
             }
@@ -554,7 +601,17 @@ impl KeeperMotion {
         } else {
             stride.drive
         };
-        (current + delta.cap_magnitude(accel * r.grip)).cap_magnitude(r.limit)
+        // A lower limit changes the next stride's goal. Losing the existing
+        // momentum still costs a sequence of braking steps.
+        let effort = Self::positioning_effort(player, r);
+        let next = current + delta.cap_magnitude(accel * r.grip * effort);
+        if self.intent == KeeperIntent::Recover {
+            // Landing dissipates the dive, including an event-driven dive
+            // with no tracked flight. A grounded keeper can only scramble.
+            next.cap_magnitude(r.limit)
+        } else {
+            next
+        }
     }
 }
 
