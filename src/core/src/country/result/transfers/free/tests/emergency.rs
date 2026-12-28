@@ -2644,7 +2644,11 @@ fn unmarked_depth_cover_request_keeps_legacy_instant_signing() {
 fn pool_executor_writes_single_history_row_on_success() {
     let date = EmergencyFillFixtures::d(2026, 6, 10);
     let mut pool_player = EmergencyFillFixtures::player(9400, PlayerPositionType::MidfielderCenter);
-    pool_player.ensure_free_agent_state(date, 4000);
+    let yesterday = date.pred_opt().unwrap();
+    pool_player.birth_date = EmergencyFillFixtures::d(2008, 6, 10);
+    pool_player.record_registration(101, 2, EmergencyFillFixtures::d(2025, 8, 1));
+    pool_player.playing_record.close(yesterday);
+    pool_player.ensure_free_agent_state(yesterday, 4000);
     let main = EmergencyFillFixtures::team(10, "FC", "fc", Vec::new());
     let club = EmergencyFillFixtures::club(100, "FC", main);
     let country = EmergencyFillFixtures::country(vec![club]);
@@ -2666,9 +2670,28 @@ fn pool_executor_writes_single_history_row_on_success() {
         reason: TransferReason::key(TransferNeedReason::DepthCover.as_signing_reason_key()),
         terms: None,
     };
-    let executed = GlobalFreeAgentPool::execute_signing(&mut data, &signing, date, &[]);
-
-    assert!(executed, "unclaimed pool player must be signable");
+    // A market signing still needs clearance from his previous association
+    // until his eighteenth birthday, even after release.
+    assert!(!GlobalFreeAgentPool::execute_signing(
+        &mut data,
+        &signing,
+        yesterday,
+        &[]
+    ));
+    assert!(data.free_agents.find(9400).is_some());
+    assert!(
+        data.country(1)
+            .unwrap()
+            .transfer_market
+            .transfer_history
+            .is_empty()
+    );
+    assert!(GlobalFreeAgentPool::execute_signing(
+        &mut data,
+        &signing,
+        date,
+        &[]
+    ));
     assert!(data.free_agents.is_empty(), "player leaves the pool");
     let country = data.country(1).unwrap();
     let rows: Vec<_> = country

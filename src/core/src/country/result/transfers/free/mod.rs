@@ -3710,6 +3710,18 @@ impl GlobalFreeAgentPool {
         let Some(player_idx) = data.free_agents.slot_of(signing.player_id) else {
             return false;
         };
+        let player = &data.free_agents[player_idx];
+        let origin = player
+            .free_agent_state()
+            .and_then(|state| state.last_country_id);
+        if !player.cleared_to_register(
+            origin,
+            signing.buying_country_id,
+            signing.buying_club_id,
+            date,
+        ) {
+            return false;
+        }
         let PoolRegistration {
             terms,
             mandate,
@@ -3758,9 +3770,8 @@ impl GlobalFreeAgentPool {
         true
     }
 
-    /// A pool player an editor signs by hand: the signing as the market
-    /// completes it, without the market's squad-room rule, then the same
-    /// sweep of stale interest in him.
+    /// As with a permanent move from a club, the editor grants international
+    /// clearance for this signing. Contract rules still apply at completion.
     pub fn editor_signing(
         data: &mut SimulatorData,
         transfer: &DeferredTransfer,
@@ -3788,19 +3799,15 @@ impl GlobalFreeAgentPool {
         data: &SimulatorData,
         slot: usize,
         country: u32,
-        club: u32,
         terms: Option<&PersonalTermsOffer>,
         day: NaiveDate,
     ) -> Option<EmploymentRules> {
         let rules = EmploymentRules::for_code(&data.country(country)?.code);
         let player = &data.free_agents[slot];
-        let origin = player
-            .free_agent_state()
-            .and_then(|state| state.last_country_id);
         let years = terms.and_then(|t| t.contract_years).unwrap_or(3);
-        (player.cleared_to_register(origin, country, club, day)
-            && rules.permits(player.registration_age(day), years))
-        .then_some(rules)
+        rules
+            .permits(player.registration_age(day), years)
+            .then_some(rules)
     }
 
     fn register_free_signing(
@@ -3846,14 +3853,8 @@ impl GlobalFreeAgentPool {
             return false;
         };
 
-        let Some(rules) = Self::signing_rules(
-            data,
-            player_idx,
-            buying_country_id,
-            buying_club_id,
-            terms,
-            date,
-        ) else {
+        let Some(rules) = Self::signing_rules(data, player_idx, buying_country_id, terms, date)
+        else {
             return false;
         };
         let mut player = data.free_agents.swap_remove(player_idx);

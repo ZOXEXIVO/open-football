@@ -920,11 +920,9 @@ impl TransferExecutor {
         success
     }
 
-    /// A permanent move an editor states as a fact: the completion a
-    /// negotiated deal runs, then the same two steps [`Self::one`] takes
-    /// after it. None of [`Self::move_player`]'s market rules apply —
-    /// nothing was reserved to release, and the route, the squad room and
-    /// the budget are the market's questions, not the editor's.
+    /// Confirming a permanent move in the editor grants international
+    /// clearance for this registration only. The destination's contract
+    /// rules and any existing pre-contract still apply.
     pub fn editor_transfer(
         data: &mut SimulatorData,
         transfer: &DeferredTransfer,
@@ -936,8 +934,9 @@ impl TransferExecutor {
         let Some(country) = data.country(transfer.buying_country_id) else {
             return false;
         };
-        if player.pending_pre_contract().is_some()
-            || !Self::valid_terms(player, transfer, country, date)
+        if transfer.is_loan
+            || player.pending_pre_contract().is_some()
+            || !Self::valid_contract(player, transfer, country, date)
         {
             return false;
         }
@@ -1300,17 +1299,20 @@ impl TransferExecutor {
         country: &Country,
         day: NaiveDate,
     ) -> bool {
-        if !player.cleared_to_register(
+        player.cleared_to_register(
             Some(transfer.selling_country_id),
             country.id,
             transfer.buying_club_id,
             day,
-        ) {
-            return false;
-        }
-        if transfer.is_loan {
-            return true;
-        }
+        ) && (transfer.is_loan || Self::valid_contract(player, transfer, country, day))
+    }
+
+    fn valid_contract(
+        player: &Player,
+        transfer: &DeferredTransfer,
+        country: &Country,
+        day: NaiveDate,
+    ) -> bool {
         let terms = transfer.personal_terms.as_ref();
         let signing = player.pending_pre_contract().map_or(day, |a| a.agreed_on);
         let years = terms.and_then(|t| t.contract_years).unwrap_or(3);
@@ -2993,6 +2995,22 @@ mod country_pair_execution_tests {
                 .any(|t| t.players.players.iter().any(|p| p.id == 200)),
             "pre-cutoff transfer must place the player at the destination"
         );
+    }
+
+    #[test]
+    fn market_transfer_still_needs_international_clearance_until_eighteen() {
+        let date = CountryPairFixtures::d(2021, 6, 1);
+        let (mut data, mut transfer) = CountryPairFixtures::ru_to_ua_world(date);
+        transfer.is_loan = false;
+        data.player_mut(200).unwrap().birth_date = CountryPairFixtures::d(2003, 6, 2);
+
+        assert!(!TransferExecutor::one(&mut data, &transfer, date));
+        assert!(data.club(100).unwrap().teams.contains_player(200));
+        assert!(TransferExecutor::one(
+            &mut data,
+            &transfer,
+            date.succ_opt().unwrap()
+        ));
     }
 
     #[test]

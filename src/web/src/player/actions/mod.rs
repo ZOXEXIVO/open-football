@@ -807,10 +807,9 @@ impl TransferPlan {
 impl PlayerEditor {
     /// Direct editor move: the player joins `to_club_id` permanently, stated
     /// as a fact rather than put as a request. It completes through the
-    /// signing path the simulation's own transfers use — the buying board's
-    /// mandate and the plan made from it, the fee on both clubs' books, the
-    /// sell-on, the decision record — and skips only what makes a move a
-    /// request: the window, the negotiation, the budget and the squad room.
+    /// signing path the simulation's own transfers use. The editor grants
+    /// international clearance for this move and bypasses the window,
+    /// negotiation, budget and squad room checks.
     ///
     /// Only the club that owns a player can sell him, so a player out on loan
     /// and a move to the club he is already at are refused with nothing
@@ -823,7 +822,8 @@ impl PlayerEditor {
         };
         let fee = if plan.seller.is_some() { fee } else { 0.0 };
         if !plan.complete(sim, player_id, to_club_id, fee, date) {
-            return StatusCode::NOT_FOUND;
+            // The plan already resolved the player and both sides of the move.
+            return StatusCode::BAD_REQUEST;
         }
 
         sim.reconcile_indexes();
@@ -938,6 +938,7 @@ impl PlayerActions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::player::get::tests::ProfileFixture;
     use crate::shared::performance_fixture::PerformanceFixture;
     use axum::body::Body;
     use axum::http::Request;
@@ -1385,6 +1386,28 @@ mod tests {
             Self::world(vec![Self::bought_by_owner()], Vec::new())
         }
 
+        fn international_youth_move() -> SimulatorData {
+            let mut player = Self::midfielder(1, 90);
+            player.birth_date = NaiveDate::from_ymd_opt(2010, 1, 1).unwrap();
+            let mut sim = Self::world(vec![player], Vec::new());
+            let mut buyer = sim.continents[0].countries[0].clubs.remove(1);
+            buyer.teams.main_mut().unwrap().league_id = None;
+            let italy = Country::builder()
+                .id(2)
+                .code("IT".into())
+                .slug("italy".into())
+                .name("Italy".into())
+                .continent_id(1)
+                .leagues(LeagueCollection::new(Vec::new()))
+                .clubs(vec![buyer])
+                .build()
+                .unwrap();
+            sim.continents[0].countries.push(italy);
+            sim.reconcile_indexes();
+            sim.initialize_registration();
+            sim
+        }
+
         /// The same player, out on loan at the borrower.
         fn sim_on_loan() -> SimulatorData {
             let mut loanee = Self::bought_by_owner();
@@ -1570,6 +1593,76 @@ mod tests {
         assert_eq!(row.reason.key, "signing_reason_manual");
         assert_eq!(row.from_club_id, TransferFixture::OWNER);
         assert_eq!(row.to_club_id, TransferFixture::BUYER);
+    }
+
+    #[test]
+    fn manual_transfer_approves_an_international_move_at_sixteen() {
+        let sim = TransferFixture::international_youth_move();
+        let player = sim.player(1).unwrap();
+        assert!(!player.cleared_to_register(Some(1), 2, TransferFixture::BUYER, Fixture::date()));
+
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let _runtime_guard = runtime.enter();
+        let state = ProfileFixture::state(sim);
+        let app = routes::PlayerActionsRoutes::create().with_state(state.clone());
+        let request = Request::post("/api/players/1/transfer")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"to_club_id":200,"fee":100000}"#))
+            .unwrap();
+        let response = runtime.block_on(app.oneshot(request)).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let world = state.world.snapshot().unwrap();
+        let (signed, team) = world.player_with_team(1).unwrap();
+        assert_eq!(team.club_id, TransferFixture::BUYER);
+        assert!(signed.playing_record.approvals.is_empty());
+        assert!(!signed.cleared_to_register(Some(2), 1, TransferFixture::OWNER, Fixture::date()));
+        assert!(
+            !world
+                .club(TransferFixture::OWNER)
+                .unwrap()
+                .teams
+                .contains_player(1)
+        );
+        let history = &world.country(2).unwrap().transfer_market.transfer_history;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].reason.key, "signing_reason_manual");
+        assert_eq!(history[0].fee.amount, 100_000.0);
+    }
+
+    #[test]
+    fn manual_signing_approves_the_same_international_move_after_release() {
+        let mut sim = TransferFixture::international_youth_move();
+        assert!(PlayerEditor::move_on_free(&mut sim, 1));
+        let player = sim.player(1).unwrap();
+        assert!(!player.cleared_to_register(None, 2, TransferFixture::BUYER, Fixture::date()));
+        assert_eq!(
+            PlayerEditor::transfer(&mut sim, 1, TransferFixture::BUYER, TransferFixture::FEE),
+            StatusCode::OK
+        );
+        assert!(sim.free_agents.is_empty());
+        let history = &sim.country(2).unwrap().transfer_market.transfer_history;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].fee.amount, 0.0);
+    }
+
+    #[test]
+    fn manual_transfer_distinguishes_invalid_terms_from_missing_entities() {
+        let mut sim = TransferFixture::sim();
+        sim.player_mut(1).unwrap().birth_date = NaiveDate::from_ymd_opt(2010, 1, 1).unwrap();
+        for (player, club, expected) in [
+            (999, TransferFixture::BUYER, StatusCode::NOT_FOUND),
+            (1, 999, StatusCode::NOT_FOUND),
+            // The English minimum age for a professional contract is 17.
+            (1, TransferFixture::BUYER, StatusCode::BAD_REQUEST),
+        ] {
+            assert_eq!(
+                PlayerEditor::transfer(&mut sim, player, club, 0.0),
+                expected
+            );
+        }
+        assert!(TransferFixture::held_by(&sim, TransferFixture::OWNER, 1).is_some());
+        assert!(TransferFixture::history_row(&sim, 1).is_none());
     }
 
     #[test]
