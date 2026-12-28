@@ -14,6 +14,8 @@
 //! * `personality` — where a club's owner, chairman and vision come from
 //! * `estate` — facilities, takeovers and the boardroom's own officers
 
+use crate::club::board::SportingProject;
+use crate::club::board::StyleEvidence;
 use crate::club::board::chairman::ChairmanProfile;
 use crate::club::board::context::BoardContext;
 use crate::club::board::decision::{BoardDecision, DecisionReason};
@@ -27,6 +29,7 @@ use crate::club::board::scoring::BoardComponentScores;
 use crate::club::board::takeover::TakeoverWatch;
 use crate::club::board::targets::{BoardConfidence, SeasonBudget, SeasonTargets};
 use crate::club::board::vision::{ClubVision, LongTermGoal};
+use crate::club::board::{GateHistory, Rivalries};
 use crate::club::finance::DebtStanding;
 use crate::club::team::reputation::AchievementType;
 use crate::club::{BoardMood, BoardResult, StaffClubContract};
@@ -51,6 +54,11 @@ impl BoardSelectionAdvice {
 
 #[derive(Debug, Clone)]
 pub struct ClubBoard {
+    pub project: SportingProject,
+    pub style: StyleEvidence,
+    pub gates: GateHistory,
+    pub rivalries: Rivalries,
+    pub promoted_on: Option<NaiveDate>,
     pub mood: BoardMood,
     pub confidence: BoardConfidence,
     pub director: Option<StaffClubContract>,
@@ -334,6 +342,11 @@ impl ClubBoard {
 
     pub fn new() -> Self {
         ClubBoard {
+            project: Default::default(),
+            style: Default::default(),
+            gates: Default::default(),
+            rivalries: Default::default(),
+            promoted_on: None,
             mood: BoardMood::default(),
             confidence: BoardConfidence::default(),
             director: None,

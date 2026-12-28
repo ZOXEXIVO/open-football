@@ -16,10 +16,10 @@ use chrono::Weekday;
 pub(super) struct GroupStageFormat;
 
 impl GroupStageFormat {
-    /// Seed up to 32 clubs round-robin into groups of four.
+    /// Seed 32 confirmed clubs round-robin into groups of four.
     pub(super) fn draw_groups(clubs: &[u32]) -> Vec<GroupTable> {
-        let count = clubs.len().min(32);
-        let num_groups = (count / 4).clamp(1, 8);
+        debug_assert_eq!(clubs.len(), 32);
+        let num_groups = 8;
         (0..num_groups)
             .map(|group| {
                 let team_ids: Vec<u32> = (0..4)

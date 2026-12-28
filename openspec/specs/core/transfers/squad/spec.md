@@ -259,3 +259,26 @@ A U18 or U19 coach with a playing programme, or the club's delegate for youth re
 - **WHEN** the first team is at its registration limit and a scouted 17-year-old at a lower-division club fits a funded U18 vacancy
 - **THEN** the club can open an enquiry and offer a permanent development role with the U18s
 - **AND** if the player agrees and the transfer completes, the club registers him with the named youth team and reserves no senior minutes
+
+### Requirement: Succession and valuation follow the actual tactical vacancy
+
+The club SHALL distinguish vacancies by team, incumbent, position, side, duty and expected dates through planning, scouting, valuation, promises and arrival. Each candidate SHALL be compared with the player whose work he would take on. Only observed suitability for the work SHALL justify cover from another position. A shared position group alone SHALL confer no succession claim. Multiple distinct needs in the same group SHALL compete for the same finite funds, minutes and registration places.
+
+For each duty the depth chart SHALL distinguish first choice, rotation, emergency cover, development prospect, planned successor and external target. A category can remain empty. Recruitment urgency SHALL depend on readiness, durability and genuine opportunity across the chart.
+
+#### Scenario: Cover is only temporary
+- **WHEN** an injured first choice has only emergency cover and a prospect who needs another season
+- **THEN** the club can seek a short-term alternative while preserving the prospect's development route and showing no ready successor
+
+#### Scenario: The older full-back plays on the other side
+- **WHEN** a club is preparing to replace its left-back and a right-back with no credible left-sided evidence is available
+- **THEN** the right-back inherits neither the left-back's succession plan nor his benchmark for the fee and promised minutes
+
+#### Scenario: Two defenders are due to leave
+- **WHEN** the club has supported vacancies at left-back and centre-back with enough capacity for both
+- **THEN** it can fund separate searches and judge each against the corresponding incumbent
+- **AND** a signing committed to one role cannot cover overlapping starts in the other
+
+#### Scenario: A genuine alternative position
+- **WHEN** a right-back has also performed the requested left-sided role at a suitable level
+- **THEN** the club can count that evidence when considering him for the left-sided vacancy, subject to his other commitments

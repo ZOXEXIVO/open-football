@@ -1,4 +1,9 @@
 {
+  "league_phase": "联赛阶段",
+  "goals_for": "进球",
+  "goals_against": "失球",
+  "aggregate": "总比分",
+  "penalties": "点球",
   "skill_movement_since": "箭头表示自{date}以来属性变化至少为0.10分，或显示的整数评分发生了变化。",
   "skill_increased": "上升",
   "skill_decreased": "下降",

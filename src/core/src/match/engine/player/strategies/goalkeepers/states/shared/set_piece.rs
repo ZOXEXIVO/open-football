@@ -47,7 +47,7 @@ use crate::r#match::engine::ball::ball::DeadBall;
 use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::engine::officiating::restart_shape::RestartShape;
 use crate::r#match::goalkeepers::states::shared::{
-    KeeperRestPosition, KeeperSetPosition, KeeperShotReaction, KeeperShotSave,
+    KeeperRestPosition, KeeperSetPosition, KeeperShotSave,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
@@ -267,7 +267,7 @@ impl KeeperSetPieceStance {
 /// # Why this exists
 ///
 /// A penalty is eleven metres and a third of a second. Nothing in a
-/// keeper's reaction model survives that: [`KeeperShotReaction`] holds
+/// keeper's reaction model survives that: `KeeperShotReaction` holds
 /// him still for his reaction time and then lets him read the flight over
 /// the first third of it, which at a penalty means he moves when the ball
 /// is already at the line. Real keepers do not try. They read the run-up
@@ -358,12 +358,8 @@ impl KeeperPenaltyStance {
         ) {
             return None;
         }
-        // The strike has to have happened — `facing` only says a penalty
-        // is cached. The reaction clock reads the ball's flown distance,
-        // so a finite answer is a ball on its way.
-        if !KeeperShotReaction::since_strike(ctx).is_finite() {
-            return None;
-        }
+        // A live penalty already has a shot target. Guess immediately,
+        // before the normal reaction window.
         let goal = ctx.ball().direction_to_own_goal();
         let ball = &ctx.tick_context.positions.ball;
         // Which side it is REALLY going, off the ball's own line — not his

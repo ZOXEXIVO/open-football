@@ -238,6 +238,22 @@ fn a_defender_awarded_a_cross_goes_up_for_it_from_every_state() {
 /// Every seed: he is up, in `Heading`, when the ball comes off his head,
 /// it goes away from his goal, and no shot is his.
 #[test]
+fn a_winning_defensive_header_sets_a_new_offside_line() {
+    let (mut field, mut context) = awarded_cross(32);
+    stand(&mut field, 109, 780., 250.);
+    for _ in 0..80 {
+        engine_tick(&mut field, &mut context);
+        if field.ball.aerial_delivery.is_none() {
+            break;
+        }
+    }
+    let snapshot = field.ball.offside_snapshot.expect("a new play of the ball");
+    assert_eq!(snapshot.passer_id, DCR);
+    assert!(snapshot.flags(109));
+    assert!(field.ball.awaiting_restart.is_none());
+}
+
+#[test]
 fn the_winner_heads_it_himself_off_the_ground_and_it_is_a_clearance() {
     for seed in 0..40u64 {
         let (mut field, mut context) = awarded_cross(seed);

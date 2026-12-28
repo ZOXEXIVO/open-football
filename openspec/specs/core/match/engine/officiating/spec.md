@@ -230,3 +230,36 @@ Whether an opportunity is obvious SHALL be assessed on the carrier's distance fr
 #### Scenario: Red cards stay in their band
 - **WHEN** a 300-match batch is played
 - **THEN** red cards and penalties per match are within their realism bands
+
+### Requirement: Interference can complete an offside offence without a touch
+The referee SHALL assess involvement from the position at the relevant team-mate's touch. Challenging an opponent for the ball, clearly obstructing the opponent's view, or clearly affecting the opponent's ability to play a nearby ball SHALL qualify. A subsequent defender's clearance SHALL NOT erase an earlier challenge. Passive presence alone SHALL leave play live. A direct receipt from a goal kick, throw-in or corner SHALL retain its exemption.
+
+#### Scenario: The defender wins the header
+- **WHEN** a striker in an offside position at a team-mate's pass challenges a defender in the air and loses the header
+- **THEN** the defence receives an indirect free kick where the challenge occurred even though the striker never touched the ball
+
+#### Scenario: An attacker screens the goalkeeper
+- **WHEN** an attacker in an offside position clearly obstructs the goalkeeper's view of a scoring shot
+- **THEN** the goal is disallowed
+- **AND** in the same play with the attacker standing clear and having no impact the goal stands
+
+### Requirement: Shootouts use eligible players and end when decided
+The toss and the winning team's choice SHALL determine the first kicking side. Each side SHALL select its order from eligible players at the final whistle, including the goalkeeper and players temporarily off the field. The larger side SHALL reduce its eligible numbers to match the smaller side before the kicks and after a dismissal. Excluded, dismissed and replaced players SHALL be ineligible subject to the lawful exception for a goalkeeper unable to continue. Each eligible player SHALL kick before anyone repeats in a cycle.
+
+The sides SHALL alternate. After each kick in the first five per side the shootout SHALL end if the trailing team cannot draw level with its own remaining kicks. If still tied after five each, it SHALL continue until one side leads after equal numbers of kicks. Only kicks taken SHALL enter the result and shootout goals SHALL stay separate from match goals.
+
+#### Scenario: The eleven face ten
+- **WHEN** eleven eligible players face ten, the visiting team chooses to kick first after winning the toss, and both sides stay level through ten kicks each
+- **THEN** one player from the larger pool is excluded, the visitors kick first, and both sides use ten distinct kickers including their participating keepers before repeating
+
+#### Scenario: The third pair settles the contest
+- **WHEN** the score reaches 3–0 after three attempts each
+- **THEN** the record ends at six attempts
+
+#### Scenario: A missed fourth kick settles the contest
+- **WHEN** the first side misses its fourth kick while trailing 3–1
+- **THEN** the winner is declared immediately with seven kicks recorded
+
+#### Scenario: Sudden death gives both teams a kick
+- **WHEN** the sixth kick of the first side breaks a tie
+- **THEN** the second side takes its sixth kick and only a continuing tie permits a seventh pair

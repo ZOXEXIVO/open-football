@@ -1,13 +1,8 @@
 //! **The shot a substitution gets**: the men coming on — their faces, their
 //! names, and then their run onto the field.
 //!
-//! The broadcast rig is eighteen metres up and eighty back, looking down at
-//! the whole ground. That is the right camera for football and the wrong one
-//! for a substitution: the two men crossing are twelve pixels tall, the
-//! exchange happens at the very bottom edge of the frame, and the whole point
-//! of playing it out is lost.
-//!
-//! So the change gets a beat of its own, and it has three parts.
+//! The main camera follows the ball and can leave the exchange on the
+//! touchline outside the frame. The substitution gets three shots.
 //!
 //! 1. **Their faces**, from a few metres in front of them on the grass. They
 //!    are standing in a row at the fourth official's shoulder waiting to go
@@ -824,8 +819,7 @@ impl ChangeoverShot {
     /// wheel's own factor.
     ///
     /// **Below one — it opens up.** Every one of these shots has its subject a
-    /// few metres in front of the lens instead of eighty-two, which is all the
-    /// magnification anybody needs; what they have to buy with the lens is the
+    /// few metres in front of the lens, so the framing depends on the
     /// ANGLE. At the touchline that is the angle between the man in the
     /// foreground (twenty-four degrees down) and the centre of the field
     /// (three): twenty-one degrees of separation needs a half-frame at least

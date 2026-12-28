@@ -1,4 +1,9 @@
 {
+  "league_phase": "Fase de liga",
+  "goals_for": "Gols marcados",
+  "goals_against": "Gols sofridos",
+  "aggregate": "Agregado",
+  "penalties": "Pênaltis",
   "skill_movement_since": "As setas indicam variações desde {date} de pelo menos 0,10 pontos ou uma mudança na nota exibida.",
   "skill_increased": "Aumentou",
   "skill_decreased": "Diminuiu",

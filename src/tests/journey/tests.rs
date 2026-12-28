@@ -376,10 +376,11 @@ fn journey_a11() {
     use std::process::id;
     let folder = temp_dir().join(format!("journey-a11-{}", id()));
     create_dir_all(&folder).unwrap();
-    r.samples(&folder);
+    r.samples(&folder, 17, Case::date());
     let sample = folder.join("samples.tsv");
     let line = read_to_string(&sample).unwrap();
     assert!(line.contains("division_drop\t1\t3\t[2, 3, 4, 5, 6]\tneeds review"));
+    assert!(line.contains(&format!("\t{}\t17\t1\n", Case::date())));
     remove_file(sample).unwrap();
     remove_dir(folder).unwrap();
 }

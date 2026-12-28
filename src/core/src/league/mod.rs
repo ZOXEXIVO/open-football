@@ -21,12 +21,12 @@ pub use awards::{
     TeamOfTheWeekSelector, TeamOfTheWeekSlot, TeamOfTheYearAward,
 };
 pub use domestic_cup::{CupHistoryEntry, DomesticCup};
-pub use ladder::LeagueLadder;
+pub use ladder::{ExchangePlaces, LeagueLadder};
 pub use model::*;
 pub use news::{ChartsDesk, LeagueNewsroom};
 pub use playoff::{
-    CROSS_BRACKET, GroupStanding, LeaguePlayoff, PlayoffRoundLabel, PlayoffSeries, PlayoffStage,
-    StandingRow,
+    CROSS_BRACKET, GroupStanding, LeaguePlayoff, PlayoffPurpose, PlayoffRoundLabel, PlayoffSeries,
+    PlayoffStage, PlayoffTie, StandingRow,
 };
 pub use result::*;
 pub use rules::*;

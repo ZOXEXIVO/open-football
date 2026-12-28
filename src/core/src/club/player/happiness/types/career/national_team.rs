@@ -1,3 +1,5 @@
+use crate::NationalTeamLevel;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NationalTeamEventKind {
     FirstCallup,
@@ -39,6 +41,7 @@ impl NationalTeamEventKind {
 pub struct NationalTeamEventContext {
     pub kind: NationalTeamEventKind,
     pub country_id: Option<u32>,
+    pub level: NationalTeamLevel,
     pub previous_caps: u16,
     pub recent_club_form: Option<f32>,
     pub competition_window: bool,
@@ -49,6 +52,7 @@ impl NationalTeamEventContext {
         Self {
             kind,
             country_id: None,
+            level: NationalTeamLevel::Senior,
             previous_caps: 0,
             recent_club_form: None,
             competition_window: false,

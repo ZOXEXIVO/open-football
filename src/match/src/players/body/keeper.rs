@@ -1,5 +1,55 @@
-use super::{Joint, Limb};
+use super::{Joint, Limb, Physique};
 use glam::Quat;
+
+/// A standing reach loads the near knee and leaves the other leg long.
+/// A central scoop bends both knees. Keep the two soles on one plane as
+/// the stance widens, before the planted-foot correction.
+#[derive(Clone, Copy, PartialEq, Default)]
+pub(crate) struct Lunge {
+    pub across: f32,
+    pub low: f32,
+    pub weight: f32,
+}
+
+impl Lunge {
+    // Let the far boot step wide as his weight comes onto the near knee.
+    pub(crate) fn plant(self, side: f32) -> f32 {
+        1. - self.weight * (-self.across * side * 2.).clamp(0., 1.)
+    }
+
+    fn depth(self) -> f32 {
+        0.085 + 0.17 * self.low + 0.065 * self.across.abs()
+    }
+
+    pub(super) fn rise(self, free: f32) -> f32 {
+        free - (free + self.depth()) * self.weight
+    }
+
+    pub(super) fn pose(self, joint: &Joint, free: Quat) -> Quat {
+        if self.weight == 0. {
+            return free;
+        }
+        let side = joint.side;
+        let near = (side * self.across).max(0.);
+        let far = (-side * self.across).max(0.);
+        let knee = 0.68 + 0.72 * self.low + 0.30 * near - 0.44 * far;
+        let roll = || {
+            let leg = Physique::LEG * (0.5 * knee).cos();
+            side * ((Physique::HIP - self.depth()) / leg).clamp(0., 1.).acos()
+        };
+        let loaded = match joint.limb {
+            Limb::Hip => Quat::from_rotation_z(roll()) * Quat::from_rotation_x(-0.5 * knee),
+            Limb::Knee => Quat::from_rotation_x(knee),
+            Limb::Ankle => {
+                Quat::from_rotation_x(-0.5 * knee)
+                    * Quat::from_rotation_z(-roll() * 0.7)
+                    * Quat::from_rotation_y(side * (0.12 + 0.25 * near))
+            }
+            _ => return free,
+        };
+        free.slerp(loaded, self.weight)
+    }
+}
 
 /// The recorded support stays under the load. The other knee folds in
 /// behind it, with the boot turned back out so the legs don't cross.

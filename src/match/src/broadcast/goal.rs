@@ -22,7 +22,7 @@
 //! what a main camera does about a goal. The two written shots that do take the
 //! camera off its gantry are a substitution and the line-up, and both of those
 //! outrank this one where they overlap — see
-//! [`TvCamera::follow_play`](crate::broadcast::camera::TvCamera::follow_play).
+//! [`TvCamera::frame`](crate::broadcast::camera::TvCamera::frame).
 //!
 //! # Who the shot is on
 //!
@@ -82,9 +82,7 @@ impl GoalShot {
     ///
     /// Longer than a substitution's close-up ramp, because this is a pan of
     /// forty metres at a hundred, and a broadcast operator takes about this
-    /// long over one. [`TvCamera::RESPONSE`](crate::broadcast::camera::TvCamera)
-    /// smooths another three tenths on top, so the swing reads as a second and
-    /// a half.
+    /// long over one. The camera smooths the pan as it settles on the group.
     const CLOSE_TIME: f32 = 1.2;
 
     /// How close two men have to be to count as piled on each other, in
@@ -251,7 +249,7 @@ impl GoalShot {
     /// corner is only half of getting the celebration on screen, and the
     /// other half is the framing constants the rig holds for a shot that has
     /// a subject — see
-    /// [`TvCamera::LOCK_AIM_ACROSS`](crate::broadcast::camera::TvCamera).
+    /// [the camera's framing](crate::broadcast::camera::TvCamera).
     pub fn grip(&self) -> f32 {
         self.grip
     }

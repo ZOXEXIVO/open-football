@@ -2,9 +2,7 @@
 //! only reports on it, and the `dev_match` harness reads the numbers —
 //! never delete these.
 //!
-//! * [`phase_prof`] — env-gated per-phase timing for the tick loop, on
-//!   in-tree permanently because it costs one relaxed atomic load when
-//!   off.
+//! * [`profiler`] — tick phase timings for `profile-match` builds.
 //! * `census` — the `match-logs` samplers the tick calls: defensive
 //!   shape, duel gates, and loose-ball chase geometry.
 //! * `spacing` — how much room the twenty-two give each other, and what
@@ -16,10 +14,10 @@
 //! * [`state_counters`] — the tackle-flow, shot-gate and stuck-exit
 //!   counters the role states bump.
 //!
-//! The profiler and the state counters are always compiled (the counters'
-//! call sites are in the states); the rest only under `match-logs`.
+//! The phase API stays available in every build. The match censuses
+//! require `match-logs`.
 
-pub mod phase_prof;
+pub mod profiler;
 pub mod state_counters;
 
 #[cfg(feature = "match-logs")]

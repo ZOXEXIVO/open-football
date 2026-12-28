@@ -8,7 +8,6 @@ use crate::r#match::CompetitionKind;
 #[cfg(feature = "match-logs")]
 use crate::r#match::TransitionGraph;
 use crate::r#match::engine::context::MatchEngineConfig;
-use crate::r#match::engine::engine::phase_prof::PhaseProf;
 #[cfg(feature = "match-stub")]
 use crate::r#match::engine::engine::run::stub::StubMatch;
 use crate::r#match::engine::engine::*;
@@ -88,32 +87,27 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// to run a real rainy match or a strict-referee fixture, and by
     /// any replay test that needs exact-seed control over today's
     /// date.
-    #[allow(unreachable_code)]
     pub fn play_with_config(
         left_squad: MatchSquad,
         right_squad: MatchSquad,
         config: MatchEngineConfig,
     ) -> MatchResultRaw {
-        // Skip the simulation and draw the result from the squads — see
-        // the `match-stub` feature in `core/Cargo.toml`.
+        // A drawn result has no movement to analyse. Even a build with
+        // the aggregate `match` feature must play the analysis fixtures.
         #[cfg(feature = "match-stub")]
-        {
+        if !MatchRuntime::FULL_MATCH_PROFILE {
             return Self::play_stub(left_squad, right_squad, &config);
         }
 
-        PhaseProf::init_from_env();
         let (mut field, mut context, mut match_position_data) =
             Self::prepare_match(left_squad, right_squad, &config);
 
         let mut state_manager = StateManager::new();
 
-        // Match kickoff — the home side starts the game with possession on
-        // the centre spot. Without this the ball sits at centre until the
-        // emergency chaser override fires, producing a ~14-second dead
-        // patch.
-        StateManager::kick_off_period(&mut context, &mut field);
+        StateManager::opening_toss(&mut context, &mut field);
 
-        while let Some(state) = state_manager.next(&context.score, context.is_knockout) {
+        let tie = context.environment.tie_policy(context.is_knockout);
+        while let Some(state) = state_manager.next_period(&context.score, tie) {
             context.state.set(state);
 
             match state {
@@ -132,16 +126,14 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         TransitionGraph::note_final_states(field.players.iter().map(|p| p.state));
 
         let result = Self::build_result(field, context, match_position_data);
-        if PhaseProf::enabled() {
-            PhaseProf::report_and_reset("match");
-        }
+        MatchProfiler::report();
         result
     }
 
     /// Build the field and context from the two squads: kickoff snapshots,
     /// coach cards, familiarity, standard of football and the chemistry
     /// map, before the first whistle.
-    fn prepare_match(
+    pub(crate) fn prepare_match(
         mut left_squad: MatchSquad,
         mut right_squad: MatchSquad,
         config: &MatchEngineConfig,
@@ -202,13 +194,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         }
 
         // Seed the chemistry map from the kickoff XI of each side.
-        // Pair scores stay constant for the match — live events could
-        // adjust them, but the initial baseline is what feeds the pass
-        // evaluator's one-touch bonus from the first whistle.
         let kickoff_eleven: Vec<&MatchPlayer> = field.players.iter().collect();
-        context
-            .chemistry
-            .seed(&kickoff_eleven, field.size.height as f32);
+        context.refresh_partnerships(&field, &kickoff_eleven);
 
         // Home-crowd arousal — the play-quality half of home advantage.
         // Stamped once on every match player (starters AND bench, so
@@ -239,13 +226,15 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             context.is_knockout,
             context.is_friendly,
         );
-        context.coach_home.on_kickoff(
+        let lead = i32::from(context.environment.first_leg_lead);
+        context.coach_home.opening_plan(
             CoachCard::in_charge(pins.coach(true), squad_cards[0], seed, field.home_team_id),
             home_outlook,
             &fits[0],
             pins.plan,
+            lead,
         );
-        context.coach_away.on_kickoff(
+        context.coach_away.opening_plan(
             CoachCard::in_charge(
                 pins.coach(false),
                 squad_cards[1],
@@ -255,6 +244,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             away_outlook,
             &fits[1],
             pins.plan,
+            -lead,
         );
     }
 
@@ -376,35 +366,18 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         context: &mut MatchContext,
         match_data: &mut ResultMatchPositionData,
     ) {
-        let prof_on = PhaseProf::enabled();
-
-        // **The interval.**
-        //
-        // `HalfTime` is a state that runs no ticks — `increment_time` returns
-        // false for it on the first call, so the loop below never executes a
-        // body. A change at the break is still worth making: it is the single
-        // most common substitution minute in real football, because it costs
-        // the manager nothing — none of his three windows, and a dressing room
-        // to explain it in.
-        //
-        // It is not MADE here, though. There is no play here to show it in,
-        // so the whistle only opens the interval and the look below spends it
-        // at the first stoppage of the second half, walked on and clipped like
-        // any other change — see [`SubstitutionWindows::open_interval`]. The
-        // coaches reconsider their plans here, so a change of plan is in
-        // force from the second-half kickoff.
         if context.state.match_state.is_interval() {
-            context.substitution_windows.open_interval();
             context.give_half_time_talks(field);
             Self::decide_plans(field, context);
+            Substitutions::interval(field, context);
             return;
         }
 
         // Position recording cursor — replaces the per-tick
         // `timestamp % POSITION_RECORD_INTERVAL_MS == 0` check. Round
         // the starting timestamp UP to the next multiple of the
-        // recording interval so a half restart preserves the original
-        // 30 ms cadence (the loop increments time *before* the body,
+        // recording interval so a half restart preserves the sampling
+        // cadence (the loop increments time *before* the body,
         // so we never see `t == 0`).
         let initial_t = context.total_match_time;
         let next_position_record_ms =
@@ -450,9 +423,12 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
             state.begin_tick();
 
-            Self::run_coach_evaluation(field, context, &mut state, prof_on);
-            Self::run_tactical_refresh(field, context, &mut state, prof_on);
+            Self::run_coach_evaluation(field, context, &mut state);
+            Self::run_tactical_refresh(field, context, &mut state);
             Self::run_live_tick(field, context, match_data, &mut state);
+            if field.ball.awaiting_restart.is_none() {
+                context.substitution_windows.restart();
+            }
             Self::run_medical_pass(field, context, match_data, &mut state);
             Self::run_substitution_review(context, &mut state);
             Self::run_substitution_look(field, context, match_data, &mut state);
@@ -504,18 +480,15 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         field: &mut MatchField,
         context: &mut MatchContext,
         state: &mut MatchLoopState,
-        prof_on: bool,
     ) {
         if state.coach_eval_counter < 500 {
             return;
         }
         state.coach_eval_counter = 0;
-        let prof_t = prof_on.then(Instant::now);
+        let timer = MatchProfiler::start(MatchPhase::Coaching);
         Self::evaluate_coaches(field, context);
         Self::decide_plans(field, context);
-        if let Some(t) = prof_t {
-            PhaseProf::add(PhaseProf::P_COACH, t.elapsed().as_nanos() as u64);
-        }
+        timer.finish();
         // Condition-trajectory sampling for the dev harness —
         // average condition per position group per 15-min band.
         // Rides the coach cadence so it costs one 22-player walk
@@ -549,7 +522,6 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         field: &mut MatchField,
         context: &mut MatchContext,
         state: &mut MatchLoopState,
-        prof_on: bool,
     ) {
         // Team-level tactical state (phase, possession timers, line
         // height) used a fixed 10-tick cadence. Adaptive cadence:
@@ -593,6 +565,20 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             || matches!(away_zone_now, BallZone::AttackingThird)
                 != matches!(state.last_away_zone, BallZone::AttackingThird);
         if possession_changed || score_changed || zone_changed {
+            if let Some(team) = current_owner_team
+                && state.last_possession_team.is_some()
+                && !score_changed
+                && home_score_now.abs_diff(away_score_now) <= 1
+            {
+                let away = team == context.field_away_team_id;
+                let zone = if away { away_zone_now } else { home_zone_now };
+                context.tally.note_transition(
+                    usize::from(away),
+                    possession_changed,
+                    matches!(zone, BallZone::AttackingThird),
+                    context.current_tick(),
+                );
+            }
             state.transition_window_remaining = TRANSITION_WINDOW_TICKS;
             if possession_changed {
                 state.last_possession_team = current_owner_team;
@@ -615,11 +601,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         if state.tactical_eval_counter >= tactical_interval {
             let interval = state.tactical_eval_counter;
             state.tactical_eval_counter = 0;
-            let prof_t = prof_on.then(Instant::now);
+            let timer = MatchProfiler::start(MatchPhase::Tactics);
             Self::refresh_tactical_states(field, context, state.tick_ctx.possession, interval);
-            if let Some(t) = prof_t {
-                PhaseProf::add(PhaseProf::P_TACTICAL, t.elapsed().as_nanos() as u64);
-            }
+            timer.finish();
             // refresh_tactical_states may have repointed
             // ball_zone — re-snapshot to avoid spuriously
             // re-triggering the window on the next tick.
@@ -677,10 +661,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             );
         }
 
-        // Replay-position recording, gated by a cursor instead of
-        // a per-tick modulo. Same 30 ms cadence as before; just one
-        // u64 comparison + add per tick when nothing is being
-        // tracked (the dominant production case).
+        // The cursor follows the recording cadence chosen for this build.
         if state.track_positions && context.total_match_time >= state.next_position_record_ms {
             Self::write_match_positions(field, context.total_match_time, match_data);
             state.next_position_record_ms += Self::POSITION_RECORD_INTERVAL_MS;
@@ -712,9 +693,6 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // downstream, so moving when it fires moves the whole match.
         if context.time.time >= state.next_medical_time_ms {
             Substitutions::process_injuries(field, context);
-            if !state.walk_on {
-                Substitutions::process_medical(field, context);
-            }
             state.next_medical_time_ms =
                 context.time.time + context.rng.range_u64(6, 14) * 60 * 1000;
         }
@@ -724,9 +702,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // than every dead-ball tick: the scan is four walks of the
         // roster and the answer cannot change faster than a player's
         // condition does.
-        if state.walk_on
-            && context.time.time >= state.next_medical_check_ms
-            && Substitutions::play_is_stopped(field)
+        if context.time.time >= state.next_medical_check_ms && Substitutions::play_is_stopped(field)
         {
             let before = context.substitutions.len();
             Substitutions::process_medical(field, context);
@@ -804,9 +780,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // player's condition does.
         let look_enabled = context.state.match_state.is_timed();
         let urgent_look = look_enabled && context.time.time >= state.next_sub_look_ms;
-        if (state.sub_due || urgent_look)
-            && (!state.walk_on || Substitutions::play_is_stopped(field))
-        {
+        if (state.sub_due || urgent_look) && Substitutions::play_is_stopped(field) {
             state.sub_due = false;
             state.next_sub_look_ms = context.time.time + 1_000;
             // Deterministic "today" — captured at context
@@ -821,7 +795,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             // anyway, and a double change is one moment.
             let before = context.substitutions.len();
             Substitutions::process(field, context, per_pass_cap, today);
-            if state.walk_on && context.substitutions.len() > before {
+            if context.substitutions.len() > before {
                 match_data.mark_substitution(context.total_match_time);
             }
         }
@@ -854,7 +828,6 @@ struct MatchLoopState {
     sub_times_initialized: bool,
     sub_due: bool,
     next_sub_look_ms: u64,
-    walk_on: bool,
     next_medical_time_ms: u64,
     next_medical_check_ms: u64,
     medical_period: Option<MatchState>,
@@ -889,11 +862,6 @@ impl MatchLoopState {
             sub_times_initialized: false,
             sub_due: false,
             next_sub_look_ms: 0,
-            // Whether a change is played out at all — see
-            // [`MatchContext::sub_walk_off`], the A/B control for what the walk
-            // costs. Read once, here, rather than at each of the four sites that
-            // branch on it.
-            walk_on: !MatchContext::sub_walk_off(),
             next_medical_time_ms: 0,
             next_medical_check_ms: 0,
             medical_period: None,

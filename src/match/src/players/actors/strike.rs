@@ -3,6 +3,84 @@
 //! spreads its departure over; and the ball drawn onto the boot or the head
 //! that is striking it rather than wherever the engine let him reach it from.
 use super::*;
+use crate::recording::replay::Sample;
+
+/// A stationary ball has no reliable bearing when recorded at the
+/// taker's centre. Read the line of the kick before he sets his feet.
+#[derive(Clone, Copy)]
+pub(super) struct Restart {
+    pub direction: Vec3,
+    pub load: f32,
+}
+
+impl Restart {
+    pub(super) fn read(
+        actor: &PlayerActor,
+        context: &Animate<'_>,
+        bounds: (f64, f64),
+    ) -> Option<Self> {
+        let ball = context.ball;
+        if actor.is_goalkeeper
+            || actor.at_attention.is_some()
+            || actor.speed > Actors::MOVING
+            || !ball.on_pitch
+            || ball.position.y > 0.20
+            || ball.held_by.is_some()
+            || ball.velocity.length_squared() > Actors::DEAD_BALL.powi(2)
+            || !ball
+                .nearest
+                .is_some_and(|(id, d)| id == actor.id && d < 0.52)
+        {
+            return None;
+        }
+        let now = context.playback.time_ms;
+        let track = &context.tracks?.ball;
+        let (direction, delay) = Self::departure(track, now, bounds)?;
+        // Step back onto the support leg, open the chest, then hand the
+        // striking boot over to its backswing. Use the same foot as a kick
+        // from rest. A seek to any point in the preparation gives that pose.
+        let load = Actors::ease((740. - delay) / 340.) * Actors::ease((delay - 65.) / 185.);
+        Some(Self {
+            direction,
+            load: load * Complexion::footedness(actor.id),
+        })
+    }
+
+    fn departure(track: &Track, now: f64, bounds: (f64, f64)) -> Option<(Vec3, f32)> {
+        let world = |p: Sample| Field::to_world(p.x, p.y, p.z);
+        let until = (now + 1750.).min(bounds.1);
+        let [x, y, z] = track.position_read(now)?;
+        let here = Field::to_world(x, y, z);
+        let [x, y, z] = track.position_read((now - 180.).max(bounds.0))?;
+        if here.distance(Field::to_world(x, y, z)) > 0.04 {
+            return None;
+        }
+        // After a long hold the first moving sample may contain only a
+        // fraction of one frame of travel. Measure speed on the next one.
+        let trio = track
+            .around(now, until)
+            .windows(3)
+            .find(|p| f64::from(p[1].t) > now && world(p[1]).distance(here) > 0.04)?;
+        let [a, b, c] = [trio[0], trio[1], trio[2]];
+        if f64::from(c.t) > until
+            || f64::from(c.t - b.t) != Actors::PROBE
+            || world(a).distance(here) > 0.04
+            || track.placed_between(now, f64::from(c.t))
+        {
+            return None;
+        }
+        let flight = (world(c) - world(b)).with_y(0.);
+        let speed = flight.length() * (1000. / Actors::PROBE as f32);
+        let first = (world(b) - here).with_y(0.);
+        if !(Actors::TOUCHED..Actors::BALL_TELEPORT).contains(&speed)
+            || first.dot(flight) < 0.8 * first.length() * flight.length()
+        {
+            return None;
+        }
+        let delay = (f64::from(b.t) - now) as f32 - 1000. * first.length() / speed;
+        Some((flight.normalize(), delay))
+    }
+}
 
 impl Contact {
     /// The optional log identifies the player even when several defenders
@@ -262,9 +340,9 @@ impl PlayerActor {
         }
         let [_, _, boot] = Physique::leg_joints(&pose, &posture, kick.foot);
         let toe = world(boot.transform_point(Vec3::new(0., 0.012, 0.14)));
-        let across = (toe - world(boot.translation))
-            .with_y(0.)
-            .normalize_or_zero();
+        // An open boot presents its inside to the ball. Offsetting along
+        // the toe instead puts a side-footed pass outside the player's leg.
+        let across = root.rotation * Vec3::Z;
         let rise = (radius - toe.y).clamp(0.04, radius);
         toe + across * (radius * radius - rise * rise).sqrt() + Vec3::Y * (rise - radius)
     }

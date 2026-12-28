@@ -84,7 +84,6 @@ pub(crate) use engine::{
     MatchTally,
     MatchTime,
     MovementEffort,
-    OffsideLine,
     OffsideSnapshot,
     Outlook,
     POSITION_POSITIONING,
@@ -147,7 +146,7 @@ pub(crate) use squad::{FixtureRoom, SelectionCompetition, SelectionContext, Squa
 
 // What a match is, and the seam a distributed dispatcher plugs into.
 pub use dispatch::{MatchDispatcher, MatchDispatcherRegistry, SquadFixture};
-pub use fixture::{CompetitionKind, FixtureContext};
+pub use fixture::{CompetitionKind, FixtureContext, MatchTie};
 pub use game::Match;
 pub use pool::MatchPlayEnginePool;
 pub use rules::MatchRules;

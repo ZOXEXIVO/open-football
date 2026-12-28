@@ -178,6 +178,8 @@ pub enum ClauseTrigger {
     /// Fire on a specific calendar date. The settler compares
     /// `today >= scheduled_date` and `fires_so_far < max_fires`.
     Installment { scheduled_date: NaiveDate },
+    /// Earned on promotion, awaiting the next global payment run.
+    PromotionDue { scheduled_date: NaiveDate },
     /// Fire when the player crosses `target_appearances` total at the
     /// buying club. The settler reads the player's appearance counter
     /// at the buying club and compares.
@@ -532,7 +534,11 @@ impl TransferMarket {
         if years == 0 || amount <= 0.0 {
             return;
         }
-        let per_tranche = amount / years as f64;
+        // Both clubs book whole currency units. Distribute the remainder
+        // once so rounding each cash date cannot create or erase debt.
+        let total = amount.round() as i64;
+        let per_tranche = total / i64::from(years);
+        let remainder = total % i64::from(years);
         let first_id = self.next_pending_clause_id();
         for (id, i) in (first_id..).zip(1..=years as i32) {
             let target_year = start_date.year() + i;
@@ -548,7 +554,7 @@ impl TransferMarket {
                 selling_club_id,
                 player_id,
                 trigger: ClauseTrigger::Installment { scheduled_date },
-                amount: per_tranche,
+                amount: (per_tranche + i64::from(i64::from(i) <= remainder)) as f64,
                 max_fires: 1,
                 fires_so_far: 0,
                 expires_on: None,
@@ -606,7 +612,8 @@ impl TransferMarket {
         self.settle_due_clauses(today, |clause| {
             matches!(
                 clause.trigger,
-                ClauseTrigger::Installment { scheduled_date } if today >= scheduled_date
+                ClauseTrigger::Installment { scheduled_date }
+                    | ClauseTrigger::PromotionDue { scheduled_date } if today >= scheduled_date
             )
         })
     }

@@ -124,6 +124,9 @@ impl NegotiationStatus {
 
 #[derive(Debug, Clone)]
 pub struct TransferNegotiation {
+    /// Daily verification against the source register while both
+    /// associations are available, before the country-local market pass.
+    pub(crate) registration_check: Option<(NaiveDate, bool)>,
     pub after_loan: Option<Box<LoanPurchase>>,
     /// The outside terms actually disclosed by this player's agent, before his answer.
     pub disclosed_offer: Option<(
@@ -335,6 +338,7 @@ impl TransferNegotiation {
             .unwrap_or(created_date);
 
         TransferNegotiation {
+            registration_check: None,
             after_loan: None,
             disclosed_offer: None,
             pitch_replies: Vec::new(),

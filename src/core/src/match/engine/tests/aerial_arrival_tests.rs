@@ -6,11 +6,15 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
-use crate::r#match::engine::ball::ball::{AerialDelivery, AerialOutcome};
+use crate::r#match::engine::ball::ball::{
+    AerialDelivery, AerialOutcome, DeliveryIntent, PlayerReach,
+};
+use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::player::strategies::players::{ShotSkillInputs, ShotSkillProfile, ShotType};
 use crate::r#match::{
-    MatchContext, MatchField, MatchPlayerCollection, PlayerSide, events::EventCollection,
+    GameTickContext, MatchContext, MatchField, MatchPlayerCollection, PlayerSide,
+    ResultMatchPositionData, events::EventCollection,
 };
 use nalgebra::Vector3;
 
@@ -106,24 +110,95 @@ fn tick(field: &mut MatchField, context: &mut MatchContext) {
 }
 
 #[test]
+fn the_midfielder_takes_off_and_meets_a_dropping_corner_in_play() {
+    // The last 90 ms of the cross before the old, flat-footed touch.
+    let (mut field, mut context, other) = delivery(0.0, 3.0);
+    let winner = 106;
+    field.get_player_mut(other).unwrap().position = Vector3::new(740., 272., 0.);
+    let idx = field.player_index(winner).unwrap();
+    field.players[idx].position = Vector3::new(801.1, 352.7, 0.);
+    field.ball.position = Vector3::new(801.2, 340.7, 3.);
+    field.ball.velocity = Vector3::new(-0.13, 1.33, -0.08);
+    field.ball.aerial_decided = true;
+    field.ball.cross_contest_resolved = true;
+    FootballEngine::<840, 545>::deliver_to_winner(
+        &mut field,
+        idx,
+        Vector3::new(840., 272., 0.),
+        Some(105),
+        1.2,
+        DeliveryIntent::Header,
+        true,
+        2,
+    );
+    let mut data = ResultMatchPositionData::empty();
+    let mut frame = GameTickContext::new(&field, &context.players);
+    for _ in 0..18 {
+        FootballEngine::<840, 545>::game_tick(&mut field, &mut context, &mut data, &mut frame);
+        context.increment_time();
+        let receiver = &field.players[idx];
+        if field.ball.aerial_delivery.is_none() {
+            assert!(receiver.is_airborne(), "no takeoff");
+            assert!(
+                PlayerReach::can_head_now(field.ball.position, receiver),
+                "height {} at {:?}",
+                receiver.height,
+                field.ball.position
+            );
+            return;
+        }
+        assert!(field.ball.velocity.y > 1., "the ball slowed before contact");
+    }
+    panic!("missed the corner");
+}
+
+#[test]
+fn the_award_precedes_contact_and_cannot_brake_a_high_corner() {
+    // The corner fell through 2.4 m about 30 cm in front of the winner.
+    // Even the first few centimetres of a leap leave it above his head.
+    for lift in [0.0, 0.05, 0.3, 0.6] {
+        let (mut field, mut context, winner) = delivery(2.4, 2.4);
+        field.get_player_mut(winner).unwrap().height = lift;
+        field.ball.velocity = Vector3::new(-0.13, 1.33, -0.08);
+        tick(&mut field, &mut context);
+        let ball = &field.ball;
+        assert_eq!(ball.pending_aerial_strike, Some(winner));
+        if lift < 0.6 {
+            assert!(ball.aerial_delivery.is_some(), "early contact at {lift} m");
+            assert!(ball.velocity.y > 1.2 && ball.velocity.z < -0.07);
+        } else {
+            assert!(ball.aerial_delivery.is_none());
+            assert!(ball.velocity.x > 0.1 && ball.velocity.y.abs() < 0.001);
+        }
+    }
+}
+
+#[test]
+fn the_winner_gets_one_takeoff_cue_before_the_cross_reaches_heading_height() {
+    let (mut field, mut context, winner) = delivery(4.0, 2.9);
+    tick(&mut field, &mut context);
+    assert_eq!(field.ball.pending_aerial_strike.take(), Some(winner));
+    assert!(field.ball.aerial_delivery.is_some());
+    tick(&mut field, &mut context);
+    assert!(field.ball.pending_aerial_strike.is_none());
+    assert!(field.ball.velocity.x.abs() < 0.001);
+}
+
+#[test]
 fn a_won_cross_within_a_heads_reach_reaches_him() {
     let (mut field, mut context, winner) = delivery(4.0, 2.0);
+    field.get_player_mut(winner).unwrap().height = 0.2;
     tick(&mut field, &mut context);
-    assert_eq!(
-        field.ball.pending_aerial_strike,
-        Some(winner),
-        "handed to his head"
-    );
+    assert_eq!(field.ball.pending_aerial_strike, Some(winner));
+    assert!(field.ball.aerial_delivery.is_none());
+    assert!(field.ball.velocity.x > 0.1);
 }
 
 #[test]
 fn a_won_cross_a_stride_and_a_half_away_is_not_headed_or_re_aimed() {
-    let (mut field, mut context, _) = delivery(12.0, 2.0);
+    let (mut field, mut context, winner) = delivery(12.0, 2.0);
+    field.get_player_mut(winner).unwrap().height = 0.2;
     tick(&mut field, &mut context);
-    assert!(
-        field.ball.pending_aerial_strike.is_none(),
-        "1.5 m is beyond a head"
-    );
     assert!(
         field.ball.aerial_delivery.is_some(),
         "still on its way to him"

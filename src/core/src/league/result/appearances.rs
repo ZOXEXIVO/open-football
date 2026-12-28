@@ -297,7 +297,7 @@ fn loan_fees_settle_from_the_contract_on_starts_and_cameos() {
         let mut world = Madrid::world();
         let date = world.date.date();
         let p = world.player_mut(Madrid::PLAYER).unwrap();
-        p.contract = Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+        p.contract = Some(PlayerClubContract::new(77_600, TestDate::on(2029, 6, 30)));
         if editor {
             TransferExecutor::editor_loan(&mut world, Madrid::PLAYER, 200, 1).unwrap();
         } else {
@@ -347,7 +347,7 @@ fn a_start_bonus_stays_separate_from_the_contract_fee_and_ends_at_its_limit() {
     let mut world = Madrid::world();
     let date = world.date.date();
     world.player_mut(Madrid::PLAYER).unwrap().contract =
-        Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+        Some(PlayerClubContract::new(77_600, TestDate::on(2029, 6, 30)));
     let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 1, 200, 0.0, 0, None);
     deal.is_loan = true;
     deal.personal_terms = Some(PersonalTermsOffer {
@@ -390,7 +390,7 @@ fn a_start_bonus_stays_separate_from_the_contract_fee_and_ends_at_its_limit() {
 fn a_domestic_league_appearance_settles_both_sides_of_a_foreign_loan_fee_once() {
     let mut world = Madrid::world_with_borrower(true);
     let p = world.player_mut(Madrid::PLAYER).unwrap();
-    p.contract = Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+    p.contract = Some(PlayerClubContract::new(77_600, TestDate::on(2029, 6, 30)));
     let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 2, 200, 0.0, 0, None);
     deal.is_loan = true;
     deal.personal_terms = Some(PersonalTermsOffer {
@@ -462,7 +462,7 @@ fn the_start_bonus_follows_the_borrowing_senior_side_only() {
     let mut world = Madrid::world();
     let date = world.date.date();
     world.player_mut(Madrid::PLAYER).unwrap().contract =
-        Some(PlayerClubContract::new(77_600, Madrid::date(30)));
+        Some(PlayerClubContract::new(77_600, TestDate::on(2029, 6, 30)));
     let mut deal = DeferredTransfer::unnegotiated(Madrid::PLAYER, 1, 100, 1, 200, 0.0, 0, None);
     deal.is_loan = true;
     deal.personal_terms = Some(PersonalTermsOffer {

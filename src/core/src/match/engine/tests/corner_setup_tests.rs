@@ -30,7 +30,7 @@ use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::{
     CornerShape, GameTickContext, MatchContext, MatchField, MatchPlayer, MatchPlayerCollection,
-    PassOriginRestart, PlayerSide, ResultMatchPositionData,
+    PassOriginRestart, PlayerSide, ResultMatchPositionData, StateProcessingContext,
 };
 use nalgebra::Vector3;
 
@@ -137,6 +137,26 @@ impl CornerMatch {
             .collect()
     }
 
+    fn attacking_corner(&self, side: PlayerSide) -> bool {
+        let tick = GameTickContext::new(&self.field, &self.context.players);
+        let player = self
+            .field
+            .players
+            .iter()
+            .find(|p| {
+                p.side == Some(side) && p.tactical_position.current_position.is_central_defender()
+            })
+            .unwrap();
+        StateProcessingContext {
+            in_state_time: 0,
+            player,
+            context: &self.context,
+            tick_context: &tick,
+        }
+        .ball()
+        .is_team_attacking_corner()
+    }
+
     /// Run the set-up out: the taker fetches the ball from the byline and
     /// carries it to the arc. Returns the ticks it took.
     ///
@@ -193,6 +213,58 @@ fn conceding_a_corner_brings_the_defence_back_into_its_own_box() {
         (3..=7).contains(&attackers),
         "the attacking box load should be a corner, not an evacuation: {attackers}"
     );
+}
+
+#[test]
+fn two_outfielders_are_goal_side_of_the_outlet_at_the_kick() {
+    let mut m = CornerMatch::new();
+    m.crowd_the_centre_circle();
+    m.concede_a_corner();
+    m.walk_the_corner_in();
+    let outfield = |side| {
+        m.field.players.iter().filter(move |p| {
+            p.side == Some(side)
+                && !p.off_pitch
+                && !p.tactical_position.current_position.is_goalkeeper()
+        })
+    };
+    let outlet = outfield(PlayerSide::Left)
+        .map(|p| p.position.x)
+        .fold(0.0, f32::max);
+    let cover = outfield(PlayerSide::Right)
+        .filter(|p| p.position.x > outlet)
+        .count();
+    assert_eq!(cover, 2, "outlet at {outlet} has {cover} players to beat");
+}
+
+#[test]
+fn a_caught_corner_does_not_send_the_keepers_centre_backs_forward() {
+    let mut m = CornerMatch::new();
+    m.crowd_the_centre_circle();
+    m.concede_a_corner();
+    assert!(m.attacking_corner(PlayerSide::Right));
+    assert!(!m.attacking_corner(PlayerSide::Left));
+    m.walk_the_corner_in();
+    let keeper = m
+        .field
+        .players
+        .iter()
+        .find(|p| {
+            p.side == Some(PlayerSide::Left) && p.tactical_position.current_position.is_goalkeeper()
+        })
+        .unwrap()
+        .id;
+    let ball = &mut m.field.ball;
+    ball.previous_owner = Some(ball.corner_shape.unwrap().taker_id);
+    ball.current_owner = None;
+    assert!(m.attacking_corner(PlayerSide::Right));
+    m.field.ball.current_owner = Some(keeper);
+    m.field.ball.held_in_hands = true;
+    assert!(!m.attacking_corner(PlayerSide::Right));
+    assert!(!m.attacking_corner(PlayerSide::Left));
+    m.field.ball.corner_shape = None;
+    assert_eq!(m.field.ball.pass_origin_restart, PassOriginRestart::Corner);
+    assert!(!m.attacking_corner(PlayerSide::Left));
 }
 
 #[test]

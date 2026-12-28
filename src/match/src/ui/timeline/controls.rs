@@ -120,6 +120,7 @@ struct RightPress {
 
 pub struct Controls {
     bar: Bar,
+    idle: f32,
     cursor: Option<Vec2>,
     captured: Option<(Action, Option<u64>)>,
     clicked: Option<Action>,
@@ -136,6 +137,7 @@ impl Default for Controls {
     fn default() -> Self {
         Self {
             bar: Bar::default(),
+            idle: 0.,
             cursor: None,
             captured: None,
             clicked: None,
@@ -153,6 +155,17 @@ impl Default for Controls {
 
 impl Controls {
     const CLICK_SLOP: f32 = 5.;
+    const HIDE_AFTER: f32 = 3.;
+    const FADE: f32 = 0.3;
+
+    /// Leave the picture clear during uninterrupted, real-time desktop play.
+    /// Keep the controls discoverable on devices without hover.
+    pub fn opacity(&self, config: &ViewerConfig, recording: &Recording) -> f32 {
+        if config.instrumented() || !recording.playback.playing || self.gesture.seen() {
+            return 1.;
+        }
+        (1. - (self.idle - Self::HIDE_AFTER) / Self::FADE).clamp(0., 1.)
+    }
 
     pub fn layout(&mut self, canvas: &mut Overlay, config: &ViewerConfig, captions: &Captions) {
         self.bar.fit(canvas, config, &captions.clock);
@@ -234,6 +247,19 @@ impl Controls {
         }
         let drive = self.gesture.drive(view.logical);
         view.steer(&input.keys, drive.push, drive.boost, delta);
+
+        let watching = input.events.is_empty()
+            && recording.playback.playing
+            && recording.playback.speed == 1.
+            && !view.lineup.on()
+            && !view.moved()
+            && self.captured.is_none()
+            && self.right.is_none()
+            && self.drag == 0
+            && self
+                .cursor
+                .is_none_or(|p| p.y < view.logical.y - Timeline::BAR_HEIGHT);
+        self.idle = if watching { self.idle + delta } else { 0. };
     }
 
     fn motion(&mut self, at: Vec2, view: &mut View) {

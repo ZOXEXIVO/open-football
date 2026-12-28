@@ -36,7 +36,9 @@ use serde::{Deserialize, Serialize};
 /// how each side was managed.
 /// v10 carries the continental round to kickoff and the fixture back with the result.
 /// v11 carries matchday assessments, coach intentions, played shirts and contested aerial duels.
-pub const PROTOCOL_VERSION: u32 = 11;
+/// v12 carries the playing sides, edition rules, coordinator seed, tie,
+/// venue, role intervals, discipline and the outcome of every shootout kick.
+pub const PROTOCOL_VERSION: u32 = 12;
 
 /// What the coordinator wants recorded, sent once per connection.
 ///

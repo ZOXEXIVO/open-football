@@ -16,7 +16,7 @@
             </div>
             <div class="fm-cup-hero-main">
                 {% if is_decided %}
-                <span class="fm-cup-hero-label">{{ i18n.t("champion") }}</span>
+                <span class="fm-cup-hero-label">{{ i18n.t(outcome_label) }}</span>
                 <span class="fm-cup-hero-name">
                     <a href="/{{ lang }}/teams/{{ champion_slug }}">{{ champion_name }}</a>
                 </span>

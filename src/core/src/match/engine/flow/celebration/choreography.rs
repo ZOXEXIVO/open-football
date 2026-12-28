@@ -140,7 +140,7 @@ impl GoalCelebration {
             .ball
             .in_net
             .filter(|state| !state.auto_goal)
-            .map(|state| state.scorer_id);
+            .and_then(|state| state.scorer_id);
 
         let chasing = Self::conceding_side_is_behind(field, context, conceding_side);
         let retriever_id = Self::pick_retriever(field, conceding_side, chasing);

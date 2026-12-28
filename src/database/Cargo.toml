@@ -5,7 +5,13 @@ authors.workspace = true
 edition.workspace = true
 
 [features]
-profile-census = []
+player-census = []
+match-stub = ["core/match-stub"]
+profile-simulation = ["core/profile-simulation"]
+
+[[example]]
+name = "profile-simulation"
+required-features = ["profile-simulation", "match-stub"]
 
 [dependencies]
 core = { path = "../core" }
@@ -16,6 +22,15 @@ rayon = "1.12"
 chrono = { version = "0.4.45", features = ["serde"] }
 flate2 = "1.1.11"
 log = "0.4.35"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt"] }
+
+[target.'cfg(target_os = "windows")'.dev-dependencies]
+mimalloc = "0.1"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+tikv-jemallocator = "0.8"
 
 [lints]
 workspace = true

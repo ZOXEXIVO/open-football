@@ -6,11 +6,19 @@ Owns calendar-year and season-phase resolution: which season and phase any given
 ## Requirements
 
 ### Requirement: Season phase governs training and rotation posture
-Every calendar date within a season SHALL resolve to exactly one season phase (off-season, pre-season, early season, mid-season, winter break, or run-in), each carrying its own condition-recovery multiplier, match-readiness gain, and competitive/rest-window classification.
+Each day SHALL have one applicable campaign phase with recovery, readiness and competitive or rest classification. A club SHALL use its own league windows, breaks and actual remaining commitments to determine preseason, early season, midseason, winter break, run-in and off-season. The global August identity SHALL remain available for global reporting.
 
 #### Scenario: Date falls in the winter break window
-- **WHEN** the current date is between December 20 and December 31
-- **THEN** the resolved phase reports faster condition recovery than a normal mid-season rest day and is classified as a non-competitive rest window
+- **WHEN** 20–31 December is a configured break and there is no intervening commitment
+- **THEN** the club uses its break recovery multiplier and a non-competitive classification
+
+#### Scenario: Same month and different seasons
+- **WHEN** a summer league is playing a June round while another team is preparing for an August opener
+- **THEN** the first club uses competitive workloads and the other follows its own preparation schedule
+
+#### Scenario: Cup final after league closure
+- **WHEN** the last league round has finished but a final remains
+- **THEN** preparation for the final takes precedence over off-season rest for the participants
 
 ### Requirement: Season identity resolves from an August-start year
 A season SHALL be identified by the calendar year in which it starts (August), so that any date from August of one year through July of the next resolves to the same season.

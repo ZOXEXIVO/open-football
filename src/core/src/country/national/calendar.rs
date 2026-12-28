@@ -77,6 +77,13 @@ impl InternationalWindow {
 }
 
 impl NationalTeam {
+    pub(crate) fn preparation_start(first_game: NaiveDate) -> NaiveDate {
+        let start =
+            NaiveDate::from_ymd_opt(first_game.year(), TOURNAMENT_WINDOW.0, TOURNAMENT_WINDOW.1)
+                .expect("valid tournament opening");
+        start.min(first_game)
+    }
+
     pub fn is_tournament_start(date: NaiveDate) -> bool {
         date.month() == TOURNAMENT_WINDOW.0 && date.day() == TOURNAMENT_WINDOW.1
     }

@@ -744,6 +744,7 @@ impl Calendar {
                 .collect()
         };
         TeamFixtureWindow {
+            phase: None,
             refreshed: Some(today),
             domestic: FixtureRun::dated(
                 &dates(&mut (1..=35)),

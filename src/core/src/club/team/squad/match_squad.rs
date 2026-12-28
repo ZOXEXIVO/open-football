@@ -3,12 +3,13 @@ use crate::club::staff::{
     CoachMatchSnapshot, CoachPlayerBond, CoachProfile, CoachStrategy, PlayerMatchIntent,
 };
 use crate::club::team::MatchdayLeadership;
+use crate::r#match::engine::officiating::restart_plan::{RestartDuty, RestartPlan};
+use crate::r#match::engine::player::PartnerHistory;
 use crate::r#match::squad::{CoachStrategyForSelection, PlayerSelectionResult, SelectionReading};
-use crate::r#match::{CoachCard, MatchPlayer, MatchSquad, SelectionContext, SquadSelector};
+use crate::r#match::{CoachCard, MatchSquad, SelectionContext, SquadSelector};
 use crate::{FormationFamiliarity, MatchTacticType, Player, Staff, Tactics, TacticsSelector, Team};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
-use std::cmp::Ordering;
 
 impl Team {
     /// Get match squad using rotation — prioritizes players who haven't played recently.
@@ -138,10 +139,18 @@ impl Team {
             date,
         );
         self.stamp_buy_in(&mut squad_result, reserves, head_coach, date);
-        self.stamp_partnerships(&mut squad_result);
+        self.stamp_partnerships(&mut squad_result, date);
         let familiarity = self.familiarity(final_tactics.tactic_type, &squad_result);
-        let penalty_taker_id = self.select_penalty_taker(&squad_result.main_squad);
-        let free_kick_taker_id = self.select_free_kick_taker(&squad_result.main_squad);
+        RestartPlan::rank(&mut squad_result.main_squad, &mut squad_result.substitutes);
+        let first = |duty| {
+            squad_result
+                .main_squad
+                .iter()
+                .min_by_key(|p| p.restarts.priority(duty))
+                .map(|p| p.id)
+        };
+        let penalty_taker_id = first(RestartDuty::Penalty);
+        let free_kick_taker_id = first(RestartDuty::Mid);
 
         MatchSquad {
             team_id: self.id,
@@ -183,6 +192,8 @@ impl Team {
                 .find(picked.id)
                 .or_else(|| reserves.iter().copied().find(|p| p.id == picked.id));
             if let Some(player) = player {
+                picked.restarts =
+                    RestartPlan::prepare(player, date, picked.kickoff_mind.self_belief);
                 picked.buy_in = CoachPlayerBond::build(player, coach, date).tactical_buy_in;
             }
         }
@@ -190,13 +201,64 @@ impl Team {
 
     /// The team-mates each man named has started alongside, from the
     /// side's record.
-    fn stamp_partnerships(&self, squad: &mut PlayerSelectionResult) {
+    fn stamp_partnerships(&self, squad: &mut PlayerSelectionResult, date: NaiveDate) {
+        let selected: Vec<_> = squad
+            .main_squad
+            .iter()
+            .chain(&squad.substitutes)
+            .filter_map(|p| self.players.find(p.id))
+            .collect();
         for picked in squad
             .main_squad
             .iter_mut()
             .chain(squad.substitutes.iter_mut())
         {
             picked.started_with = self.match_history.started_with(picked.id);
+            let Some(player) = self.players.find(picked.id) else {
+                continue;
+            };
+            picked.partners = selected
+                .iter()
+                .filter(|p| p.id != picked.id)
+                .map(|p| {
+                    let communication = player
+                        .languages
+                        .iter()
+                        .flat_map(|a| {
+                            p.languages
+                                .iter()
+                                .filter(move |b| a.language == b.language)
+                                .map(move |b| a.proficiency.min(b.proficiency))
+                        })
+                        .max()
+                        .unwrap_or_default();
+                    let sessions =
+                        player
+                            .training_history
+                            .session_reports()
+                            .rev()
+                            .take(16)
+                            .filter(|a| {
+                                (0..=42).contains(&(date - a.date).num_days())
+                                    && p.training_history.session_reports().rev().take(16).any(
+                                        |b| {
+                                            a.coach == b.coach
+                                                && a.date == b.date
+                                                && a.ordinal == b.ordinal
+                                                && a.place == b.place
+                                                && a.session == b.session
+                                        },
+                                    )
+                            })
+                            .count();
+                    PartnerHistory {
+                        id: p.id,
+                        shared: self.match_history.shared_roles(player.id, p.id),
+                        sessions: sessions as u8,
+                        communication: f32::from(communication) / 100.0,
+                    }
+                })
+                .collect();
         }
     }
 
@@ -207,7 +269,18 @@ impl Team {
         squad: &PlayerSelectionResult,
     ) -> FormationFamiliarity {
         let eleven: Vec<u32> = squad.main_squad.iter().map(|p| p.id).collect();
-        self.match_history.formation_familiarity(shape, &eleven)
+        let pupils = eleven
+            .iter()
+            .filter(|id| {
+                self.players.find(**id).is_some_and(|p| {
+                    p.mentoring_focus().is_some()
+                        && p.active_pair().is_some_and(|m| m.team == self.id)
+                })
+            })
+            .count();
+        let mut familiarity = self.match_history.formation_familiarity(shape, &eleven);
+        familiarity.apply_mentoring(shape, pupils);
+        familiarity
     }
 
     fn validate_squad_selection(&self, squad_result: &PlayerSelectionResult, tactics: &Tactics) {
@@ -258,39 +331,6 @@ impl Team {
     // which resolves the armband over the *selected* XI (honouring the
     // persistent club hierarchy on `Team.captain_id` / `vice_captain_id`)
     // rather than scanning the whole roster. See `squad_life/matchday_leadership.rs`.
-
-    /// Select penalty taker from the starting XI — the designated taker
-    /// has to actually be on the pitch at kickoff, not at home in the
-    /// stands. Ranked by penalty taking + composure.
-    fn select_penalty_taker(&self, main_squad: &[MatchPlayer]) -> Option<u32> {
-        main_squad
-            .iter()
-            .max_by(|a, b| {
-                let penalty_skill_a = a.skills.technical.penalty_taking + a.skills.mental.composure;
-                let penalty_skill_b = b.skills.technical.penalty_taking + b.skills.mental.composure;
-
-                penalty_skill_a
-                    .partial_cmp(&penalty_skill_b)
-                    .unwrap_or(Ordering::Equal)
-            })
-            .map(|p| p.id)
-    }
-
-    /// Select free-kick taker from the starting XI, ranked by free
-    /// kicks + technique.
-    fn select_free_kick_taker(&self, main_squad: &[MatchPlayer]) -> Option<u32> {
-        main_squad
-            .iter()
-            .max_by(|a, b| {
-                let fk_skill_a = a.skills.technical.free_kicks + a.skills.technical.technique;
-                let fk_skill_b = b.skills.technical.free_kicks + b.skills.technical.technique;
-
-                fk_skill_a
-                    .partial_cmp(&fk_skill_b)
-                    .unwrap_or(Ordering::Equal)
-            })
-            .map(|p| p.id)
-    }
 }
 
 /// Stateless namespace owning the [`CoachMatchSnapshot`] construction

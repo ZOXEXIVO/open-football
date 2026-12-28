@@ -133,14 +133,17 @@ impl BorrowerPlayingTime {
         {
             cache
                 .outsiders
-                .get_or_init(|| Box::new(cache.for_coach(team, climate, date, None)))
+                .get_or_init(|| Box::new(cache.for_coach(team, climate, date, None, true)))
                 .as_ref()
         } else {
             let fresh = ProjectionSquad::default();
-            individual =
-                incumbents
-                    .unwrap_or(&fresh)
-                    .for_coach(team, climate, date, Some(&candidate));
+            individual = incumbents.unwrap_or(&fresh).for_coach(
+                team,
+                climate,
+                date,
+                Some(&candidate),
+                programme.is_some(),
+            );
             &individual
         };
         shirts.project(
@@ -180,6 +183,7 @@ impl ProjectionSquad {
         climate: &ShareClimate,
         date: NaiveDate,
         except: Option<&ArrivalCandidate>,
+        fixtures: bool,
     ) -> BorrowerShirts {
         let squad: Vec<_> = team
             .players
@@ -212,6 +216,7 @@ impl ProjectionSquad {
             climate,
             date,
             except.map(|candidate| &candidate.roles),
+            fixtures,
         )
     }
 }
@@ -223,16 +228,20 @@ impl BorrowerShirts {
         climate: &ShareClimate,
         date: NaiveDate,
         roles: Option<&RoleLevels>,
+        fixtures: bool,
     ) -> Self {
-        let standard = SeniorStandard::projected(
-            team,
-            chart.shirts().iter().flat_map(|depth| {
-                depth
-                    .men
-                    .iter()
-                    .filter_map(move |&(id, _)| Some((depth.slot, depth.reading(id).for_shirt()?)))
-            }),
-        );
+        // A permanent role reads capacity over a term. Only a dated loan
+        // needs opponents for every shirt and the admission standard.
+        let standard = fixtures.then(|| {
+            SeniorStandard::projected(
+                team,
+                chart.shirts().iter().flat_map(|depth| {
+                    depth.men.iter().filter_map(move |&(id, _)| {
+                        Some((depth.slot, depth.reading(id).for_shirt()?))
+                    })
+                }),
+            )
+        });
         let shirts = chart
             .shirts()
             .iter()
@@ -244,7 +253,9 @@ impl BorrowerShirts {
                     .filter(|s| s.slot == depth.slot)
                     .count();
                 let mut shirt = ProjectedShirt::read(team, depth, slot, climate, date);
-                if !depth.slot.is_goalkeeper() {
+                if let Some(standard) = &standard
+                    && !depth.slot.is_goalkeeper()
+                {
                     shirt.standard = standard.at(depth.slot);
                     shirt.slots = chart
                         .shirts()
@@ -546,33 +557,23 @@ impl ProjectedShirt {
         let challenger = self.challenger(candidate, reading);
         let mut challenge = self.challenge(&candidate, profile, reading);
         let mut usage = ProjectedUse::default();
-        let mut last = None;
+        let eligible = candidate.access.eligibility(games);
+        let mut valid = 0..0;
+        let mut available = 0.0;
         for (index, game) in games.dates.iter().enumerate() {
             if !days.contains(&game.day)
-                || !candidate.access.eligible(games, game, index)
+                || !eligible(game, index)
                 || private_only && !candidate.access.supported(games.today, game.day)
             {
                 continue;
             }
-            let held = reserved
-                .iter()
-                .filter(|b| {
-                    b.days.contains(&game.day)
-                        && b.role.position == self.position
-                        && b.role.position_slot == self.slot
-                })
-                .map(|b| b.role.share)
-                .sum::<f32>();
-            let lineup = self.lineups.partition_point(|l| l.from_day <= game.day);
-            let available = match last {
-                Some((i, h, capacity)) if i == lineup && h == held => capacity,
-                _ => {
-                    let capacity =
-                        self.capacity(candidate, challenger, climate, lineup, held, keepers);
-                    last = Some((lineup, held, capacity));
-                    capacity
-                }
-            };
+            if !valid.contains(&game.day) {
+                let lineup = self.lineups.partition_point(|l| l.from_day <= game.day);
+                let change = self.lineups.get(lineup).map_or(days.end, |l| l.from_day);
+                let (held, until) = self.reserved_until(game.day, change, reserved);
+                available = self.capacity(candidate, challenger, climate, lineup, held, keepers);
+                valid = game.day..until;
+            }
             if available == 0.0 {
                 continue;
             }
@@ -971,24 +972,35 @@ impl ProjectedShirt {
         let mut from = days.start;
         let mut share = 0.0;
         while from < days.end {
-            let mut until = days.end;
-            let mut held = 0.0;
-            for booking in reserved
-                .iter()
-                .filter(|b| b.role.position == self.position && b.role.position_slot == self.slot)
-            {
-                if booking.days.contains(&from) {
-                    held += booking.role.share;
-                    until = until.min(booking.days.end);
-                } else if booking.days.start > from {
-                    until = until.min(booking.days.start);
-                }
-            }
+            let (held, until) = self.reserved_until(from, days.end, reserved);
             let available = self.share(candidate, challenger, climate, from..until, held, keepers);
             share += available * f32::from(until - from) / f32::from(days.end - days.start);
             from = until;
         }
         share
+    }
+
+    /// Capacity is constant until the next recovery, departure, or change
+    /// in an offer for this particular shirt. Admission still varies by game.
+    fn reserved_until(
+        &self,
+        from: u16,
+        mut until: u16,
+        reserved: &[ShirtReservation],
+    ) -> (f32, u16) {
+        let mut held = 0.0;
+        for booking in reserved
+            .iter()
+            .filter(|b| b.role.position == self.position && b.role.position_slot == self.slot)
+        {
+            if booking.days.contains(&from) {
+                held += booking.role.share;
+                until = until.min(booking.days.end);
+            } else if booking.days.start > from {
+                until = until.min(booking.days.start);
+            }
+        }
+        (held, until)
     }
 
     fn share(
@@ -1029,27 +1041,59 @@ impl RecoveredLineup {
         held: f32,
     ) -> f32 {
         let remaining = (1.0 - held - self.committed).max(0.0);
-        if self.men.is_empty() {
+        if self.men.is_empty() || remaining == 0.0 {
             return 1.0_f32.min(remaining);
         }
+        // The same club tries thousands of arrivals against these lineups.
+        // A normal depth chart fits on the stack, with no limit on squad size.
+        const INLINE: usize = 16;
+        let n = self.men.len() + 1;
+        let share = if n <= INLINE {
+            self.insert_challenger(
+                challenger,
+                climate,
+                keeper,
+                &mut [challenger; INLINE][..n],
+                &mut [0.0; INLINE][..n],
+                &mut [None; INLINE][..n],
+            )
+        } else {
+            self.insert_challenger(
+                challenger,
+                climate,
+                keeper,
+                &mut vec![challenger; n],
+                &mut vec![0.0; n],
+                &mut vec![None; n],
+            )
+        };
+        share.min(remaining)
+    }
+
+    fn insert_challenger(
+        &self,
+        challenger: ShirtCandidate,
+        climate: &ShareClimate,
+        keeper: bool,
+        men: &mut [ShirtCandidate],
+        shares: &mut [f32],
+        floors: &mut [Option<PlanFloor>],
+    ) -> f32 {
         let place = self
             .men
             .iter()
             .position(|m| m.standing < challenger.standing)
             .unwrap_or(self.men.len());
-        let mut men = Vec::with_capacity(self.men.len() + 1);
-        men.extend_from_slice(&self.men[..place]);
-        men.push(challenger);
-        men.extend_from_slice(&self.men[place..]);
-        let mut shares = ShirtShares::divide(climate, &men, keeper);
+        men[..place].copy_from_slice(&self.men[..place]);
+        men[place] = challenger;
+        men[place + 1..].copy_from_slice(&self.men[place..]);
+        ShirtShares::divide_into(climate, men, keeper, shares);
         if !self.floors.is_empty() {
-            let mut floors = Vec::with_capacity(self.floors.len() + 1);
-            floors.extend_from_slice(&self.floors[..place]);
-            floors.push(None);
-            floors.extend_from_slice(&self.floors[place..]);
-            PlanFloor::apply(&mut shares, &floors);
+            floors[..place].copy_from_slice(&self.floors[..place]);
+            floors[place + 1..].copy_from_slice(&self.floors[place..]);
+            PlanFloor::distribute(shares, floors, |_| {});
         }
-        shares[place].min(remaining)
+        shares[place]
     }
 }
 
@@ -1244,8 +1288,13 @@ mod tests {
         let mut regular = versatile(1);
         regular.is_force_match_selection = true;
         let team = TestTeam::new(1).players(vec![regular]).build();
-        let board =
-            ProjectionSquad::default().for_coach(&team, &ShareClimate::ONE_COMPETITION, date, None);
+        let board = ProjectionSquad::default().for_coach(
+            &team,
+            &ShareClimate::ONE_COMPETITION,
+            date,
+            None,
+            true,
+        );
         let assigned: Vec<_> = board
             .shirts
             .iter()
@@ -1402,7 +1451,7 @@ mod tests {
         };
         let team = TestTeam::new(1).players(vec![man(1)]).build();
         let climate = ShareClimate::ONE_COMPETITION;
-        let board = ProjectionSquad::default().for_coach(&team, &climate, date, None);
+        let board = ProjectionSquad::default().for_coach(&team, &climate, date, None, true);
         let mut recruit = ArrivalCandidate::observed(&man(2), date);
         recruit.evidence = None;
         recruit.level = 0;
@@ -1638,6 +1687,59 @@ mod tests {
         let long = project(300);
         assert_eq!(short.status, PlayerSquadStatus::MainBackupPlayer);
         assert!(short.share > long.share, "{short:?} versus {long:?}");
+    }
+
+    #[test]
+    fn challenger_shares_match_direct_insertion_across_the_stack_limit() {
+        let climate = ShareClimate::ONE_COMPETITION;
+        for count in [1, 4, 15, 16, 25] {
+            let lineup = RecoveredLineup {
+                from_day: 0,
+                men: (0..count)
+                    .map(|i| ShirtCandidate {
+                        standing: 140.0 - i as f32,
+                        belief: 0.3,
+                    })
+                    .collect(),
+                floors: (0..count)
+                    .map(|i| {
+                        (i == 0).then_some(PlanFloor {
+                            kind: PlanFloorKind::LoanAgreement,
+                            share: 0.35,
+                        })
+                    })
+                    .collect(),
+                committed: 0.35,
+                declared: [None; 3],
+                undeclared_gloves: 0.0,
+            };
+            for standing in [160.0, 140.0, 137.5, 95.0] {
+                let challenger = ShirtCandidate {
+                    standing,
+                    belief: 0.7,
+                };
+                let mut men = lineup.men.clone();
+                let mut floors = lineup.floors.clone();
+                let place = men.partition_point(|m| m.standing >= standing);
+                men.insert(place, challenger);
+                floors.insert(place, None);
+                for keeper in [false, true] {
+                    let mut shares = ShirtShares::divide(&climate, &men, keeper);
+                    PlanFloor::apply(&mut shares, &floors);
+                    let expected = shares[place].min(1.0 - 0.1 - lineup.committed);
+                    assert_eq!(
+                        lineup
+                            .available_share(challenger, &climate, keeper, 0.1)
+                            .to_bits(),
+                        expected.to_bits()
+                    );
+                    assert_eq!(
+                        lineup.available_share(challenger, &climate, keeper, 1.0),
+                        0.0
+                    );
+                }
+            }
+        }
     }
 
     #[test]

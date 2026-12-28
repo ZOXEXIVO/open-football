@@ -574,6 +574,10 @@ pub enum MatchTacticType {
 pub struct FormationFamiliarity([f32; FormationFamiliarity::SHAPES]);
 
 impl FormationFamiliarity {
+    pub(crate) fn apply_mentoring(&mut self, shape: MatchTacticType, pupils: usize) {
+        let v = &mut self.0[shape as usize];
+        *v += (1.0 - *v) * 0.01 * pupils.min(11) as f32;
+    }
     const SHAPES: usize = 14;
 
     /// A side that knows `shape` and nothing else.

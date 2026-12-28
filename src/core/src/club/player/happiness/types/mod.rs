@@ -227,13 +227,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "specialized payloads")]
+    #[cfg_attr(debug_assertions, should_panic(expected = "specialized payloads"))]
     fn add_event_with_double_specialized_payload_panics_in_debug() {
-        // The debug_assert in add_event_full fires when an emit site
-        // attaches two specialized payloads. Tests run with
-        // debug_assertions enabled, so this should panic. In release
-        // builds the event is still recorded (best-effort), but the
-        // mutually-exclusive contract is enforced under tests.
+        // Only debug builds count the payloads in add_event_full.
+        // Release builds still record the event.
         let mut h = PlayerHappiness::new();
         let bad_ctx = HappinessEventContext::new(
             HappinessEventCause::Other,
@@ -248,6 +245,11 @@ mod tests {
             RegulationSlotKind::Other,
         ));
         h.add_event_with_context(HappinessEventType::PlayerOfTheMonth, 5.0, None, bad_ctx);
+        assert_eq!(h.recent_events.len(), 1);
+        assert_eq!(
+            h.recent_events[0].event_type,
+            HappinessEventType::PlayerOfTheMonth
+        );
     }
 
     #[test]

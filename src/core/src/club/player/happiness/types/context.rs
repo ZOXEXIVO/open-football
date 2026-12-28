@@ -11,6 +11,7 @@ use super::{
     TrophyEventContext,
 };
 use crate::ChangeType;
+use crate::continent::ContinentalEntry;
 
 /// Severity tier derived from applied magnitude. Renderers and tests treat
 /// these as ordinal — Minor < Moderate < Serious < Major.
@@ -494,6 +495,7 @@ impl HappinessEventFollowUp {
 /// every possible loan, trophy, selection and contract on every row.
 #[derive(Debug, Clone)]
 pub struct HappinessEventContext {
+    pub continental_entry: Option<Box<ContinentalEntry>>,
     pub cause: HappinessEventCause,
     pub severity: HappinessEventSeverity,
     pub scope: HappinessEventScope,
@@ -657,6 +659,7 @@ impl HappinessEventContext {
             severity,
             scope,
             relationship_level_before: None,
+            continental_entry: None,
             relationship_level_after: None,
             relationship_trust: None,
             relationship_friendship: None,

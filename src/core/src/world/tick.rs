@@ -35,7 +35,6 @@ pub use panic::ContinentPanicMetrics;
 pub use result::SimulationResult;
 
 use crate::config::SimulatorConfig;
-use crate::utils::PerformanceProfiler;
 use crate::world::SimulatorData;
 use phase::{Epilogue, Honours, MatchdayPhase, PeriodicPasses, Prologue, WorldPass};
 
@@ -53,7 +52,6 @@ impl FootballSimulator {
         data: &mut SimulatorData,
         config: &SimulatorConfig,
     ) -> SimulationResult {
-        PerformanceProfiler::init_from_env();
         let mut result = SimulationResult::new();
 
         let ctx = Prologue::run(data, &mut result);
@@ -65,7 +63,7 @@ impl FootballSimulator {
 
         PeriodicPasses::run(data, matchday, &mut result);
         PhaseObserver::notify("periodic", data);
-        WorldPass::run(data, &result.match_results);
+        WorldPass::run(data, &mut result.match_results);
         PhaseObserver::notify("world", data);
         Epilogue::run(data, config);
         PhaseObserver::notify("epilogue", data);

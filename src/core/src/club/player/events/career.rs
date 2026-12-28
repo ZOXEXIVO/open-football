@@ -12,6 +12,7 @@ use chrono::NaiveDate;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::mind::{ActorRef, EpisodeKind};
 use crate::club::player::player::Player;
+use crate::continent::{CompetitionTier, ContinentalEntry};
 use crate::{
     ContractEventContext, ContractEventEvidence, ContractEventKind, HappinessEventCause,
     HappinessEventContext, HappinessEventScope, HappinessEventSeverity, HappinessEventType, Person,
@@ -54,6 +55,7 @@ pub enum AwardReputationKind {
     /// monthly recognitions: a real silverware medal, shared by the XI that
     /// made it happen.
     DomesticCupWinner,
+    ContinentalCupWinner,
 }
 
 impl AwardReputationKind {
@@ -81,6 +83,7 @@ impl AwardReputationKind {
             Self::ContinentalPlayerOfYear => (500, 500, 250),
             Self::WorldPlayerOfYear => (900, 900, 500),
             Self::DomesticCupWinner => (180, 150, 45),
+            Self::ContinentalCupWinner => (240, 200, 120),
         }
     }
 
@@ -207,6 +210,7 @@ pub struct PlayerAwardsCount {
     /// Lifetime count of domestic cup winner medals (FA Cup, Copa del Rey,
     /// …). Bumped once per cup edition by the cup-winner award pipeline.
     pub domestic_cup_winner: u16,
+    pub continental_cup_winner: u16,
     /// Chronological log of every award, capped at [`TIMELINE_MAX`].
     /// Read by the web layer to chart awards by year / month.
     pub timeline: Vec<AwardTimelineEntry>,
@@ -237,6 +241,7 @@ impl PlayerAwardsCount {
             + self.continental_player_of_year as u32
             + self.world_player_of_year as u32
             + self.domestic_cup_winner as u32
+            + self.continental_cup_winner as u32
     }
 
     fn bump(&mut self, kind: AwardReputationKind, date: NaiveDate, league_id: Option<u32>) {
@@ -259,6 +264,7 @@ impl PlayerAwardsCount {
             AwardReputationKind::ContinentalPlayerOfYear => &mut self.continental_player_of_year,
             AwardReputationKind::WorldPlayerOfYear => &mut self.world_player_of_year,
             AwardReputationKind::DomesticCupWinner => &mut self.domestic_cup_winner,
+            AwardReputationKind::ContinentalCupWinner => &mut self.continental_cup_winner,
         };
         *slot = slot.saturating_add(1);
 
@@ -726,6 +732,27 @@ impl Player {
         let mag = base * participation * personality * role * prestige.max(0.0);
         self.happiness
             .add_event_with_cooldown(event, mag, cooldown_days)
+    }
+
+    pub(crate) fn on_confirmed_entry(&mut self, entry: &ContinentalEntry, date: NaiveDate) {
+        let copa = entry.tier == CompetitionTier::CopaLibertadores;
+        let event = if copa {
+            HappinessEventType::QualifiedForLibertadores
+        } else {
+            HappinessEventType::QualifiedForEurope
+        };
+        let magnitude = HappinessConfig::default().catalog.magnitude(event.clone())
+            * self.team_event_personality_factor(&event, self.age(date))
+            * entry.tier.table_weight();
+        let mut context = HappinessEventContext::new(
+            HappinessEventCause::Other,
+            HappinessEventSeverity::from_magnitude(magnitude),
+            HappinessEventScope::DressingRoom,
+        );
+        context.continental_entry = Some(Box::new(entry.clone()));
+        self.happiness
+            .add_event_with_context(event, magnitude, None, context);
+        self.on_continental_qualification_satisfaction(copa);
     }
 
     /// Trophy emit path that carries a [`TrophyEventContext`] describing

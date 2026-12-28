@@ -1,3 +1,4 @@
+mod ranking;
 pub mod result;
 pub mod table;
 

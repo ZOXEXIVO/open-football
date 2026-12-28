@@ -3,6 +3,7 @@ use crate::club::board::{
     ClubVision, FinancialStance, SigningPreference, VisionPlayingStyle, VisionYouthFocus,
 };
 use crate::club::player::builder::PlayerBuilder;
+use crate::club::player::statistics::TestDisplay;
 use crate::shared::fullname::FullName;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::offer::{PromisedSquadStatus, TransferClause, TransferOffer};
@@ -62,6 +63,7 @@ impl Fx {
             .build()
             .unwrap();
         p.contract = contract_expiry.map(|exp| PlayerClubContract::new(50_000, exp));
+        TestDisplay::at_level(&mut p, Self::d(2026, 7, 1), current_ability);
         p
     }
 

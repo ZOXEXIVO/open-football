@@ -53,7 +53,10 @@ impl MatchPlayEnginePool {
     /// offers the work to the dispatcher. On `Ok` the dispatcher fully
     /// claims the batch (no local execution); on `Err` it hands the
     /// input back and the pool runs the local rayon path.
-    pub fn play(&self, matches: Vec<Match>) -> Vec<MatchResult> {
+    pub fn play(&self, mut matches: Vec<Match>) -> Vec<MatchResult> {
+        for game in &mut matches {
+            game.fixture.pin_execution();
+        }
         let matches = match MatchDispatcherRegistry::try_get() {
             Some(dispatcher) => match dispatcher.dispatch_league(matches) {
                 Ok(results) => return results,
@@ -67,7 +70,10 @@ impl MatchPlayEnginePool {
     /// Play raw squad-vs-squad matches — the national-team fixtures, the
     /// one match kind that never becomes a `Match` — each as its fixture
     /// says: format, weather, crowd and referee.
-    pub fn play_squads(&self, matches: Vec<SquadFixture>) -> Vec<(usize, MatchResultRaw)> {
+    pub fn play_squads(&self, mut matches: Vec<SquadFixture>) -> Vec<(usize, MatchResultRaw)> {
+        for (_, _, _, fixture) in &mut matches {
+            fixture.pin_execution();
+        }
         let matches = match MatchDispatcherRegistry::try_get() {
             Some(dispatcher) => match dispatcher.dispatch_squads(matches) {
                 Ok(results) => return results,

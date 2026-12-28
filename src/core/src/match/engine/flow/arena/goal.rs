@@ -1,5 +1,6 @@
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::ball::events::GoalSide;
+use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::flow::field::ResetReason;
 use crate::r#match::engine::kickoff_shape::KickoffShape;
 use crate::r#match::field::MatchField;
@@ -23,7 +24,7 @@ impl From<&MatchFieldSize> for GoalPosition {
         let left_goal = Vector3::new(0.0, value.height as f32 / 2.0, 0.0);
 
         // Right goal at x = length, centered on width
-        let right_goal = Vector3::new(value.width as f32, (value.height / 2usize) as f32, 0.0);
+        let right_goal = Vector3::new(value.width as f32, value.height as f32 / 2.0, 0.0);
 
         GoalPosition {
             left: left_goal,
@@ -33,36 +34,25 @@ impl From<&MatchFieldSize> for GoalPosition {
 }
 
 impl GoalPosition {
-    pub fn is_goal(&self, ball_position: Vector3<f32>) -> Option<GoalSide> {
-        if ball_position.z > GOAL_HEIGHT {
-            return None;
+    /// A ball touching the line is still in play.
+    pub fn endline(&self, x: f32) -> Option<GoalSide> {
+        if x < self.left.x - GoalFrame::BALL_RADIUS_UNITS {
+            Some(GoalSide::Home)
+        } else if x > self.right.x + GoalFrame::BALL_RADIUS_UNITS {
+            Some(GoalSide::Away)
+        } else {
+            None
         }
-        self.check_goal_line(ball_position)
     }
 
-    /// Check if ball crossed the goal line within goal width but ABOVE the crossbar.
-    /// Returns which side the ball went over (goal kick for the defending team).
-    pub fn is_over_goal(&self, ball_position: Vector3<f32>) -> Option<GoalSide> {
-        if ball_position.z <= GOAL_HEIGHT {
-            return None;
-        }
-        self.check_goal_line(ball_position)
+    pub fn is_goal(&self, ball: Vector3<f32>) -> Option<GoalSide> {
+        let side = self.endline(ball.x)?;
+        GoalFrame::holds(ball.y - self.left.y, ball.z).then_some(side)
     }
 
-    fn check_goal_line(&self, ball_position: Vector3<f32>) -> Option<GoalSide> {
-        if ball_position.x <= self.left.x
-            && (self.left.y - GOAL_WIDTH..=self.left.y + GOAL_WIDTH).contains(&ball_position.y)
-        {
-            return Some(GoalSide::Home);
-        }
-
-        if ball_position.x >= self.right.x
-            && (self.right.y - GOAL_WIDTH..=self.right.y + GOAL_WIDTH).contains(&ball_position.y)
-        {
-            return Some(GoalSide::Away);
-        }
-
-        None
+    pub fn is_over_goal(&self, ball: Vector3<f32>) -> Option<GoalSide> {
+        let side = self.endline(ball.x)?;
+        (ball.z > GOAL_HEIGHT && (ball.y - self.left.y).abs() <= GOAL_WIDTH).then_some(side)
     }
 }
 

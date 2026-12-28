@@ -14,6 +14,7 @@ use crate::academy::ClubAcademy;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::statistics::LoanReturnCause;
 use crate::competitions::global::GlobalCompetitionFixture;
+use crate::competitions::rules::FootballRules;
 use crate::continent::Continent;
 use crate::continent::national::{NationalCompetitionPhase, NationalTeamCompetitions};
 use crate::league::LeagueCollection;
@@ -313,6 +314,7 @@ fn synth_match_result(home_score: u8, away_score: u8, scorer_id: Option<u32>) ->
         standard_of_football: 0.6630,
         penalty_saves: Vec::new(),
         penalty_misses: Vec::new(),
+        participation: Default::default(),
     }
 }
 
@@ -474,6 +476,8 @@ fn global_tournament_result_updates_caps_schedule_and_match_result() {
     }
 
     let fixture = GlobalCompetitionFixture {
+        home_entitled: false,
+        level: NationalTeamLevel::Senior,
         home_country_id: 1,
         away_country_id: 2,
         tournament_idx: 0,
@@ -674,7 +678,12 @@ fn simulate_world_national_competitions_empty_day_is_noop() {
     let country_a = make_country(1, 1, "Brazil", Vec::new(), 8000);
     let mut continents = vec![make_continent(1, vec![country_a])];
 
-    let results = WorldNationalCompetitions::simulate(&mut continents, d(2026, 4, 1));
+    let results = WorldNationalCompetitions::simulate(
+        &mut continents,
+        d(2026, 4, 1),
+        &[],
+        &FootballRules::default(),
+    );
     assert!(results.is_empty());
 }
 
@@ -1101,6 +1110,444 @@ fn a_called_up_player_is_away_for_the_whole_window() {
     }
 }
 
+mod campaigns {
+    use super::*;
+    use crate::club::player::events::match_exertion::MatchWork;
+    use crate::competitions::GlobalCompetitions;
+    use crate::competitions::rules::{NationalRules, ProfileSource};
+    use crate::continent::national::finals_tests::{finals, play_groups};
+    use crate::continent::national::schedule::NationalBookings;
+    use crate::league::SeasonPhase;
+    use crate::r#match::engine::player::injury::InjuryGrade;
+    use crate::r#match::engine::result::participation::RoleStint;
+    use crate::r#match::engine::result::{ExitReason, PlayerMatchPhysicalSnapshot};
+    use crate::{HappinessEventType, SimulatorData};
+    use std::sync::Arc;
+
+    fn world(players: Vec<Player>) -> SimulatorData {
+        let home = make_country(1, 1, "Home", vec![], 5000);
+        let abroad = make_country(2, 2, "Away", vec![make_club(2, players)], 8500);
+        SimulatorData::new(
+            d(2026, 6, 10).and_hms_opt(0, 0, 0).unwrap(),
+            vec![
+                make_continent(1, vec![home]),
+                make_continent(2, vec![abroad]),
+            ],
+            GlobalCompetitions::new(Vec::new()),
+        )
+    }
+
+    fn squad(data: &SimulatorData) -> &[Player] {
+        &data.continents[1].countries[0].clubs[0].teams.teams[0]
+            .players
+            .players
+    }
+
+    fn fixture(level: NationalTeamLevel) -> GlobalCompetitionFixture {
+        GlobalCompetitionFixture {
+            home_entitled: false,
+            level,
+            home_country_id: 1,
+            away_country_id: 2,
+            tournament_idx: 0,
+            phase: NationalCompetitionPhase::Knockout,
+            group_idx: 0,
+            fixture_idx: 0,
+        }
+    }
+
+    #[test]
+    fn finals_duty_follows_the_cohort_and_the_actual_qualified_side() {
+        let player = |id, country, year| {
+            make_player_aged(id, country, PlayerPositionType::Goalkeeper, year, 160)
+        };
+        let mut eligible = player(101, 1, 2004);
+        eligible.player_attributes.is_banned = true;
+        let mut older = player(102, 1, 2002);
+        older.birth_date = d(2002, 12, 31);
+        let mut retired = player(103, 1, 2006);
+        retired.international_retired = true;
+        let outsider = player(104, 2, 2006);
+        let mut data = world(vec![eligible, older, retired, outsider]);
+        data.process_world_national_team_callups();
+        assert!(
+            squad(&data)
+                .iter()
+                .all(|p| !p.statuses.is_on_international_duty())
+        );
+        let mut edition = finals(NationalTeamLevel::Under21, 4, 0);
+        edition.qualified_teams[1] = 50;
+        edition.advance_finals(&NationalBookings::default());
+        Arc::make_mut(&mut data.football_rules)
+            .national_profiles
+            .push(NationalRules {
+                config: edition.config.clone(),
+                source: ProfileSource::Generated,
+                from_year: 2020,
+                hosts_by_year: Default::default(),
+                guests: Vec::new(),
+                intercontinental: Vec::new(),
+                playoff_places: 0,
+            });
+        data.continents[0]
+            .national_team_competitions
+            .competitions
+            .push(edition);
+        data.process_world_national_team_callups();
+        data.process_world_national_team_callups();
+        assert!(squad(&data)[0].statuses.has(PlayerStatusType::IntU21));
+        assert!(squad(&data)[0].player_attributes.is_banned);
+        assert!(
+            squad(&data)
+                .iter()
+                .all(|p| !p.statuses.has(PlayerStatusType::Int))
+        );
+        assert!(
+            squad(&data)[1..]
+                .iter()
+                .all(|p| !p.statuses.is_on_international_duty())
+        );
+        assert!(
+            data.continents[1].countries[0]
+                .u21_national_team
+                .squad
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn eligibility_outside_a_cohort_follows_the_birthday() {
+        let player = make_player_aged(101, 1, PlayerPositionType::Goalkeeper, 2004, 160);
+        let data = world(vec![player]);
+        let eligible = |day| {
+            NationalTeam::collect_all_candidates_by_country_with_policy(
+                &data.continents,
+                day,
+                &NationalSelectionPolicy::under21(),
+            )
+            .contains_key(&1)
+        };
+        assert!(eligible(d(2026, 4, 30)));
+        assert!(!eligible(d(2026, 5, 1)));
+    }
+
+    #[test]
+    fn elimination_releases_losers_and_awards_follow_the_registered_finalists_once() {
+        let home = make_player(101, 1, PlayerPositionType::Striker);
+        let away = make_player(202, 2, PlayerPositionType::Striker);
+        let eliminated = make_player(303, 32, PlayerPositionType::Striker);
+        let mut data = world(vec![home, away, eliminated]);
+        data.continents[0]
+            .countries
+            .push(make_country(32, 1, "Group Exit", vec![], 5000));
+        let mut edition = finals(NationalTeamLevel::Senior, 8, 0);
+        edition.advance_finals(&NationalBookings::default());
+        data.global_competitions.tournaments.push(edition);
+        data.process_world_national_team_callups();
+        assert!(
+            squad(&data)
+                .iter()
+                .all(|p| p.statuses.has(PlayerStatusType::Int))
+        );
+        play_groups(&mut data.global_competitions.tournaments[0]);
+        data.process_world_national_team_release();
+        assert!(!squad(&data)[2].statuses.is_on_international_duty());
+        assert!(
+            squad(&data)[..2]
+                .iter()
+                .all(|p| p.statuses.has(PlayerStatusType::Int))
+        );
+        for round in 0..4 {
+            let tournament = &mut data.global_competitions.tournaments[0];
+            for index in 0..tournament.knockout[round].fixtures.len() {
+                let game = &tournament.knockout[round].fixtures[index];
+                let home_wins = game.home_country_id < game.away_country_id;
+                tournament.record_knockout_result(
+                    round,
+                    index,
+                    u8::from(home_wins),
+                    u8::from(!home_wins),
+                    None,
+                );
+            }
+            tournament.advance_finals(&NationalBookings::default());
+            if round < 3 {
+                data.process_world_national_team_release();
+            }
+        }
+        let tournament = &data.global_competitions.tournaments[0];
+        let (winner, loser) = tournament.finalists().unwrap();
+        assert_eq!((winner, loser), (1, 2));
+        let date = tournament.knockout.last().unwrap().fixtures[0].date;
+        let fixture = fixture(NationalTeamLevel::Senior);
+        let raw = synth_match_result(1, 0, Some(101));
+        GlobalTournamentMatch::apply(
+            &mut data.continents,
+            &fixture,
+            &raw,
+            date,
+            "WC",
+            "World Cup",
+        );
+        let winner_rating = data.continents[0].countries[0].national_team.elo_rating;
+        // Replacement call-ups and a late delivery do not change who won the final.
+        data.continents[0].countries[0].national_team.squad.clear();
+        data.continents[1].countries[0].national_team.squad.clear();
+        data.process_world_national_team_release();
+        GlobalTournamentMatch::apply(
+            &mut data.continents,
+            &fixture,
+            &raw,
+            date,
+            "WC",
+            "World Cup",
+        );
+        data.process_world_national_team_release();
+        assert_eq!(squad(&data)[0].player_attributes.international_apps, 1);
+        assert!(squad(&data)[0].mind.career.international.champion.is_some());
+        assert!(
+            squad(&data)[0]
+                .mind
+                .career
+                .international
+                .eliminated
+                .is_none()
+        );
+        assert!(
+            squad(&data)[1]
+                .mind
+                .career
+                .international
+                .eliminated
+                .is_some()
+        );
+        assert_eq!(
+            data.continents[0].countries[0].national_team.elo_rating,
+            winner_rating
+        );
+        assert_eq!(
+            data.continents[0].countries[0].national_team.schedule.len(),
+            1
+        );
+        assert!(
+            squad(&data)
+                .iter()
+                .all(|p| !p.statuses.is_on_international_duty())
+        );
+        let count = |player: &Player, event| {
+            player
+                .happiness
+                .recent_events
+                .iter()
+                .filter(|e| e.event_type == event)
+                .count()
+        };
+        assert_eq!(
+            count(&squad(&data)[0], HappinessEventType::NationalTeamTriumph),
+            1
+        );
+        assert_eq!(
+            count(&squad(&data)[1], HappinessEventType::NationalTeamHeartbreak),
+            1
+        );
+        assert_eq!(
+            count(&squad(&data)[2], HappinessEventType::NationalTeamTriumph),
+            0
+        );
+    }
+
+    #[test]
+    fn replayed_u21_upset_keeps_the_senior_record_untouched() {
+        let mut data = world(vec![make_player(101, 1, PlayerPositionType::Striker)]);
+        let level = NationalTeamLevel::Under21;
+        let fixture = fixture(level);
+        let raw = synth_match_result(1, 0, Some(101));
+        data.continents[0].countries[0].u21_national_team.elo_rating = 1200;
+        data.continents[1].countries[0].u21_national_team.elo_rating = 1800;
+        let mut home = data.continents[0].countries[0].u21_national_team.clone();
+        let mut away = data.continents[1].countries[0].u21_national_team.clone();
+        home.update_elo(1, 0, 1800);
+        away.update_elo(0, 1, 1200);
+        let senior = data.continents[0].countries[0].national_team.elo_rating;
+        for _ in 0..2 {
+            let result = GlobalTournamentMatch::apply(
+                &mut data.continents,
+                &fixture,
+                &raw,
+                d(2026, 6, 23),
+                "U21",
+                "U21 Finals",
+            );
+            assert_eq!(NationalTeamLevel::of_match_id(&result.id), level);
+        }
+        for (continent, expected) in data.continents.iter().zip([home, away]) {
+            let country = &continent.countries[0];
+            assert_eq!(country.u21_national_team.elo_rating, expected.elo_rating);
+            assert_eq!(country.u21_national_team.schedule.len(), 1);
+            assert!(country.national_team.schedule.is_empty());
+        }
+        assert_eq!(
+            data.continents[0].countries[0].national_team.elo_rating,
+            senior
+        );
+        let p = &squad(&data)[0];
+        assert_eq!(p.player_attributes.international_apps, 0);
+        assert_eq!(p.player_attributes.under_21_international_apps, 1);
+        assert_eq!(p.player_attributes.under_21_international_goals, 1);
+        assert_eq!(p.load.minutes_last_30, 0.0);
+        assert_eq!(p.load.development_minutes_last_30, 90.0);
+    }
+
+    #[test]
+    fn international_extra_time_and_injury_follow_the_player_across_clubs_and_release() {
+        let mut player = make_player(101, 1, PlayerPositionType::Striker);
+        player.skills.physical.match_readiness = 3.0;
+        let unused = make_player(102, 1, PlayerPositionType::Goalkeeper);
+        let mut data = world(vec![player, unused]);
+        let fixture = fixture(NationalTeamLevel::Senior);
+        let mut raw = synth_match_result(1, 0, Some(101));
+        raw.left_team_players.substitutes.push(102);
+        raw.player_stats.get_mut(&101).unwrap().minutes_played = 120;
+        raw.physical_snapshots.insert(
+            101,
+            PlayerMatchPhysicalSnapshot {
+                player_id: 101,
+                minutes_played: 120.0,
+                starting_condition: 10000,
+                final_match_energy: 1900,
+                high_intensity_load_hint: 0.4,
+                injury: Some(InjuryGrade::Serious),
+            },
+        );
+        let date = d(2026, 7, 1);
+        for _ in 0..2 {
+            GlobalTournamentMatch::apply(
+                &mut data.continents,
+                &fixture,
+                &raw,
+                date,
+                "WC",
+                "World Cup",
+            );
+        }
+        assert_eq!(squad(&data)[1].load.physical_load_7, 0.0);
+        assert_eq!(squad(&data)[1].player_attributes.international_apps, 0);
+        let mut player = data.continents[1].countries[0].clubs[0].teams.teams[0]
+            .players
+            .players
+            .remove(0);
+        let before = player.load;
+        player.apply_match_exposure(
+            &raw,
+            1,
+            true,
+            date,
+            "int-20260701-1-2",
+            MatchWork::Competitive,
+        );
+        assert_eq!(player.load, before);
+        assert_eq!(player.load.minutes_last_7, 120.0);
+        assert_eq!(player.load.last_match_date, Some(date));
+        assert!(player.player_attributes.is_injured);
+        assert!(player.skills.physical.match_readiness > 3.0);
+        assert_eq!(player.player_attributes.injury_count, 1);
+        assert_eq!(player.player_attributes.international_apps, 1);
+        assert_eq!(player.player_attributes.international_goals, 1);
+        assert_eq!(player.statistics.played, 25);
+        assert_eq!(
+            player
+                .happiness
+                .recent_events
+                .iter()
+                .filter(|e| e.event_type == HappinessEventType::NationalTeamDebut)
+                .count(),
+            1
+        );
+        let injury = player.player_attributes.injury_days_remaining;
+        player.recover_unattached(date);
+        assert_eq!(player.player_attributes.injury_days_remaining, injury);
+        let tomorrow = date.succ_opt().unwrap();
+        player.statuses.add(date, PlayerStatusType::Int);
+        player.recover_unattached(tomorrow);
+        let condition = player.player_attributes.condition;
+        let readiness = player.skills.physical.match_readiness;
+        player.recover_for_phase(tomorrow, SeasonPhase::PreSeason);
+        player.process_match_readiness_decay(tomorrow);
+        player.on_offseason_camp_day(1.0);
+        player.recover_unattached(tomorrow);
+        assert_eq!(player.player_attributes.injury_days_remaining, injury - 1);
+        assert_eq!(player.player_attributes.condition, condition);
+        assert_eq!(player.player_attributes.days_since_last_match, 1);
+        assert_eq!(player.skills.physical.match_readiness, readiness);
+        assert!(player.statuses.has(PlayerStatusType::Int));
+        assert_eq!(player.load.last_match_date, Some(date));
+    }
+
+    #[test]
+    fn preseason_requires_attendance_and_signing_does_not_repeat_recovery() {
+        use crate::club::player::training::result::PlayerTrainingResult;
+        for status in [PlayerStatusType::Int, PlayerStatusType::IntU21] {
+            let today = d(2026, 7, 2);
+            let yesterday = today.pred_opt().unwrap();
+            let mut player = make_player(101, 1, PlayerPositionType::Goalkeeper);
+            player.player_attributes.condition = 6000;
+            player.load.last_match_date = Some(yesterday);
+            player.statuses.add(yesterday, status);
+            player.skills.physical.match_readiness = 4.0;
+            let mut training = PlayerTrainingResult::empty(101);
+            training.effects.readiness_change = 4.0;
+            training.effects.physical_load_units = 10.0;
+            training.apply_to_player(&mut player, today);
+            player.on_offseason_camp_day(1.0);
+            assert_eq!(player.skills.physical.match_readiness, 4.0);
+            assert_eq!(player.load.physical_load_7, 0.0);
+            player.recover_unattached(today);
+            let recovered = player.player_attributes.condition;
+            player.reset_on_club_change();
+            player.recover_for_phase(today, SeasonPhase::PreSeason);
+            assert!(player.statuses.has(status));
+            assert_eq!(player.load.last_match_date, Some(yesterday));
+            assert_eq!(player.player_attributes.days_since_last_match, 1);
+            assert_eq!(player.player_attributes.condition, recovered);
+            player.statuses.remove(status);
+            player.on_offseason_camp_day(1.0);
+            assert!(player.skills.physical.match_readiness > 4.0);
+        }
+    }
+
+    #[test]
+    fn a_dismissed_youth_uses_the_stint_clock_and_a_friendly_its_own_window() {
+        let mut p = make_player(101, 1, PlayerPositionType::Striker);
+        let day = d(2026, 7, 2);
+        let mut raw = synth_match_result(1, 0, Some(101));
+        raw.participation.stints.push(RoleStint {
+            player_id: 101,
+            team_id: 10,
+            position: PlayerPositionType::Striker,
+            from_ms: 0,
+            to_ms: 37 * 60_000 + 30_000,
+            exit: ExitReason::Dismissal,
+        });
+        for _ in 0..2 {
+            p.apply_match_exposure(&raw, 10, true, day, "league-u21", MatchWork::Development);
+        }
+        assert!(p.load.physical_load_7 > 0.0);
+        assert_eq!(p.load.development_minutes_last_30, 37.5);
+        assert_eq!(p.load.minutes_last_30, 0.0);
+        assert_eq!(p.load.friendly_minutes_last_30, 0.0);
+        p.apply_match_exposure(
+            &raw,
+            10,
+            true,
+            day.succ_opt().unwrap(),
+            "friendly",
+            MatchWork::Friendly,
+        );
+        assert_eq!(p.load.friendly_minutes_last_30, 37.5);
+        assert_eq!(p.load.minutes_last_30, 0.0);
+    }
+}
+
 mod objectives {
     use super::*;
     use crate::HappinessEventType;
@@ -1205,6 +1652,31 @@ mod objectives {
             Selection::value(&recent, today, role) > Selection::value(&recent, selection, role)
         );
         assert_eq!(world.first_caps(), 0);
+    }
+
+    #[test]
+    fn a_loan_recall_as_an_unused_player_does_not_create_a_tournament_cap() {
+        use crate::PlayerClubContract;
+        let mut world = Selection::new();
+        let today = d(2027, 10, 4);
+        world.select(d(2027, 8, 30), 101);
+        world.cap(d(2027, 9, 3), NationalTeamLevel::Senior);
+        NationalTeam::release_callup_statuses_across_world(&mut world.world);
+        world.player().contract_loan =
+            Some(PlayerClubContract::new_loan(9000, d(2028, 6, 30), 2, 22, 1));
+        world.select(today, 202);
+        world.review(today);
+        assert_eq!(
+            world.player().mind.career.objective.unwrap().measure,
+            Measure::CallUp
+        );
+        let recall = today + Duration::days(35);
+        world.select(recall, 101);
+        let p = world.player();
+        assert_eq!(p.mind.career.international.recall, Some(recall));
+        assert_eq!(p.mind.career.objective.unwrap().progress, 1);
+        assert_eq!(p.player_attributes.international_apps, 1);
+        assert!(p.mind.career.international.tournament_appearance.is_none());
     }
 
     #[test]

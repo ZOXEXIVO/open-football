@@ -2,7 +2,7 @@ use crate::Country;
 use crate::country::economy::inflation::MarketInflation;
 use crate::transfers::TransferType;
 use crate::utils::DateUtils;
-use chrono::{Duration, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use log::debug;
 
 impl Country {
@@ -60,67 +60,66 @@ impl Country {
         }
     }
 
-    pub(crate) fn on_country_reputation(&mut self) {
-        let mut reputation_change: i16 = 0;
-
+    /// One review of the completed calendar year. Only settled senior
+    /// competitions contribute to domestic standing. Qualifying results
+    /// come from the closed continental edition and are consumed once.
+    pub(crate) fn on_country_reputation(&mut self, date: NaiveDate) {
+        let year = date.year() - 1;
+        if date.ordinal() != 1 || self.reputation_review.year.is_some_and(|last| last >= year) {
+            return;
+        }
+        let mut senior = 0u32;
+        let mut balance = 0.0;
+        let mut youth = 0u32;
         for league in &self.leagues.leagues {
-            let competitiveness = league.competitiveness();
-            reputation_change += (competitiveness * 5.0) as i16;
+            let Some(season) = league
+                .last_settlement
+                .as_ref()
+                .filter(|s| s.closed_on.year() == year)
+            else {
+                continue;
+            };
+            if league.is_cup {
+                continue;
+            }
+            if league.friendly {
+                youth += season.statistics.total_matches;
+            } else if season.statistics.total_matches > 0
+                && self.clubs.iter().any(|club| {
+                    club.first_team()
+                        .is_some_and(|team| team.league_id == Some(league.id))
+                })
+            {
+                balance += season.statistics.competitive_balance_index;
+                senior += 1;
+            }
         }
-
-        let international_success = self.calculate_international_success();
-        reputation_change += international_success;
-
-        let transfer_reputation = self.calculate_transfer_market_reputation();
-        reputation_change += transfer_reputation;
-
-        let new_reputation =
-            (self.reputation as i32 + reputation_change as i32).clamp(0, 10000) as u16;
-
-        if new_reputation != self.reputation {
-            debug!(
-                "Country {} reputation changed: {} -> {} ({})",
-                self.name,
-                self.reputation,
-                new_reputation,
-                if reputation_change > 0 {
-                    format!("+{}", reputation_change)
-                } else {
-                    reputation_change.to_string()
-                }
-            );
-            self.reputation = new_reputation;
-        }
-    }
-
-    fn calculate_international_success(&self) -> i16 {
-        // Count clubs in continental competitions (approximated by having high world reputation)
-        let high_rep_clubs = self
-            .clubs
+        let transfers = self
+            .transfer_market
+            .transfer_history
             .iter()
-            .filter(|c| {
-                c.first_team()
-                    .map(|t| t.reputation.overall_score() >= 0.6)
-                    .unwrap_or(false)
+            .filter(|t| {
+                t.transfer_date.year() == year && matches!(t.transfer_type, TransferType::Permanent)
             })
             .count();
-
-        match high_rep_clubs {
-            0 => -2,
-            1 => 0,
-            2..=3 => 2,
-            _ => 5,
-        }
-    }
-
-    fn calculate_transfer_market_reputation(&self) -> i16 {
-        // Active transfer market with incoming signings boosts reputation
-        let completed = self.transfer_market.transfer_history.len();
-        match completed {
-            0..=5 => -1,
-            6..=20 => 0,
+        let review = &mut self.reputation_review;
+        review.year = Some(year);
+        review.transfers = transfers;
+        review.youth_matches = youth;
+        review.senior_balance = (senior > 0).then_some(balance / senior.max(1) as f32);
+        let domestic = review
+            .senior_balance
+            .map_or(0.0, |score| (score - 0.5) * 12.0);
+        let continental = review
+            .continental
+            .take()
+            .map_or(0.0, |(_, points)| points.clamp(0.0, 20.0));
+        let market = match transfers {
+            0..=20 => 0,
             21..=50 => 1,
             _ => 3,
-        }
+        };
+        let change = (domestic + continental).round() as i32 + market;
+        self.reputation = (i32::from(self.reputation) + change).clamp(0, 10000) as u16;
     }
 }

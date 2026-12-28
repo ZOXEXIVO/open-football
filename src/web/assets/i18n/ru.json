@@ -1,4 +1,9 @@
 {
+  "league_phase": "Общий этап",
+  "goals_for": "Забито",
+  "goals_against": "Пропущено",
+  "aggregate": "Сумма",
+  "penalties": "Пенальти",
   "skill_movement_since": "Стрелки показывают изменения с {date} на 0,10 балла и более или изменение целой оценки.",
   "skill_increased": "Рост",
   "skill_decreased": "Снижение",

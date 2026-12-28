@@ -128,10 +128,7 @@ pub(super) fn squad_in(
     }
 }
 
-/// Ten minutes in, which is where the tick counter has to be for the goal
-/// to be given at all: `check_goal`'s shot-provenance test is a comparison
-/// against `last_shot_struck_tick`, and at tick zero there is no way to say
-/// "a shot was struck a moment ago".
+/// Ten minutes into the match.
 const KICKOFF_MS: u64 = 10 * 60 * 1000;
 
 fn kickoff() -> (MatchField, MatchContext) {
@@ -170,9 +167,7 @@ pub(super) fn score_at_the_home_end(field: &mut MatchField, context: &mut MatchC
         }
     }
 
-    // `check_goal` refuses a ball that crosses the line with no shot behind
-    // it (a stray pass is a goal kick, not a goal), so the shooter has to
-    // have actually taken one.
+    // Record a recent shot for the celebration.
     if let Some(player) = field.players.iter_mut().find(|p| p.id == shooter) {
         player.memory.shots_taken = 1;
         player.memory.last_shot_tick = context.current_tick();

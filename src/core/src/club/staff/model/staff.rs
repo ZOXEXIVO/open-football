@@ -72,6 +72,7 @@ pub enum StaffEventType {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StaffOrigin {
     Generated,
+    FormerPlayer { player: u32 },
     Imported { birthday_known: bool },
 }
 
@@ -187,6 +188,14 @@ pub struct Staff {
     pub dossiers: CoachDossierStore,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct MoraleDelegation {
+    principal: u32,
+    assistant: u32,
+    from: NaiveDate,
+    until: NaiveDate,
+}
+
 /// Staff are edited in place through `staffs`; anything that adds or
 /// removes one goes through the collection, which moves its revision.
 #[derive(Debug, Clone)]
@@ -198,6 +207,8 @@ pub struct StaffCollection {
     stub: Staff,
 
     revision: RosterRevision,
+    as_of: Option<NaiveDate>,
+    morale_delegation: Option<MoraleDelegation>,
 }
 
 impl StaffCollection {
@@ -207,6 +218,8 @@ impl StaffCollection {
             responsibility: StaffResponsibility::default(),
             stub: StaffStub::build(),
             revision: RosterRevision::next(),
+            as_of: None,
+            morale_delegation: None,
         }
     }
 
@@ -215,6 +228,7 @@ impl StaffCollection {
     }
 
     pub fn simulate(&mut self, ctx: &GlobalContext<'_>) -> StaffCollectionResult {
+        self.set_date(ctx.simulation.date.date());
         let staff_results = self
             .staffs
             .iter_mut()
@@ -268,10 +282,7 @@ impl StaffCollection {
     }
 
     pub fn head_coach(&self) -> &Staff {
-        match self.manager() {
-            Some(head_coach) => head_coach,
-            None => self.get_by_position(StaffPosition::AssistantManager),
-        }
+        self.social_head_coach().unwrap_or(&self.stub)
     }
 
     /// Mutable counterpart of [`head_coach`]. Walks the same fallback
@@ -282,18 +293,8 @@ impl StaffCollection {
     /// stub in that case, but the stub has no real club affiliation
     /// and updating its memory would be a no-op.
     pub fn head_coach_mut(&mut self) -> Option<&mut Staff> {
-        let positions = [
-            StaffPosition::Manager,
-            StaffPosition::CaretakerManager,
-            StaffPosition::AssistantManager,
-        ];
-        let idx = self.staffs.iter().position(|s| {
-            s.contract
-                .as_ref()
-                .map(|c| positions.contains(&c.position))
-                .unwrap_or(false)
-        })?;
-        Some(&mut self.staffs[idx])
+        let id = self.social_head_coach()?.id;
+        self.find_mut(id)
     }
 
     /// Whoever picks this side's team, mutably: the head coach the read-only
@@ -410,14 +411,70 @@ impl StaffCollection {
         })
     }
 
+    pub(crate) fn set_date(&mut self, date: NaiveDate) {
+        self.as_of = Some(date);
+        if self
+            .morale_delegation
+            .is_some_and(|d| d.until < date || self.head_coach().id != d.principal)
+        {
+            self.morale_delegation = None;
+        }
+    }
+
+    fn serving(&self, staff: &Staff, position: &StaffPosition) -> bool {
+        staff.id != 0
+            && staff.contract.as_ref().is_some_and(|job| {
+                job.status == StaffStatus::Active
+                    && job.position == *position
+                    && self.as_of.is_none_or(|day| job.expired > day)
+            })
+    }
+
+    /// The manager can delegate morale conversations for a limited time.
+    /// Selection, reviews and promises remain with the manager.
+    pub fn delegate_morale(&mut self, assistant: u32, from: NaiveDate, until: NaiveDate) -> bool {
+        let Some(principal) = self.manager().map(|manager| manager.id) else {
+            return false;
+        };
+        if from > until
+            || !self
+                .staffs
+                .iter()
+                .any(|s| s.id == assistant && self.serving(s, &StaffPosition::AssistantManager))
+        {
+            return false;
+        }
+        self.morale_delegation = Some(MoraleDelegation {
+            principal,
+            assistant,
+            from,
+            until,
+        });
+        true
+    }
+
+    pub(crate) fn morale_speaker(&self, date: NaiveDate) -> Option<&Staff> {
+        let manager = self.social_head_coach()?;
+        self.morale_delegation
+            .filter(|d| d.principal == manager.id && (d.from..=d.until).contains(&date))
+            .and_then(|d| {
+                self.staffs.iter().find(|s| {
+                    s.id == d.assistant
+                        && self.serving(s, &StaffPosition::AssistantManager)
+                        && s.contract.as_ref().is_some_and(|c| c.expired > date)
+                })
+            })
+            .or(Some(manager))
+    }
+
     /// Any contracted staff matching one of the supplied positions.
     /// Useful for "find any current coach" or similar role queries.
     pub fn find_by_any_position(&self, positions: &[StaffPosition]) -> Option<&Staff> {
-        self.staffs.iter().find(|s| {
-            s.contract
-                .as_ref()
-                .map(|c| positions.contains(&c.position))
-                .unwrap_or(false)
+        positions.iter().find_map(|position| {
+            self.staffs
+                .iter()
+                .filter(|s| self.serving(s, position))
+                .max_by_key(|s| (s.relevance_score_for(position), u32::MAX - s.id))
         })
     }
 
@@ -467,27 +524,8 @@ impl StaffCollection {
     /// chain so the review writes its plan onto the same man the matchday
     /// brief reads it from. `None` only when every seat is vacant.
     pub fn goalkeeping_lead_mut(&mut self) -> Option<&mut Staff> {
-        let positions = [
-            StaffPosition::GoalkeeperCoach,
-            StaffPosition::Manager,
-            StaffPosition::CaretakerManager,
-            StaffPosition::AssistantManager,
-            StaffPosition::FirstTeamCoach,
-            StaffPosition::Coach,
-        ];
-        // Ordered preference, not roster order — the specialist owns the
-        // plan wherever he sits in the staff list.
-        for position in positions {
-            if let Some(idx) = self.staffs.iter().position(|s| {
-                s.contract
-                    .as_ref()
-                    .map(|c| c.position == position)
-                    .unwrap_or(false)
-            }) {
-                return Some(&mut self.staffs[idx]);
-            }
-        }
-        None
+        let id = self.goalkeeping_lead()?.id;
+        self.find_mut(id)
     }
 
     /// The goalkeeping department's standing plan, as anyone outside the
@@ -513,17 +551,8 @@ impl StaffCollection {
 
     /// Mutable counterpart of `manager`.
     pub fn manager_mut(&mut self) -> Option<&mut Staff> {
-        self.staffs.iter_mut().find(|s| {
-            s.contract
-                .as_ref()
-                .map(|c| {
-                    matches!(
-                        c.position,
-                        StaffPosition::Manager | StaffPosition::CaretakerManager
-                    )
-                })
-                .unwrap_or(false)
-        })
+        let id = self.manager()?.id;
+        self.find_mut(id)
     }
 
     /// Iterate contracted coaching staff (Manager, assistants, coaches, GK/fitness/youth coaches).
@@ -947,6 +976,12 @@ impl Staff {
     /// Record something that happened to him. The entry point every
     /// emit site uses.
     pub fn remember(&mut self, kind: EpisodeKind, who: ActorRef, today: NaiveDate, club_id: u32) {
+        if matches!(
+            kind,
+            EpisodeKind::AppointedManager | EpisodeKind::PromotedFromWithin
+        ) {
+            self.reset_squad_plans();
+        }
         let ctx = self.mind_context(today, club_id);
         self.mind.remember(kind, who, &ctx);
     }
@@ -967,7 +1002,7 @@ impl Staff {
                 self.remember(kind, ActorRef::player(player_id), today, club_id);
             }
         }
-        self.mind.on_club_change(club_id);
+        self.leave_club(club_id);
     }
 
     /// As [`Self::leave_club_as`], for callers with no date and no cause to
@@ -975,7 +1010,20 @@ impl Staff {
     /// left open than closed under a guess, because the cause is what the
     /// dossier is mostly made of.
     pub fn leave_club(&mut self, club_id: u32) {
+        self.reset_squad_plans();
         self.mind.on_club_change(club_id);
+    }
+
+    fn reset_squad_plans(&mut self) {
+        self.squad_plan = CoachSquadPlan::new();
+        self.keeper_plan = KeeperRoomPlan::new();
+    }
+
+    pub(crate) fn handed_debut(&mut self, player: u32, club: u32, age: u8, day: NaiveDate) {
+        self.player_joined_at(player, club, age, day);
+        if let Some(record) = self.dossiers.get_mut(player) {
+            record.senior_debut.get_or_insert(MindClock::day(day));
+        }
     }
 
     /// He is working with this player from today.
@@ -1122,7 +1170,12 @@ impl Staff {
             + self.mind.believes(FactClaim::IWasWrongAboutHim, player)
                 * DossierTuning::AFFINITY_CONVICTION_WRONG;
 
-        (base - held_against + convictions).clamp(-1.0, 1.0)
+        let debut = if record.senior_debut.is_some() && !poisonous {
+            0.12 / (1.0 + record.years_apart(day))
+        } else {
+            0.0
+        };
+        (base + debut - held_against + convictions).clamp(-1.0, 1.0)
     }
 
     /// His own standing in the game, 0..1.
@@ -2001,6 +2054,84 @@ mod tests {
             StaffStatus::Active,
         ));
         staff
+    }
+
+    #[test]
+    fn a_new_job_carries_preferences_and_personal_history_but_starts_with_a_fresh_plan() {
+        use crate::club::staff::CoachProfile;
+        use crate::r#match::engine::teamplay::coach::CoachCard;
+        use chrono::Days;
+        let day = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let mut coach = make_contracted_staff(7, StaffPosition::Manager);
+        coach.staff_attributes.coaching.fitness = 18;
+        coach.staff_attributes.coaching.working_with_youngsters = 19;
+        coach.staff_attributes.mental.man_management = 20;
+        let card = CoachCard::of_head_coach(&coach).unwrap();
+        let profile = CoachProfile::from_staff(&coach);
+        for id in [11, 12] {
+            coach.player_joined_at(id, 1, 18, day);
+            coach
+                .squad_plan
+                .force_role(id, PlannedRole::Cornerstone, day);
+        }
+        coach.handed_debut(11, 1, 18, day);
+        assert!(!coach.squad_plan.is_empty());
+        let next = day + Days::new(360);
+        coach.leave_club_as(1, SeparationCause::IMovedOn, next);
+        coach.remember(EpisodeKind::AppointedManager, ActorRef::club(2), next, 2);
+        assert!(coach.squad_plan.is_empty());
+        assert_eq!(coach.squad_plan.total_share(), 0.0);
+        assert_eq!(CoachCard::of_head_coach(&coach), Some(card));
+        let current = CoachProfile::from_staff(&coach);
+        assert_eq!(current.youth_preference, profile.youth_preference);
+        assert_eq!(current.man_management, profile.man_management);
+        assert_eq!(current.conservatism, profile.conservatism);
+        assert!(coach.affinity_for(11, next) > coach.affinity_for(12, next));
+        let record = coach.dossiers.get_mut(11).unwrap();
+        assert!(record.reunion_stance() > 0.0);
+        record.scars.insert(ScarFlags::WENT_PUBLIC);
+        record.refresh_scar_strength(15.0);
+        assert!(record.reunion_stance() < 0.0);
+        assert!(coach.affinity_for(11, next) < coach.affinity_for(12, next));
+        assert!(coach.squad_plan.is_empty());
+    }
+
+    #[test]
+    fn authority_tracks_contracts_and_limits_delegation_to_the_serving_manager() {
+        let day = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let mut collection = StaffCollection::new(vec![
+            make_contracted_staff(1, StaffPosition::Coach),
+            make_contracted_staff(2, StaffPosition::AssistantManager),
+            make_contracted_staff(3, StaffPosition::CaretakerManager),
+        ]);
+        collection.set_date(day);
+        assert!(collection.delegate_morale(2, day, day.succ_opt().unwrap()));
+        assert_eq!(collection.morale_speaker(day).unwrap().id, 2);
+        assert_eq!(collection.head_coach().id, 3);
+        collection
+            .staffs
+            .push(make_contracted_staff(4, StaffPosition::Manager));
+        for _ in 0..2 {
+            collection.staffs.reverse();
+            collection.set_date(day);
+            assert_eq!(collection.head_coach().id, 4);
+            assert_eq!(collection.squad_planner_mut().id, 4);
+            assert_eq!(collection.head_coach_mut().unwrap().id, 4);
+            assert_eq!(collection.manager_mut().unwrap().id, 4);
+            assert_eq!(collection.morale_speaker(day).unwrap().id, 4);
+        }
+        collection
+            .find_mut(4)
+            .unwrap()
+            .contract
+            .as_mut()
+            .unwrap()
+            .expired = day;
+        assert_eq!(collection.morale_speaker(day).unwrap().id, 3);
+        collection.staffs.clear();
+        assert!(collection.social_head_coach().is_none());
+        assert!(collection.head_coach_mut().is_none());
+        assert!(collection.morale_speaker(day).is_none());
     }
 
     #[test]

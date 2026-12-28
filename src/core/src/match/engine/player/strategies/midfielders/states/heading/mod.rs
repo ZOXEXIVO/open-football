@@ -100,7 +100,7 @@ impl StateProcessingHandler for MidfielderHeadingState {
         let reached = if MatchContext::cross_head_arrival_off() {
             PlayerReach::can_strike_at(position, ctx.player, true)
         } else {
-            PlayerReach::can_head(position, ctx.player)
+            PlayerReach::can_head_now(position, ctx.player)
         };
         if ball.aerial_contest_winner != Some(me) || !reached {
             return None;

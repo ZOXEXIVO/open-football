@@ -88,7 +88,7 @@ impl Progress {
 #[test]
 fn keepers_learn_on_lower_division_loans_and_benefit_from_coaching() {
     let _seed = RandomEngine::hold_seed_for_test(17);
-    let p: Profile = from_str(include_str!("../huli.json")).unwrap();
+    let p: Profile = from_str(profiles::HULI).unwrap();
     let starts = [16, 4, 24, 41];
     let local = Club {
         standard: 0.40,
@@ -149,7 +149,7 @@ fn keepers_learn_on_lower_division_loans_and_benefit_from_coaching() {
 #[test]
 fn a_regular_keeper_at_a_small_club_keeps_learning_into_his_thirties() {
     let _seed = RandomEngine::hold_seed_for_test(17);
-    let p: Profile = from_str(include_str!("../huli.json")).unwrap();
+    let p: Profile = from_str(profiles::HULI).unwrap();
     RandomEngine::with_country_stream(u64::from(p.id), || {
         let mut career = Career::new(p.build(), Club::MINNOW, Role::Starter, p.start);
         let mut before = career.player.skills_to_array();
@@ -180,7 +180,7 @@ fn a_regular_keeper_at_a_small_club_keeps_learning_into_his_thirties() {
 #[test]
 fn an_idle_keeper_cannot_earn_skills_just_by_growing_older() {
     let _seed = RandomEngine::hold_seed_for_test(17);
-    let p: Profile = from_str(include_str!("../huli.json")).unwrap();
+    let p: Profile = from_str(profiles::HULI).unwrap();
     let career = Career::new(p.build(), Club::MINNOW, Role::Free, p.start);
     let initial = career.player.skills_to_array();
     let end = p.start.with_year(p.start.year() + 4).unwrap();

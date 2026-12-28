@@ -7,8 +7,7 @@ use std::thread::available_parallelism;
 pub struct Settings {
     pub match_events: bool,
     pub match_recordings: bool,
-    /// Keep the whole ninety minutes instead of just the goals. Off by
-    /// default — see [`RecordingScope`] for what that costs.
+    /// Keep the whole match. Enabled by default in the analysis build.
     pub match_recordings_full: bool,
     pub match_threads: usize,
     pub match_store_threads: usize,
@@ -23,17 +22,15 @@ impl Settings {
     pub fn from_env() -> Self {
         let args: Vec<String> = env::args().collect();
 
-        let match_events = args.iter().any(|arg| arg == "--match-events");
+        let match_events =
+            MatchRuntime::FULL_MATCH_PROFILE || args.iter().any(|arg| arg == "--match-events");
 
-        // On by default, and the flag is now the opt-OUT. It used to cost a
-        // full ninety minutes of samples per match, which is why it was
-        // opt-in; a recording is now the goals and nothing else
-        // (`RecordingScope::Goals`), so there is no longer a reason to make
-        // people ask for it.
+        // An explicit opt-out applies to both normal and analysis builds.
         let match_recordings = !args.iter().any(|arg| arg == "--match-recording-disabled")
             && !env::var("MATCH_RECORDING_DISABLED").is_ok_and(|v| v == "true" || v == "1");
 
-        let match_recordings_full = args.iter().any(|arg| arg == "--match-recording-full")
+        let match_recordings_full = MatchRuntime::FULL_MATCH_PROFILE
+            || args.iter().any(|arg| arg == "--match-recording-full")
             || env::var("MATCH_RECORDING_FULL")
                 .map(|v| v == "true")
                 .unwrap_or(false);

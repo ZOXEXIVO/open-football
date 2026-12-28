@@ -7,13 +7,13 @@ Owns the national-team pipeline: candidate scouting and call-up policy per team 
 
 ### Requirement: National-team call-up policy differs between senior and U21 levels
 
-Senior selectors SHALL scout club first teams without an age cap and target 23 players in ordinary windows or 26 at tournament finals. U21 selectors SHALL target 23 players, scout all club squads and exclude senior call-ups before shortlisting eligible players aged 21 or under.
+Senior selectors SHALL scout club first teams without an age cap and target 23 players in ordinary windows or 26 at tournament finals. U21 selectors SHALL target 23 players, scout all club squads and exclude senior call-ups before shortlisting players meeting the competition's birth-date cutoff for the entire cycle. Outside an edition with a cutoff, use actual age on the selection date with a maximum of 21. Only eligible, available players who have not retired internationally SHALL be considered. A club-only suspension SHALL NOT exclude a player.
 
 Both levels SHALL shortlist by position and preserve three specialist goalkeeper places through final selection. Fit club deputies with few appearances remain eligible. The selector SHALL fill those places with real keepers first and use a stand-in for each remaining goalkeeper vacancy within the squad limit. Outfield stand-ins are available below 16 real senior selections or 14 real U21 selections.
 
 #### Scenario: A U21 candidate pool is being assembled
 - **WHEN** U21 selection scouts a club's roster
-- **THEN** players are drawn from Main, Reserve, B, Second, U23, U21, U20, U19, and U18 teams, and any candidate older than 21 is excluded
+- **THEN** players are drawn from Main, Reserve, B, Second, U23, U21, U20, U19, and U18 teams, and candidates outside the applicable birth cohort are excluded
 
 #### Scenario: Outfield candidates dominate the scouting rankings
 
@@ -24,6 +24,14 @@ Both levels SHALL shortlist by position and preserve three specialist goalkeeper
 
 - **WHEN** a senior side has one eligible real goalkeeper and enough outfield candidates to fill its 23-player squad
 - **THEN** it selects the goalkeeper, two goalkeeper stand-ins and 20 real outfield players
+
+#### Scenario: A player turns 22 between qualifying and the final
+- **WHEN** the player meets the cycle’s birth cutoff and later exceeds age 21
+- **THEN** he remains eligible for that edition while an older player born one day before the cutoff stays excluded
+
+#### Scenario: Club ban only
+- **WHEN** a fit international is suspended only in his domestic league
+- **THEN** national selectors can consider him without serving his club ban
 
 ### Requirement: National-team match-day rotation favors freshness and, in low-stakes fixtures, experimentation
 
@@ -50,3 +58,14 @@ Senior and U21 call-ups, replacements and first-eleven selection SHALL use perfo
 
 - **WHEN** only the hidden abilities and raw skills of a candidate change before a senior or U21 selection with the same records, fitness and seed
 - **THEN** the call-up, emergency replacement order and matchday choices are identical
+
+### Requirement: International duty follows the actual campaign
+Selection and release SHALL follow the country, team level, fixtures, preparation dates and active tournament roster. Ordinary windows SHALL follow the international calendar. A finals call-up SHALL apply only to participants, from their authorised preparation through their last obligation. A player SHALL belong to at most one active squad and return to club availability after release subject to actual physical and disciplinary state.
+
+#### Scenario: No finals for this country
+- **WHEN** a non-qualifier reaches June 10 or an unrelated U21 tournament opens
+- **THEN** no blanket senior release or call-up occurs
+
+#### Scenario: Elimination in the group stage
+- **WHEN** an eliminated country has no more obligations and another side reaches the final
+- **THEN** only the eliminated squad is released after its last match while finalists stay available through the final

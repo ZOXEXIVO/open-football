@@ -34,7 +34,7 @@ use crate::r#match::shared_states::KickoffDelivery;
 use crate::r#match::squad::squad::MatchSquad;
 use crate::r#match::{
     GameTickContext, MatchContext, MatchField, MatchPlayerCollection, PlayerSide,
-    StateProcessingContext,
+    ResultMatchPositionData, StateProcessingContext,
 };
 use crate::shared::fullname::FullName;
 use crate::{
@@ -232,6 +232,42 @@ fn the_opponents_stand_outside_the_centre_circle() {
                 player.tactical_position.current_position
             );
         }
+    }
+}
+
+#[test]
+fn pressing_cannot_enter_the_circle_before_the_kick() {
+    for side in BOTH_SIDES {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(WIDTH, HEIGHT, home, away);
+        let mut context = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        GoalSequence::assign_kickoff(&mut field, side, None);
+        let spot = field.ball.position;
+        let mut tick = GameTickContext::new(&field, &context.players);
+        let mut data = ResultMatchPositionData::empty();
+        for _ in 0..KICKOFF_SCAN_BOUND {
+            context.increment_time();
+            FootballEngine::<WIDTH, HEIGHT>::game_tick(
+                &mut field,
+                &mut context,
+                &mut data,
+                &mut tick,
+            );
+            if field.ball.kickoff_taker.is_none() {
+                break;
+            }
+            for player in field
+                .players
+                .iter()
+                .filter(|p| p.side == Some(side.opposite()))
+            {
+                let gap = (player.position - spot).xy().norm();
+                assert!(gap >= KickoffShape::CIRCLE - 0.01, "{} at {gap}", player.id);
+            }
+        }
+        assert!(field.ball.kickoff_taker.is_none(), "play must restart");
     }
 }
 

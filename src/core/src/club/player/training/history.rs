@@ -36,6 +36,7 @@ impl SessionReport {
 pub struct PlayerTrainingHistory {
     records: Vec<TrainingRecord>,
     reports: VecDeque<SessionReport>,
+    private: Vec<(NaiveDate, usize)>,
 }
 
 impl Default for PlayerTrainingHistory {
@@ -54,6 +55,7 @@ impl PlayerTrainingHistory {
         PlayerTrainingHistory {
             records: Vec::new(),
             reports: VecDeque::new(),
+            private: Vec::new(),
         }
     }
 
@@ -101,6 +103,46 @@ impl PlayerTrainingHistory {
             self.reports.pop_front();
         }
         false
+    }
+
+    pub(super) fn record_private(&mut self, r: &SessionReport) {
+        self.private
+            .retain(|(day, _)| (r.date - *day).num_days() < 7);
+        self.private.push((r.date, r.ordinal));
+    }
+
+    pub(crate) fn shared_work(
+        &self,
+        other: &Self,
+        team: u32,
+        since: NaiveDate,
+        day: NaiveDate,
+    ) -> Option<NaiveDate> {
+        self.session_reports()
+            .rev()
+            .take_while(|r| r.date >= since)
+            .filter(|r| {
+                r.place.team == Some(team)
+                    && r.date <= day
+                    && r.drill.is_some()
+                    && !self.private.contains(&(r.date, r.ordinal))
+            })
+            .find_map(|r| {
+                other
+                    .session_reports()
+                    .rev()
+                    .take_while(|s| s.date >= r.date)
+                    .any(|s| {
+                        s.date == r.date
+                            && s.place == r.place
+                            && s.ordinal == r.ordinal
+                            && s.coach == r.coach
+                            && s.session == r.session
+                            && s.drill.is_some()
+                            && !other.private.contains(&(s.date, s.ordinal))
+                    })
+                    .then_some(r.date)
+            })
     }
 
     pub fn session_reports(&self) -> impl DoubleEndedIterator<Item = &SessionReport> {

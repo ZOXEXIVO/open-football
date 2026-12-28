@@ -32,7 +32,7 @@ use crate::transfers::squad::arrival::ArrivalProjection;
 use crate::transfers::view::club::ClubView;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::transfers::view::world::ForeignPool;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use chrono::NaiveDate;
 use log::debug;
 use std::cell::{OnceCell, RefCell};
@@ -316,7 +316,7 @@ impl<'a> ForeignBorrower<'a> {
     ) -> Result<InvitationBid, Reply> {
         let day = self.date;
         let borrower = self.club.id;
-        let timing = PerformanceProfiler::stage_scope("placement_role", 4);
+        let timing = SimulationProfiler::stage_scope("Assess proposed loan role", 4);
         let offer = match projected {
             Some(terms) => terms,
             None => self.project(summary, quoted_fee, None)?,
@@ -452,7 +452,7 @@ impl<'a> ForeignBorrower<'a> {
             return Reply::Skipped("existing_lead");
         }
         look.record(LoanCheck::Unassessed);
-        if !self.team.staffs.find_scouts().is_empty() {
+        if self.team.staffs.has_scout() {
             return Reply::Question(share, pay.wage);
         }
         LoanLead::consider(self.club, p, self.date).map_or(Reply::Deferred, Reply::Referred)
@@ -1570,7 +1570,7 @@ impl Invitation {
         funds: u32,
         round: &mut InvitationRound,
     ) -> Reply {
-        let _stage = PerformanceProfiler::stage_scope("placement_screen", 3);
+        let _stage = SimulationProfiler::stage_scope("Screen potential borrowers", 3);
         let day = self.day;
         let player = self.summary.player_id;
         let owner = self.summary.club_id;
@@ -1823,7 +1823,7 @@ impl Invitation {
                 outcome,
             }) if previous == funds => outcome,
             other => {
-                let timing = PerformanceProfiler::stage_scope("placement_facts", 4);
+                let timing = SimulationProfiler::stage_scope("Gather borrower details", 4);
                 let (idx, suitor, board) =
                     match self.borrower(country, borrower, load, map, outlook) {
                         Ok(parts) => parts,

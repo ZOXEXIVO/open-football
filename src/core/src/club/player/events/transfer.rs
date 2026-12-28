@@ -23,7 +23,7 @@ use crate::club::player::mind::{MindClock, SpellChange};
 use crate::club::player::model::assurance::AssuranceObservation;
 use crate::club::player::model::placement::LoanBrief;
 use crate::club::player::player::{Player, SellOnObligation};
-use crate::club::staff::perception::PotentialEstimator;
+use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::transfers::deal::offer::{PersonalTermsOffer, PromisedSquadStatus};
 use crate::transfers::gate::TermsRefusalCause;
 use crate::{
@@ -689,7 +689,7 @@ impl Player {
         personal_terms: Option<&PersonalTermsOffer>,
     ) {
         let age = self.age(date);
-        let years = Self::transfer_contract_years(age, personal_terms);
+        let years = Self::transfer_contract_years(self.registration_age(date), personal_terms);
         let expiry = PlayerClubContract::transfer_expiry(date, years).unwrap_or(date);
 
         let resolved_wage = self.resolve_transfer_wage(
@@ -732,7 +732,9 @@ impl Player {
     /// number of years.
     fn transfer_contract_years(age: u8, personal_terms: Option<&PersonalTermsOffer>) -> u8 {
         personal_terms.and_then(|t| t.contract_years).unwrap_or({
-            if age < 24 {
+            if age < 18 {
+                3
+            } else if age < 24 {
                 5
             } else if age < 28 {
                 4
@@ -840,18 +842,13 @@ impl Player {
         }
     }
 
-    /// Extend the parent contract (if needed) so it doesn't expire while the
-    /// player is out on loan — used by the loan pipeline before shipping the
-    /// player to the borrower.
-    pub fn ensure_contract_covers_loan_end(&mut self, loan_end: NaiveDate) {
-        let min_expiry = loan_end
-            .checked_add_signed(Duration::days(365))
-            .unwrap_or(loan_end);
-        if let Some(ref mut contract) = self.contract
-            && contract.expiration < min_expiry
-        {
-            contract.expiration = min_expiry;
-        }
+    /// Loan coverage is a read of signed terms. Only a separate renewal
+    /// or the exercise of a valid option can change the expiry.
+    pub fn parent_covers_loan(&self, start: NaiveDate, end: NaiveDate) -> bool {
+        start < end
+            && self.contract.as_ref().is_some_and(|contract| {
+                contract.started.is_none_or(|from| from <= start) && contract.expiration >= end
+            })
     }
 }
 
@@ -888,7 +885,7 @@ impl PlayerClubContract {
         let salary = self.salary;
         let pos = player.position();
         let rep = player.player_attributes.current_reputation;
-        let ability = player.player_attributes.current_ability;
+        let ability = AbilityEstimator::level_on(player, date);
         // Contract shape is a club decision — the prospect profile reads the
         // observable ceiling, never the hidden biological PA.
         let potential = PotentialEstimator::observable_ceiling(player, date);

@@ -371,13 +371,16 @@ mod tests {
                 focus_positions: vec![],
                 participants: vec![player.id],
             };
-            let result = PlayerTraining::train(
+            let mut result = PlayerTraining::train(
                 player,
                 coach,
                 &session,
                 day.and_hms_opt(9, 0, 0).unwrap(),
                 0.8,
             );
+            // These pledges assume the player is available for every
+            // scheduled session. An injury would cancel the next one.
+            result.effects.injury_risk = 0.0;
             result.apply_to_player(player, day);
         }
     }

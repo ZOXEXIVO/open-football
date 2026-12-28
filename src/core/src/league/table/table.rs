@@ -1,18 +1,11 @@
+use super::ranking::SportingOrder;
 use crate::context::GlobalContext;
 use crate::league::LeagueTableResult;
 use crate::r#match::MatchResult;
 use std::cmp::Ordering;
 
-/// Configurable tie-break order for the league table. Each variant is a
-/// concrete sort key derived from a row; they are compared in the order
-/// the policy lists them. Default policy is FIFA's standard chain
-/// (points → goal difference → goals scored → wins → team_id) — the
-/// last key keeps sorts deterministic across re-runs without leaving the
-/// outcome dependent on insertion order.
-///
-/// `HeadToHead` is reserved as a public hook: a future implementation
-/// may carry the per-pair record on the table itself; for now the
-/// comparator returns `Ordering::Equal` so the chain falls through.
+/// Effective points always come first. Consecutive head-to-head criteria
+/// share a mini-table over the full tied set. TeamId is for display only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TieBreakRule {
     Points,
@@ -20,6 +13,10 @@ pub enum TieBreakRule {
     GoalsScored,
     Wins,
     HeadToHead,
+    HeadToHeadGoalDifference,
+    HeadToHeadGoalsScored,
+    ReapplyHeadToHead,
+    DecidingMatch,
     TeamId,
 }
 
@@ -36,14 +33,14 @@ impl TieBreakPolicy {
                 TieBreakRule::GoalDifference,
                 TieBreakRule::GoalsScored,
                 TieBreakRule::Wins,
+                TieBreakRule::DecidingMatch,
                 TieBreakRule::TeamId,
             ],
         }
     }
 
-    /// Compare two rows: `a < b` means `a` ranks higher (sorts first).
-    /// All non-id keys descend (more is better); team_id ascends so the
-    /// numerically smaller id wins the otherwise-tied bucket.
+    /// Display comparison for isolated rows without a fixture record.
+    /// Competition outcomes use the complete table's sporting order.
     pub fn compare(&self, a: &LeagueTableRow, b: &LeagueTableRow) -> Ordering {
         for rule in &self.rules {
             let ord = match rule {
@@ -51,14 +48,13 @@ impl TieBreakPolicy {
                 TieBreakRule::GoalDifference => b.goal_difference().cmp(&a.goal_difference()),
                 TieBreakRule::GoalsScored => b.goal_scored.cmp(&a.goal_scored),
                 TieBreakRule::Wins => b.win.cmp(&a.win),
-                TieBreakRule::HeadToHead => Ordering::Equal,
-                TieBreakRule::TeamId => a.team_id.cmp(&b.team_id),
+                _ => Ordering::Equal,
             };
             if ord != Ordering::Equal {
                 return ord;
             }
         }
-        Ordering::Equal
+        a.team_id.cmp(&b.team_id)
     }
 }
 
@@ -72,20 +68,19 @@ impl Default for TieBreakPolicy {
 pub struct LeagueTable {
     pub rows: Vec<LeagueTableRow>,
     pub tie_break: TieBreakPolicy,
+    pub(crate) sporting: SportingOrder,
 }
 
 impl LeagueTable {
     pub fn new(teams: &[u32]) -> Self {
-        LeagueTable {
-            rows: Self::generate_for_teams(teams),
-            tie_break: TieBreakPolicy::fifa_default(),
-        }
+        Self::with_policy(teams, TieBreakPolicy::fifa_default())
     }
 
     pub fn with_policy(teams: &[u32], policy: TieBreakPolicy) -> Self {
         LeagueTable {
             rows: Self::generate_for_teams(teams),
             tie_break: policy,
+            sporting: SportingOrder::default(),
         }
     }
 
@@ -132,7 +127,7 @@ impl LeagueTable {
         team.win += 1;
         team.goal_scored += goal_scored as i32;
         team.goal_concerned += goal_concerned as i32;
-        team.points += 3;
+        team.points += Self::WIN_POINTS;
     }
 
     fn looser(&mut self, team_id: u32, goal_scored: u8, goal_concerned: u8) {
@@ -173,12 +168,12 @@ impl LeagueTable {
     /// Public for callers (e.g. regulations.rs) that adjust state on a
     /// row directly and want to refresh the standings.
     pub fn resort(&mut self) {
-        let policy = self.tie_break.clone();
-        self.rows.sort_by(|a, b| policy.compare(a, b));
+        self.sporting.rank(&mut self.rows, &self.tie_break);
     }
 
     pub fn update_from_results(&mut self, match_result: &[MatchResult]) {
         for result in match_result {
+            self.sporting.record(&result.score, &self.tie_break);
             match Ord::cmp(&result.score.home_team.get(), &result.score.away_team.get()) {
                 Ordering::Equal => {
                     self.draft(

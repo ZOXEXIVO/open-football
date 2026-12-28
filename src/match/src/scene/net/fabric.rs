@@ -254,10 +254,10 @@ pub(super) struct Fabric {
 
 impl Fabric {
     pub(super) fn new(panels: &[NetPanel; 4]) -> Self {
-        // Equal division counts along matching seams. The back is 7.25 m
-        // wide, the walls 1.15 m high at the rear and the roof 2.3 m long.
+        // Roughly 30 cm between simulation knots along each axis.
+        // Matching division counts let adjacent faces share their seams.
         let mut cloth = Cloth::default();
-        let sizes = [[24, 4], [7, 4], [7, 4], [24, 7]];
+        let sizes = [[24, 8], [6, 8], [6, 8], [24, 6]];
         let grids = [0, 1, 2, 3].map(|i| Grid::build(&panels[i], sizes[i], &mut cloth));
         cloth.finish();
         let offsets = vec![Vec3::ZERO; cloth.knots.len()];

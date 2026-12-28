@@ -21,6 +21,7 @@ pub struct Arrival {
 
 #[derive(Debug, Clone)]
 pub struct PlayerHappiness {
+    pub project_credibility: f32,
     pub arrival: Option<Box<Arrival>>,
     pub morale: f32,
     pub factors: HappinessFactors,
@@ -220,6 +221,7 @@ impl PlayerHappiness {
     pub fn new() -> Self {
         let cfg = HappinessConfig::default();
         PlayerHappiness {
+            project_credibility: 0.0,
             arrival: None,
             morale: cfg.default_morale,
             factors: HappinessFactors::default(),

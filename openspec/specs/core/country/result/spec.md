@@ -6,31 +6,33 @@ Owns season-boundary result processing for a country: reputation updates, once-a
 ## Requirements
 
 ### Requirement: Country reputation moves from league competitiveness, international success, and transfer activity
-
-A country's reputation SHALL be adjusted each period by three signals: domestic league competitiveness (tighter points spread between top and bottom raises it), the count of high-reputation clubs (approximating international success), and the volume of completed transfers; the result is clamped to 0-10000.
+A country's domestic reputation SHALL be bounded to 0–10000 and reviewed once per completed assessment period. It SHALL use recent senior competitive balance, measured continental performance and any transfer evidence limited to that period. Replaying a day, adding youth divisions, having famous clubs or counting historic deals again SHALL confer no extra success. Domestic standing, youth development, international team strength and association coefficients SHALL remain distinguishable.
 
 #### Scenario: A country has zero clubs with high team reputation
-- **WHEN** international success is calculated and no club's main team reaches the 0.6 reputation threshold
-- **THEN** the international-success contribution to reputation change is negative
+- **WHEN** less famous entrants win continental matches
+- **THEN** their actual success contributes even though none crosses a reputation threshold
 
 #### Scenario: A country has completed more than 50 transfers in the reputation window
-- **WHEN** transfer-market reputation is calculated with more than 50 completed transfers
-- **THEN** the transfer-market contribution to reputation change is at its maximum positive value
+- **WHEN** the next period begins without further transfers
+- **THEN** those transfers confer no new activity and repeated daily reads leave scores unchanged
 
 ### Requirement: Squad registration enforcement fires once per season and produces a durable event
-
-At season start, for every club with a configured foreign-player limit, the excess foreign players on the registered main-team roster SHALL be marked Unregistered and SHALL receive a squad-registration-omitted happiness event.
+Season opening SHALL enforce the main team list for each applicable domestic competition. Each omitted senior player SHALL get one durable event per actual omission decision. A lawful later registration window or exemption SHALL update eligibility from its effective date. Rechecking an unchanged list SHALL create no new event. Unrelated youth and reserve lists SHALL be unaffected.
 
 #### Scenario: A country has no foreign-player limit configured
-- **WHEN** squad registration enforcement runs for that country
-- **THEN** no players are marked Unregistered and no reserve/youth-squad rosters are touched
+- **WHEN** no other registration restrictions apply
+- **THEN** the review omits nobody and leaves other squads untouched
+
+#### Scenario: Readmission
+- **WHEN** a player omitted at opening is added on a permitted review date
+- **THEN** the earlier omission remains in history, future fixtures use the revised list and omitted status no longer blocks that list
 
 ### Requirement: Preseason training camps rebuild match readiness only
 
-During preseason, the country SHALL give every club player one off-season camp day per tick, scaled by the club's
+During preseason, the country SHALL give every available club player one off-season camp day per tick, scaled by the club's
 training-facility quality. A camp day SHALL raise a non-injured player's match readiness toward a ceiling of 20. It
-SHALL NOT change stamina or any other technical, mental, physical or goalkeeping attribute; those change only through
-the development tick and the club's training sessions. Injured players SHALL be skipped entirely.
+SHALL NOT change stamina or any other technical, mental, physical or goalkeeping attribute. Those change only through
+the development tick and the club's training sessions. Injured players and players released to a national side SHALL be skipped entirely.
 
 #### Scenario: A player is injured during a preseason tick
 - **WHEN** preseason training camps process a club's roster
@@ -40,6 +42,10 @@ the development tick and the club's training sessions. Injured players SHALL be 
 - **WHEN** preseason camps run every off-season day for a fit player
 - **THEN** his match readiness rises with facility quality, and his stamina, concentration, composure, decisions, first
   touch, passing and technique are not raised by the camps
+
+#### Scenario: International during camp
+- **WHEN** a club camp overlaps a call-up
+- **THEN** the club camp adds no readiness to the absent player
 
 ### Requirement: Season-end trophy and promotion events are fired once per league table
 
@@ -238,13 +244,13 @@ Before ending a loan early the clubs SHALL recheck the same active loan, the app
 
 ### Requirement: Season-end promotion and relegation keep every division at constant size
 
-Once every non-friendly league in the country has finished its season, the system SHALL swap sides across each
+Once every non-friendly league and every required playoff in the country have finished, the system SHALL swap sides across each
 non-split league's lower boundary. It SHALL use the frozen final tables and the places the league ladder allots to that
 boundary.
 
-- The worst-placed sides of the upper league SHALL go down.
-- Each lower league SHALL send up its top eligible sides, up to its allotted places.
-- Promoted sides SHALL be ranked champions-first across the lower leagues: every champion before any runner-up.
+- The worst-placed eligible sides in automatic places and the sides relegated by a completed playoff SHALL go down. An upper side winning its retention tie stays.
+- Each lower league SHALL send up its top eligible automatic qualifiers and confirmed promotion playoff winners within its allotted places. A protected reserve ceiling SHALL apply before playoff entry.
+- Automatic places SHALL rank champions first across the lower leagues, ahead of runners-up. Contested places SHALL follow the bracket results.
 - Relegated and promoted counts SHALL always be equal. When either side has fewer candidates than allotted, both SHALL
   be cut to the smaller count, dropping the lowest-ranked promotions first.
 - Each lower league SHALL take back exactly as many relegated sides as it sent up. Relegated sides SHALL be dealt
@@ -261,6 +267,10 @@ boundary.
   zones that promote one each
 - **THEN** two sides swap each way between Gold and Silver, Silver's bottom four go one into each zone, every zone
   champion goes up into Silver, and every division keeps its size
+
+#### Scenario: Third place loses the playoff
+- **WHEN** third loses and fifth wins the reserved promotion place following two automatic promotions
+- **THEN** the two automatic clubs and fifth move up, three come down and only confirmed promoted teams receive the celebration
 
 ### Requirement: A reserve side is never promoted into its first team's tier
 
@@ -475,3 +485,10 @@ A loan SHALL close once with its history, payments, involvement and review evide
 
 - **WHEN** a delivery pass runs again after success or cancellation
 - **THEN** the final owner, registration, staff promises, transfer record, fees, wage obligations, clauses, club accounts and career history match one successful pass or one cancellation
+
+### Requirement: Qualification reactions follow official entries
+The country SHALL distinguish projected places from confirmed routes. Player and club reactions SHALL identify the competition and stage actually earned, including entry through a cup or playoff. No reputation threshold alone SHALL trigger an achievement.
+
+#### Scenario: South American qualifier
+- **WHEN** a Brazilian team earns a Libertadores berth
+- **THEN** it receives the appropriate South American qualification outcome once and no European qualification event

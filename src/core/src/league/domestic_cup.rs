@@ -10,11 +10,12 @@
 //! (`LeagueResult::process_local`), slug indexing and the web layer — all
 //! of which key off `League`. What this wrapper adds on top is the
 //! knockout-specific behaviour the round-robin scheduler can't express:
-//! a progressively drawn single-leg bracket with byes for the top seeds.
+//! a progressively drawn single-leg bracket with edition-specific draws.
 
 use crate::Club;
 use crate::MatchRuntime;
 use crate::TeamType;
+use crate::competitions::rules::{ClubFormat, ClubRules, CupDraw};
 use crate::context::GlobalContext;
 use crate::league::schedule::cup::{CupBracket, CupCalendar};
 use crate::league::simulation::matchday::MatchdayCommitments;
@@ -23,8 +24,9 @@ use crate::league::{
     LeagueRegulations, LeagueResult, LeagueTableResult, MatchStorage, Schedule, ScheduleItem,
     ScheduleTour,
 };
-use crate::r#match::{MatchResult, MatchResultOutcome};
-use chrono::{Datelike, Duration, NaiveDate};
+use crate::r#match::{MatchResult, MatchTie};
+use crate::utils::random::engine::RandomEngine;
+use chrono::{Duration, NaiveDate};
 use log::debug;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -72,6 +74,13 @@ impl DomesticCupPrizes {
 
 #[derive(Debug, Clone)]
 pub struct DomesticCup {
+    pub profiles: Vec<ClubRules>,
+    pub draw: CupDraw,
+    pub neutral_final: bool,
+    /// Entrants and seeds are fixed at round one even if reputations change.
+    pub entrants: Vec<u32>,
+    pub regions: FxHashMap<u32, u32>,
+    pub draw_seed: u64,
     /// The cup is run through a `League` flagged `is_cup = true`. Reusing
     /// `League` means the cup inherits match execution, result processing,
     /// stat routing and slug/web wiring for free.
@@ -104,7 +113,14 @@ pub struct DomesticCup {
 impl DomesticCup {
     pub fn new(mut league: League) -> Self {
         league.regulations.bench_size = LeagueRegulations::BENCH_TOP_DIVISIONS;
+        league.is_cup = true;
         DomesticCup {
+            profiles: Vec::new(),
+            draw: CupDraw::Open,
+            neutral_final: true,
+            entrants: Vec::new(),
+            regions: FxHashMap::default(),
+            draw_seed: 0,
             league,
             season_start_year: 0,
             award_emitted_season_start_year: None,
@@ -120,6 +136,61 @@ impl DomesticCup {
 
     pub fn slug(&self) -> &str {
         &self.league.slug
+    }
+
+    fn resolve_edition(&mut self, clubs: &[Club], date: NaiveDate) {
+        self.season_start_year = self
+            .league
+            .settings
+            .season_calendar()
+            .season_of(date)
+            .opening_year;
+        if let Some(profile) = self
+            .profiles
+            .iter()
+            .filter(|p| i32::from(p.from_year) <= self.season_start_year)
+            .max_by_key(|p| p.from_year)
+            && let ClubFormat::Cup {
+                settings,
+                draw,
+                neutral_final,
+            } = &profile.format
+        {
+            self.league.settings = settings.clone();
+            self.league.profile_version = profile.version;
+            self.draw = *draw;
+            self.neutral_final = *neutral_final;
+        }
+        self.entrants = Self::seeded_participants(clubs);
+        self.draw_seed = RandomEngine::current_seed()
+            ^ (u64::from(self.league.id) << 32)
+            ^ (self.season_start_year as u64) << 8;
+        self.regions = clubs
+            .iter()
+            .filter_map(|club| {
+                club.teams
+                    .main_team_id()
+                    .map(|id| (id, club.location.city_id))
+            })
+            .collect();
+    }
+
+    fn pair_round(&self, round: u8, field: &[u32]) -> Vec<(u32, u32)> {
+        CupBracket::draw(
+            self.draw,
+            self.draw_seed ^ u64::from(round),
+            field,
+            &self.regions,
+        )
+        .0
+    }
+
+    fn field(&self, clubs: &[Club]) -> Vec<u32> {
+        if self.entrants.is_empty() {
+            Self::seeded_participants(clubs)
+        } else {
+            self.entrants.clone()
+        }
     }
 
     /// Senior first teams of the country's clubs, in seed order (highest
@@ -212,7 +283,11 @@ impl DomesticCup {
                 let round = t.num;
                 t.items.iter().map(move |i| (round, i))
             })
-            .filter(|(_, i)| i.date.date() == current_date && i.result.is_none())
+            .filter(|(_, i)| {
+                i.date.date() == current_date
+                    && i.result.is_none()
+                    && !self.league.unschedulable.contains(&i.id)
+            })
             .map(|(round, i)| LeagueMatch {
                 id: i.id.clone(),
                 league_id: i.league_id,
@@ -255,8 +330,9 @@ impl DomesticCup {
         // no prior bracket, so `champion` resolves to `None`.
         self.record_history(clubs);
         self.league.schedule = Schedule::new();
+        self.league.unschedulable.clear();
         self.league.matches = MatchStorage::new();
-        self.season_start_year = ctx.simulation.date.year();
+        self.resolve_edition(clubs, ctx.simulation.date.date());
         // A fresh edition re-arms the winner emit. Without this, a club
         // that won last season and entered the new draw on the same team id
         // would silently keep the previous edition's marker and never get
@@ -265,7 +341,7 @@ impl DomesticCup {
         self.award_emitted_winner_team_id = None;
         self.award_emitted_on = None;
 
-        let field = Self::seeded_participants(clubs);
+        let field = &self.entrants;
         if field.len() < 2 {
             debug!(
                 "🏆 Cup {} has fewer than two participants — no draw this season",
@@ -274,7 +350,7 @@ impl DomesticCup {
             return;
         }
 
-        let (pairings, _byes) = CupBracket::pair_knockout_round(&field);
+        let pairings = self.pair_round(1, field);
         let total = CupBracket::total_rounds(field.len());
         let (season_start, season_end) = self.season_window();
         let mut date = CupCalendar::round_date(season_start, season_end, 1, total);
@@ -301,7 +377,7 @@ impl DomesticCup {
     /// left, draw the next round from the survivors. A single survivor is
     /// the champion — the season's bracket is complete.
     fn maybe_generate_next_round(&mut self, clubs: &[Club], current_date: NaiveDate) {
-        let field = Self::seeded_participants(clubs);
+        let field = self.field(clubs);
         if field.len() < 2 {
             return;
         }
@@ -315,12 +391,12 @@ impl DomesticCup {
         }
 
         let alive_seeded = Self::reseed(&field, &alive);
-        let (pairings, _byes) = CupBracket::pair_knockout_round(&alive_seeded);
+        let next_round = (self.league.schedule.tours.len() + 1) as u8;
+        let pairings = self.pair_round(next_round, &alive_seeded);
         if pairings.is_empty() {
             return;
         }
 
-        let next_round = (self.league.schedule.tours.len() + 1) as u8;
         let total = CupBracket::total_rounds(field.len());
         let (season_start, season_end) = self.season_window();
         let mut date = CupCalendar::round_date(season_start, season_end, next_round, total);
@@ -366,7 +442,7 @@ impl DomesticCup {
         // Bracket size resolves which round is the final, so the match
         // builder can scale importance by stage. Computed from the seeded
         // field that round one was drawn from.
-        let total_rounds = Self::bracket_rounds(clubs);
+        let total_rounds = CupBracket::total_rounds(self.field(clubs).len());
         let scheduled = self.collect_today_matches(current_date, total_rounds);
         if scheduled.is_empty() {
             return LeagueBuildOutput {
@@ -379,9 +455,14 @@ impl DomesticCup {
         // Knockout: build via the inner league's matchday builder with
         // `knockout = true`, so a level score is settled by extra time
         // and (if needed) penalties.
-        let matches =
+        let mut matches =
             self.league
                 .build_matchday_matches(&scheduled, clubs, ctx, false, true, commitments);
+        for game in &mut matches {
+            game.fixture = game.fixture.with_tie(MatchTie::Single { extra_time: true });
+            game.fixture.neutral =
+                self.neutral_final && scheduled[0].cup_round == Some(total_rounds);
+        }
 
         LeagueBuildOutput {
             matches,
@@ -402,7 +483,7 @@ impl DomesticCup {
     /// `LeagueResult::process_local`.
     pub fn simulate_process(
         &mut self,
-        match_results: Vec<MatchResult>,
+        mut match_results: Vec<MatchResult>,
         pending: LeaguePendingState,
         clubs: &[Club],
         _ctx: &GlobalContext<'_>,
@@ -413,16 +494,33 @@ impl DomesticCup {
             ..
         } = pending;
 
-        self.league
-            .apply_matchday_results(&mut scheduled_matches, &match_results);
-
-        // Cup-side bookkeeping only — no standings table.
-        for mr in &match_results {
+        match_results.retain(|mr| {
+            if !self
+                .league
+                .schedule
+                .tours
+                .iter()
+                .flat_map(|t| &t.items)
+                .any(|i| {
+                    i.id == mr.id
+                        && i.result.is_none()
+                        && i.home_team_id == mr.home_team_id
+                        && i.away_team_id == mr.away_team_id
+                })
+                || (MatchTie::Single { extra_time: true })
+                    .winner(&mr.score)
+                    .is_none()
+            {
+                return false;
+            }
             self.league
                 .matches
                 .push(mr.copy_without_data_positions(), current_date);
             self.league.schedule.update_match_result(&mr.id, &mr.score);
-        }
+            true
+        });
+        self.league
+            .apply_matchday_results(&mut scheduled_matches, &match_results);
 
         // If the round just completed, draw the next one immediately so its
         // fixtures are on the calendar for upcoming ticks.
@@ -444,7 +542,7 @@ impl DomesticCup {
         if match_results.is_empty() {
             return Vec::new();
         }
-        let total_rounds = CupBracket::total_rounds(Self::seeded_participants(clubs).len());
+        let total_rounds = CupBracket::total_rounds(self.field(clubs).len());
         let mut team_to_club: FxHashMap<u32, u32> = FxHashMap::default();
         for club in clubs {
             for team in &club.teams.teams {
@@ -465,12 +563,8 @@ impl DomesticCup {
             if amount <= 0 {
                 continue;
             }
-            let winner = match mr.score.outcome() {
-                MatchResultOutcome::HomeWin => mr.home_team_id,
-                MatchResultOutcome::AwayWin => mr.away_team_id,
-                // A knockout tie can't truly end level (penalties decide);
-                // mirror the deterministic guard in `CupBracket::tie_winner`.
-                MatchResultOutcome::Draw => mr.home_team_id,
+            let Some(winner) = (MatchTie::Single { extra_time: true }).winner(&mr.score) else {
+                continue;
             };
             if let Some(&club_id) = team_to_club.get(&winner) {
                 payouts.push((club_id, amount));
@@ -503,7 +597,7 @@ impl DomesticCup {
     /// participant who never played (top seeds with a bye in round one,
     /// then a bye in later rounds too, are still alive).
     pub fn champion(&self, clubs: &[Club]) -> Option<u32> {
-        let field = Self::seeded_participants(clubs);
+        let field = self.field(clubs);
         CupBracket::cup_champion(&self.league.schedule.tours, &field)
     }
 

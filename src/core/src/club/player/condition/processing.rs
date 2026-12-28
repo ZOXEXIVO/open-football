@@ -334,30 +334,6 @@ impl ConditionRecoveryModel {
 }
 
 impl Player {
-    /// A new season opens: report to pre-season.
-    ///
-    /// Condition comes back to pre-season fitness, an international
-    /// call-up badge the tournament release should have cleared is dropped,
-    /// and last season's ban expires. Statistics are deliberately left
-    /// alone — `Player::on_season_end` takes them by `mem::take`, so
-    /// zeroing them here would erase the season the snapshot is about to
-    /// file.
-    pub fn on_pre_season(&mut self) {
-        const PRE_SEASON_CONDITION: i16 = 8500;
-
-        if self.player_attributes.condition < PRE_SEASON_CONDITION
-            && !self.player_attributes.is_injured
-        {
-            self.player_attributes.condition = PRE_SEASON_CONDITION;
-        }
-
-        self.statuses.remove(PlayerStatusType::Int);
-        self.statuses.remove(PlayerStatusType::IntU21);
-        self.clear_suspensions();
-        // Pre-season training counts as recent work.
-        self.player_attributes.days_since_last_match = 7;
-    }
-
     /// Daily condition processing (rest day — no training scheduled).
     /// Deficit-based, asymptotic recovery toward a per-player target.
     ///
@@ -367,7 +343,16 @@ impl Player {
     /// asymptotic — a player near their target gains little, a deeply
     /// depleted player gains the most — so ordinary rest never washes
     /// the squad into a flat distribution.
+    #[cfg(test)]
     pub(crate) fn process_condition_recovery(&mut self, now: NaiveDate) {
+        self.recover_for_phase(now, SeasonPhase::from_date(now));
+    }
+
+    pub(crate) fn recover_for_phase(&mut self, now: NaiveDate, phase: SeasonPhase) {
+        if self.load.condition_day >= Some(now) || self.load.last_match_date >= Some(now) {
+            return;
+        }
+        self.load.condition_day = Some(now);
         let natural_fitness = self.skills.physical.natural_fitness;
 
         if self.player_attributes.is_injured {
@@ -416,7 +401,7 @@ impl Player {
             let age_mult = ConditionRecoveryModel::age_recovery_mult(age);
             let debt_mult = ConditionRecoveryModel::debt_throttle(self.load.recovery_debt);
             let jaded_mult = ConditionRecoveryModel::jadedness_recovery_mult(jadedness);
-            let phase_bonus = SeasonPhase::from_date(now).condition_recovery_multiplier();
+            let phase_bonus = phase.condition_recovery_multiplier();
 
             // Small deterministic per-player noise so two identical
             // profiles don't track each other minute-for-minute over
@@ -459,7 +444,7 @@ impl Player {
         // body's slow constant-time housekeeping bleeds off some debt
         // even on pure rest days. Phase bonus folds in (off-season /
         // winter-break = bigger drain).
-        let phase_bonus = SeasonPhase::from_date(now).condition_recovery_multiplier();
+        let phase_bonus = phase.condition_recovery_multiplier();
         let natural_debt_reduction = (200.0 + (natural_fitness / 20.0) * 300.0)
             * ConditionRecoveryModel::NATURAL_DEBT_DRAIN_FACTOR
             * phase_bonus;
@@ -521,24 +506,15 @@ impl Player {
             (self.skills.physical.match_readiness - 0.2).max(0.0);
     }
 
-    /// Players not playing lose match sharpness over time — except in
-    /// pre-season, when structured training rebuilds it.
+    /// Sharpness gains are earned by attending camp, training or a match.
     pub(crate) fn process_match_readiness_decay(&mut self, now: NaiveDate) {
+        if self.load.readiness_day >= Some(now) || self.load.last_match_date >= Some(now) {
+            return;
+        }
+        self.load.readiness_day = Some(now);
         if self.player_attributes.is_injured {
-            // Already handled in process_injury_condition_decay
             return;
         }
-
-        let phase = SeasonPhase::from_date(now);
-        let phase_gain = phase.match_readiness_gain();
-        if phase_gain > 0.0 {
-            // Pre-season / winter-break conditioning actively rebuilds
-            // sharpness — override the idle-decay branch entirely.
-            self.skills.physical.match_readiness =
-                (self.skills.physical.match_readiness + phase_gain).min(20.0);
-            return;
-        }
-
         if self.player_attributes.days_since_last_match > 7 {
             // Accelerated decay after a week without matches
             self.skills.physical.match_readiness =
@@ -556,7 +532,10 @@ impl Player {
     /// the club's pre-season sessions, which run through the summer too
     /// and answer to the player's potential and age ceilings.
     pub(crate) fn on_offseason_camp_day(&mut self, training_quality: f32) {
-        if self.player_attributes.is_injured {
+        if self.player_attributes.is_injured
+            || self.player_attributes.is_in_recovery()
+            || self.statuses.is_on_international_duty()
+        {
             return;
         }
         let gain = 0.3 + training_quality * 0.4;

@@ -1,7 +1,10 @@
+use crate::club::board::BoardRaces;
 use chrono::NaiveDate;
 
 #[derive(Clone)]
 pub struct ClubContext<'c> {
+    pub races: BoardRaces,
+    pub project_credibility: f32,
     pub id: u32,
     pub name: &'c str,
     pub training_facility_quality: f32,
@@ -77,6 +80,8 @@ impl<'c> ClubContext<'c> {
             league_matches_played: 0,
             main_league_tier: 1,
             promotion_until: None,
+            races: BoardRaces::default(),
+            project_credibility: 0.0,
             medical_quality: 0.35,
             sports_science_quality: 0.35,
             youth_coaching_quality: 0.35,

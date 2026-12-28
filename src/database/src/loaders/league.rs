@@ -1,3 +1,6 @@
+use core::league::{
+    DayMonthPeriod, FFPThresholds, LeagueGroup, LeaguePlayoffConfig, LeagueSettings, PlayoffFormat,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize, Clone)]
@@ -8,6 +11,8 @@ pub struct ForeignPlayerEntry {
 
 #[derive(Deserialize, Clone)]
 pub struct LeagueEntity {
+    #[serde(default)]
+    pub financial_assessment: Option<FFPThresholds>,
     pub id: u32,
     /// Whether this league is active in the simulation. Set to false to skip.
     #[serde(default = "LeagueEntity::default_enabled")]
@@ -80,6 +85,43 @@ pub struct PlayoffConfigEntity {
 }
 
 impl LeagueEntity {
+    pub(crate) fn runtime_settings(&self) -> LeagueSettings {
+        LeagueSettings {
+            season_starting_half: DayMonthPeriod {
+                from_day: self.settings.season_starting_half.from_day,
+                from_month: self.settings.season_starting_half.from_month,
+                to_day: self.settings.season_starting_half.to_day,
+                to_month: self.settings.season_starting_half.to_month,
+            },
+            season_ending_half: DayMonthPeriod {
+                from_day: self.settings.season_ending_half.from_day,
+                from_month: self.settings.season_ending_half.from_month,
+                to_day: self.settings.season_ending_half.to_day,
+                to_month: self.settings.season_ending_half.to_month,
+            },
+            tier: self.tier,
+            promotion_spots: self.promotion_spots,
+            relegation_spots: self.relegation_spots,
+            league_group: self.league_group.as_ref().map(|g| LeagueGroup {
+                name: g.name.clone(),
+                competition: g.competition.clone(),
+                total_groups: g.total_groups,
+                level: g.level,
+                playoff: g.playoff.as_ref().map(|p| LeaguePlayoffConfig {
+                    qualifiers_per_group: p.qualifiers_per_group,
+                    format: p
+                        .format
+                        .as_deref()
+                        .map(PlayoffFormat::from_config_str)
+                        .unwrap_or(PlayoffFormat::SingleElimination),
+                    name: p.name.clone(),
+                    stage_names: p.stage_names.clone(),
+                }),
+            }),
+            split_season: self.settings.split_season,
+        }
+    }
+
     fn default_enabled() -> bool {
         false
     }

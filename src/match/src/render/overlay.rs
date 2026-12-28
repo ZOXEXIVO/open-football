@@ -105,6 +105,20 @@ impl Overlay {
             Bounds::new(x, y, w, h)
         })
     }
+    /// Fade one group of labels, icons and plates together.
+    pub fn layer(&mut self, opacity: f32, draw: impl FnOnce(&mut Self)) {
+        if opacity <= 0. {
+            return;
+        }
+        let start = self.instances.len();
+        draw(self);
+        if opacity < 1. {
+            for [_, _, ink, _] in &mut self.instances[start..] {
+                ink[3] *= opacity;
+            }
+        }
+    }
+
     pub fn pending(&self) -> usize {
         self.atlas.pending.len()
     }

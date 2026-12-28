@@ -40,6 +40,7 @@ use super::options::{LoanProspect, PlayerOptions};
 use crate::club::CareerRunway;
 use crate::club::player::contract::agent::PlayerAgent;
 use crate::club::player::language::LanguageProfile;
+use crate::club::player::mind::ambitions::{Ambitions, Opportunity, TradeOff};
 use crate::club::player::mind::objective::OfferPriority;
 use crate::club::player::mind::{
     AnchorView, CareerPlanView, EpochDay, GoalKind, MindSituation, PlayerMind,
@@ -135,6 +136,7 @@ pub struct OfferView {
     /// The buyer is the club that sold him, and how sharply that still
     /// stings, 0..1. Zero for everybody else.
     pub returning_to_seller: f32,
+    pub reunion: f32,
     /// What he would BE at the buying club, as a
     /// [`crate::transfers::squad::LevelBand`]. `None` when the caller
     /// cannot read the buyer's own standard — the plan term then pays
@@ -177,6 +179,7 @@ impl OfferView {
             deadline_urgency: 0.0,
             release_clause_triggered: false,
             returning_to_seller: 0.0,
+            reunion: 0.0,
             band_offered: None,
             buyer_standing: 0.0,
         }
@@ -290,6 +293,7 @@ pub struct PlayerStance {
     /// His memory of the buying club, −1..+1. Broke through here, won
     /// everything here, was sold against his will, was lied to.
     pub buyer_sentiment: f32,
+    pub ambitions: Ambitions,
     /// The credibility of a sporting promise from this specific borrower.
     pub borrower_role_trust: f32,
     pub previous_loan_adjustment: Option<f32>,
@@ -358,6 +362,7 @@ impl PlayerStance {
             stay_pressure: 0.0,
             secure_future_pressure: 0.0,
             buyer_sentiment: 0.0,
+            ambitions: Ambitions::default(),
             borrower_role_trust: 0.0,
             previous_loan_adjustment: None,
             agent_bias: 0.0,
@@ -465,6 +470,7 @@ impl PlayerStance {
     /// formed the want is not read as perfectly settled.
     pub fn with_mind(mut self, mind: &PlayerMind, mood_desire: f32, today: EpochDay) -> Self {
         self.plan = mind.career.plan_view(today);
+        self.ambitions = mind.career.ambitions;
         self.anchors = mind.career.anchor_view(today, self.age, self.own_level);
         self.return_home_desire = mind
             .pressure_of(GoalKind::GoHome)
@@ -595,6 +601,7 @@ impl TermsRefusalCause {
 pub struct Appraisal {
     /// `U` — the sum, before the private disposition.
     pub utility: f32,
+    pub tradeoff: TradeOff,
     pub pitch: f32,
     pub money: f32,
     pub sport: f32,
@@ -670,7 +677,7 @@ impl Appraisal {
     pub fn explain(&self) -> String {
         format!(
             "U={:+.3} (M{:+.3} S{:+.3} R{:+.3} P{:+.3} H{:+.3} D{:+.3} A{:+.3} F{:+.3} \
-             N{:+.3} L{:+.3} C{:+.3} pitch{:+.3}) eps={:+.3} w_m={:.2} reservation={}",
+             N{:+.3} L{:+.3} C{:+.3} pitch{:+.3}) eps={:+.3} w_m={:.2} reservation={} choice={:?}",
             self.utility,
             self.money,
             self.sport,
@@ -687,6 +694,7 @@ impl Appraisal {
             self.disposition,
             self.money_weight,
             self.reservation_wage,
+            self.tradeoff,
         )
     }
 }
@@ -1158,11 +1166,13 @@ impl PlayerOfferAppraisal {
                 offer.buyer_club_id,
             )
         };
-        let career = if pull > 0.0 {
-            cfg.career_gain * pull
-        } else {
-            cfg.career_cost * pull * (1.0 - money_weight)
-        };
+        let tradeoff = Self::ambition_tradeoff(stance, offer);
+        let career = tradeoff.value
+            + if pull > 0.0 {
+                cfg.career_gain * pull
+            } else {
+                cfg.career_cost * pull * (1.0 - money_weight)
+            };
 
         let pitch = offer.pitch.as_ref().map_or(0.0, |pitch| {
             Self::pitch_effect(stance, pitch, offer.alternative_share)
@@ -1181,6 +1191,7 @@ impl PlayerOfferAppraisal {
 
         Appraisal {
             utility,
+            tradeoff,
             pitch,
             money,
             sport,
@@ -1226,11 +1237,30 @@ impl PlayerOfferAppraisal {
         anchor - (anchor - fair) * f64::from(flexibility)
     }
 
+    fn ambition_tradeoff(stance: &PlayerStance, offer: &OfferView) -> TradeOff {
+        let Some((share, _)) = offer.projected_shares else {
+            return TradeOff::default();
+        };
+        stance.ambitions.compare(Opportunity {
+            club: offer.buyer_club_id,
+            priority: stance.plan.priority,
+            start_share: share,
+            available: offer.available_from,
+            position: offer.projected_role,
+            continental: offer.continental_entry == Some(true),
+            reunion: offer.reunion,
+        })
+    }
+
     fn defer_return(stance: &PlayerStance, offer: &OfferView) -> bool {
         offer.is_favourite_club
             && matches!(
                 stance.plan.priority,
-                Some(OfferPriority::FirstMinutes | OfferPriority::StartingRole(_))
+                Some(
+                    OfferPriority::FirstMinutes
+                        | OfferPriority::StartingRole(_)
+                        | OfferPriority::BeforeSelection { .. }
+                )
             )
             && offer.projected_shares.map_or_else(
                 || offer.promised_status == Some(PromisedSquadStatus::HotProspectForTheFuture),
@@ -1617,6 +1647,81 @@ mod tests {
 
     fn appraise(stance: &PlayerStance, offer: &OfferView) -> Appraisal {
         PlayerOfferAppraisal::appraise(stance, offer, 0.0, &AppraisalConfig::default())
+    }
+
+    #[test]
+    fn competing_ambitions_require_a_job_and_identify_what_is_given_up() {
+        use crate::club::player::mind::ambitions::Ambition;
+        let mut p = premier_league_star(21);
+        let date = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        p.plan.priority = Some(OfferPriority::BeforeSelection {
+            on: NaiveDate::from_ymd_opt(2026, 3, 7).unwrap(),
+            position: None,
+        });
+        p.ambitions = Ambitions {
+            favourite: 9,
+            former: 12,
+            attachment: 0.22,
+            ..Default::default()
+        };
+        let chance = OfferView {
+            buyer_club_id: 9,
+            projected_shares: Some((0.05, 0.75)),
+            is_favourite_club: true,
+            available_from: Some(date),
+            ..OfferView::neutral()
+        };
+        let starts = OfferView {
+            buyer_club_id: 8,
+            projected_shares: Some((0.8, 0.75)),
+            is_favourite_club: false,
+            ..chance
+        };
+        assert!(appraise(&p, &starts).utility > appraise(&p, &chance).utility);
+        assert_eq!(
+            appraise(&p, &chance).tradeoff.displaced,
+            Some(Ambition::FavouriteDebut)
+        );
+        p.plan.priority = None;
+        p.ambitions.leadership = 0.30;
+        p.ambitions.legacy = 0.15;
+        p.ambitions.continental = 0.35;
+        let european = OfferView {
+            continental_entry: Some(true),
+            ..starts
+        };
+        let decision = appraise(&p, &european).tradeoff;
+        assert_eq!(
+            (decision.leading, decision.displaced),
+            (
+                Some(Ambition::ContinentalFootball),
+                Some(Ambition::Captaincy)
+            )
+        );
+        assert_eq!(
+            appraise(&p, &starts).tradeoff.leading,
+            Some(Ambition::Captaincy)
+        );
+        p.ambitions.leadership = 0.0;
+        assert_eq!(
+            appraise(&p, &starts).tradeoff.leading,
+            Some(Ambition::Legacy)
+        );
+        let reunion = OfferView {
+            reunion: 0.9,
+            ..starts
+        };
+        let home = OfferView {
+            buyer_club_id: 12,
+            ..starts
+        };
+        assert!(appraise(&p, &reunion).utility > appraise(&p, &home).utility);
+        let closed = OfferView {
+            projected_shares: None,
+            ..reunion
+        };
+        assert_eq!(appraise(&p, &closed).tradeoff.leading, None);
+        assert_eq!(appraise(&p, &home).tradeoff.leading, Some(Ambition::Return));
     }
 
     #[test]

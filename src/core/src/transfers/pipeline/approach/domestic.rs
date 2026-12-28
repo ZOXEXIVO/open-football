@@ -480,7 +480,7 @@ impl DomesticApproachPass {
         // ability/potential from monitoring rows or reports.
         // Drives both the buy/loan decision and (further down)
         // the offer strategy. Hidden PA is never consulted.
-        let scout = ScoutView::for_player(buyer.plan, player_id, date);
+        let scout = ScoutView::for_brief(buyer.plan, player_id, date, request);
 
         let target = PlayerView::find_player_in_country(country, player_id);
         let player_age = target.map(|p| p.age(date)).unwrap_or(25);
@@ -488,12 +488,14 @@ impl DomesticApproachPass {
         // "Gettable" signals: a peer/bigger seller only parts with
         // a prospect who is listed, wants out, or barely plays.
         let target_available = Self::target_available(target);
-        let expected_wage = Self::expected_wage(
-            target,
-            player_age,
-            buyer.buying_rep_score,
-            buyer.buying_league_reputation,
-        );
+        let expected_wage = target.map_or(0, |p| {
+            scout.wage(
+                p,
+                date,
+                buyer.buying_rep_score,
+                buyer.buying_league_reputation,
+            )
+        });
         let (selling_rep_score, selling_league_reputation) =
             Self::selling_standing(country, selling_club_id);
 
@@ -581,25 +583,6 @@ impl DomesticApproachPass {
                     || p.statistics.total_games() < 10
             })
             .unwrap_or(false)
-    }
-
-    /// The annual wage the buyer would commit to him, when he is readable.
-    fn expected_wage(
-        target: Option<&Player>,
-        player_age: u8,
-        buying_rep_score: f32,
-        buying_league_reputation: u16,
-    ) -> u32 {
-        target
-            .map(|p| {
-                WageCalculator::expected_annual_wage(
-                    p,
-                    player_age,
-                    buying_rep_score,
-                    buying_league_reputation,
-                )
-            })
-            .unwrap_or(0)
     }
 
     /// The selling club's reputation score and league reputation.

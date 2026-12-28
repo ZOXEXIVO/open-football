@@ -51,8 +51,8 @@ use crate::transfers::view::club::ArrivalRoom;
 use crate::transfers::view::club::ClubView;
 use crate::utils::IntegerUtils;
 use crate::{
-    ClubAffair, Country, Person, Player, PlayerClubContract, PlayerFieldPositionGroup,
-    PlayerSquadStatus, PlayerStatusType, Team,
+    ClubAffair, Country, Player, PlayerClubContract, PlayerFieldPositionGroup, PlayerSquadStatus,
+    PlayerStatusType, Team,
 };
 use chrono::{Days, NaiveDate};
 use log::debug;
@@ -77,6 +77,26 @@ struct StagedPreContract {
 }
 
 impl StagedPreContract {
+    fn available(&self, country: &Country, date: NaiveDate) -> bool {
+        country
+            .clubs
+            .iter()
+            .find(|c| c.id == self.from_club_id)
+            .and_then(|c| c.teams.iter().find_map(|t| t.players.find(self.player_id)))
+            .is_some_and(|p| {
+                p.pending_pre_contract().is_none()
+                    && p.future_purchase.is_none()
+                    && p.contract.is_some()
+                    && p.permits_contract(date, self.agreement.contract_years)
+                    && p.cleared_to_register(
+                        Some(country.id),
+                        country.id,
+                        self.to_club_id,
+                        self.joining,
+                    )
+            })
+    }
+
     fn record_mandate(
         &mut self,
         country: &Country,
@@ -336,21 +356,7 @@ impl PreContractManager {
 
         // Phase B (write): stamp the agreement onto each chosen player.
         for mut decision in staged {
-            let available = country
-                .clubs
-                .iter()
-                .find(|c| c.id == decision.from_club_id)
-                .and_then(|c| {
-                    c.teams
-                        .iter()
-                        .find_map(|t| t.players.find(decision.player_id))
-                })
-                .is_some_and(|p| {
-                    p.pending_pre_contract().is_none()
-                        && p.future_purchase.is_none()
-                        && p.contract.is_some()
-                });
-            if !available {
+            if !decision.available(country, date) {
                 continue;
             }
             if !Self::reserve(country, &mut decision, date) {
@@ -661,7 +667,7 @@ impl PreContractManager {
                             potential: PotentialEstimator::observable_ceiling(player, date),
                             recent_growth: PotentialEstimator::recent_growth(player, date),
                             current_reputation: player.player_attributes.current_reputation,
-                            age: player.age(date),
+                            age: player.registration_age(date),
                             days_to_expiry,
                             level_floor: player.level_floor(date, league_rep),
                         });
@@ -1504,24 +1510,39 @@ mod tests {
         }
     }
 
-    /// Spec #2: accepting a renewal voids any pre-contract the player had
-    /// agreed with a rival, so the expiry pass can never fire it later.
     #[test]
-    fn accepting_a_renewal_clears_a_staged_pre_contract() {
+    fn a_binding_pre_contract_blocks_a_conflicting_renewal_but_allows_spring_selection() {
+        use crate::r#match::squad::selection::model::{EligibilityEvaluator, FixtureEligibility};
         let today = PreContractFixtures::d(2026, 3, 1);
         let mut player = PreContractFixtures::leaving_player(1, today, 120);
+        let old_end = player.contract.as_ref().unwrap().expiration;
         player.stage_pre_contract(PreContractFixtures::agreement_to(200, today), today);
-        assert!(player.pending_pre_contract().is_some());
-
-        // The current club's renewal offer is accepted through the shared
-        // contract-install chokepoint.
+        player.stage_pre_contract(PreContractFixtures::agreement_to(300, today), today);
         let proposal = PlayerContractProposal::basic(70_000, 3, 10, 0, 0, None);
         AcceptContractHandler::process(&mut player, proposal, today);
-
-        assert!(
-            player.pending_pre_contract().is_none(),
-            "accepting a renewal must void the rival pre-contract"
-        );
+        assert_eq!(player.pending_pre_contract().unwrap().to_club_id, 200);
+        assert_eq!(player.contract.as_ref().unwrap().expiration, old_end);
+        let fixture = |id| FixtureEligibility {
+            club_id: Some(id),
+            ..Default::default()
+        };
+        assert!(EligibilityEvaluator::loan_opportunity(
+            &player,
+            &fixture(100),
+            today,
+            false
+        ));
+        assert!(!EligibilityEvaluator::loan_opportunity(
+            &player,
+            &fixture(200),
+            today,
+            false
+        ));
+        player.statuses.add(today, PlayerStatusType::Bid);
+        assert!(player.immediate_departure());
+        player.statuses.remove(PlayerStatusType::Bid);
+        assert!(!player.immediate_departure());
+        assert_eq!(player.pending_pre_contract().unwrap().to_club_id, 200);
     }
 
     /// Spec #4: any club change (sold, swept to the pool, signed elsewhere)
@@ -1540,31 +1561,31 @@ mod tests {
         );
     }
 
-    /// Spec #2: a player who renewed before expiry must NOT be routed to
-    /// his old agreed club when his (renewed) deal later lapses — the
-    /// agreement is gone, so no pre-contract move fires.
     #[test]
-    fn a_renewed_player_is_not_moved_by_his_stale_pre_contract_on_expiry() {
+    fn a_later_foreign_limit_cannot_void_an_agreed_arrival() {
         let today = PreContractFixtures::d(2026, 6, 30);
-        let mut player = PreContractFixtures::leaving_player(1, today, 120);
+        let mut player = PreContractFixtures::leaving_player(1, today, 0);
+        player.country_id = 99;
         player.stage_pre_contract(PreContractFixtures::agreement_to(200, today), today);
-
-        // Renew, then prove the agreement is gone.
-        let proposal = PlayerContractProposal::basic(70_000, 3, 10, 0, 0, None);
-        AcceptContractHandler::process(&mut player, proposal, today);
-        assert!(player.pending_pre_contract().is_none());
-
-        // Simulate the renewed deal lapsing much later and run the pass.
-        player.contract = None;
-        let club_b =
+        let seller =
             PreContractFixtures::club(100, PreContractFixtures::team(10, 100, vec![player]));
-        let club_a = PreContractFixtures::plain_buyer(200);
-        let mut country = PreContractFixtures::country(vec![club_b, club_a]);
+        let mut country =
+            PreContractFixtures::country(vec![seller, PreContractFixtures::plain_buyer(200)]);
+        country.regulations.foreign_player_limit = Some(0);
         PreContractFixtures::run_free_agents(&mut country, today);
-
-        assert!(
-            !PreContractFixtures::pre_contract_move_to(&country, 200),
-            "a renewed player's stale pre-contract must never execute"
+        PreContractFixtures::run_free_agents(&mut country, today);
+        assert_eq!(
+            PreContractFixtures::find_player(&country, 1).unwrap().0,
+            200
+        );
+        assert_eq!(
+            country
+                .transfer_market
+                .transfer_history
+                .iter()
+                .filter(|t| t.player_id == 1)
+                .count(),
+            1
         );
     }
 
@@ -1642,11 +1663,8 @@ mod tests {
         }
     }
 
-    /// Spec #4: if the buyer has filled its squad by expiry day, the
-    /// pre-contract can't execute — the player stays put (and is left for
-    /// the open free-agent pool), the agreement is not forced through.
     #[test]
-    fn pre_contract_does_not_fire_when_the_buyer_is_full_at_expiry() {
+    fn pre_contract_survives_the_buyer_filling_its_squad_at_expiry() {
         let today = PreContractFixtures::d(2026, 6, 30);
         let mut player = PreContractFixtures::leaving_player(1, today, 0);
         player.stage_pre_contract(PreContractFixtures::agreement_to(200, today), today);
@@ -1660,10 +1678,10 @@ mod tests {
         let (club_id, _) =
             PreContractFixtures::find_player(&country, 1).expect("player must still exist");
         assert_eq!(
-            club_id, 100,
-            "a full buyer means the pre-contract can't execute; the player falls through to the pool"
+            club_id, 200,
+            "a signed arrival honours the earlier reservation"
         );
-        assert!(!PreContractFixtures::pre_contract_move_to(&country, 200));
+        assert!(PreContractFixtures::pre_contract_move_to(&country, 200));
     }
 
     /// Spec #4: a pre-contract pointing at the player's OWN club is a no-op
@@ -1947,7 +1965,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_contract_lapses_when_the_buyer_has_since_stocked_the_position() {
+    fn a_pre_contract_stands_when_the_buyer_has_since_stocked_the_position() {
         let today = PreContractFixtures::d(2026, 6, 30);
         let mut leaving = keeper(1, 80);
         leaving.contract = Some(PlayerClubContract::new(60_000, today));
@@ -1960,8 +1978,8 @@ mod tests {
         PreContractFixtures::run_free_agents(&mut country, today);
 
         assert!(
-            !PreContractFixtures::pre_contract_move_to(&country, 200),
-            "a buyer that has filled the position since the agreement lets it lapse"
+            PreContractFixtures::pre_contract_move_to(&country, 200),
+            "the new manager's choice cannot cancel a signed arrival"
         );
     }
 

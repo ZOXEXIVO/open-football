@@ -21,22 +21,35 @@ The match clock SHALL advance in fixed increments for the duration of each timed
 - **THEN** the busier period's stoppage time is strictly greater than the other's
 
 ### Requirement: Match result recording
-On completion, the system SHALL produce a match result carrying each team's final score (including any penalty shootout tally), the goals that were scored with enough detail to reconstruct each one, and an outcome (home win / away win / draw) derived from the regulation-plus-extra-time score, falling back to the shootout tally when that score is level.
+The result SHALL preserve the goals and their details for this match, each team's total after any extra time, the outcome of this fixture and any separate shootout tally. A single-match decider SHALL use the shootout winner when level. For a two-leg tie the result SHALL distinguish the score on the night, the aggregate and the team advancing. Each kick and its outcome SHALL belong to the team that took it regardless of home order or kicking order.
 
 #### Scenario: Regulation score decides the outcome
 - **WHEN** a match ends with the two teams' goal tallies unequal after any extra time
 - **THEN** the recorded outcome favors the team with the higher tally, regardless of any shootout data present
 
 #### Scenario: Shootout breaks a level tie
-- **WHEN** a match's regulation-plus-extra-time score is level and a penalty shootout took place
+- **WHEN** a single-match decider's regulation-plus-extra-time score is level and a penalty shootout took place
 - **THEN** the recorded outcome favors whichever side won the shootout, and a level shootout is never itself recorded as the deciding state
 
+#### Scenario: The winner on the night goes out
+- **WHEN** A won at home 1–0 and B wins the return match 1–0 after any required extra time, then A wins the kicks 5–4
+- **THEN** the result records the return win for B, 1–1 on aggregate, five shootout goals for A and qualification for A
+
 ### Requirement: Player physical snapshot at match exit
-For every player who featured in the match, the system SHALL record a physical snapshot of the player's condition at the moment they left the pitch (substituted or full time), computed from their entry time to their exit time.
+Every participant's minutes, performance and physical load SHALL cover entry until substitution, permanent injury departure, dismissal or final whistle, whichever ends participation first. The exit snapshot SHALL be retained at full time. The event record SHALL preserve each caution and dismissal with its player, time and cause once, including cards for players who subsequently leave. A dismissal SHALL consume no substitution.
 
 #### Scenario: Substituted player's stats freeze at the substitution
 - **WHEN** a player is replaced before full time
-- **THEN** that player's recorded minutes played and physical snapshot reflect the moment of substitution rather than the remainder of the match
+- **THEN** that player's recorded minutes played and physical snapshot reflect the moment of substitution
+
+#### Scenario: An early sending-off
+- **WHEN** a starter is shown a direct red after 15 elapsed minutes
+- **THEN** his line records 15 minutes, one dismissal and his condition at departure, even if the match goes to extra time
+
+#### Scenario: A substitute receives a second caution
+- **WHEN** a substitute enters after 60 elapsed minutes and receives his second yellow after 75
+- **THEN** his line has 15 minutes, both cautions and one dismissal caused by the second caution
+- **AND** the team uses only the original substitution and no further action is credited to him
 
 ### Requirement: The match result carries the standard of football
 Every completed match SHALL record, in its result, the standard of football the match read from both sides at kickoff.
@@ -56,6 +69,8 @@ Every completed match SHALL record, in its result, each in-play penalty that was
 beside the record of which keeper saved each penalty. A result produced by a remote match worker SHALL carry the same
 record as a result produced locally for the same fixture, squads and seed.
 
+For a shootout the result SHALL record each attempt separately with its taker, team, opposing keeper, order and outcome. A save, a kick wide or over, and a miss off the frame SHALL remain distinguishable. Only a keeper stop SHALL credit a save. Missing evidence in older records SHALL remain unknown.
+
 #### Scenario: A missed penalty is recorded against its taker
 - **WHEN** a player's in-play penalty is saved or goes wide during a match
 - **THEN** the match result records that he missed a penalty
@@ -67,6 +82,10 @@ record as a result produced locally for the same fixture, squads and seed.
 #### Scenario: Local and remote results agree on misses
 - **WHEN** the same fixture, squads and seed are played once locally and once on a remote match worker
 - **THEN** both results record the same missed penalties
+
+#### Scenario: Three unsuccessful kicks yield one save
+- **WHEN** kicks against one keeper are saved, hit the post and go wide respectively
+- **THEN** three takers have failed to score and the keeper receives exactly one save
 
 ### Requirement: Fixture-derived environment and referee
 Every match SHALL be played in an environment (weather, pitch condition, crowd intensity, home advantage, importance, derby intensity) derived from its fixture — date, venue, competition and the two clubs — and officiated by a referee profile that varies between matches, with the draw seeded so that the same fixture and seed always produce the same environment and referee. A friendly SHALL receive a lower importance and crowd than a competitive fixture at the same venue.
@@ -133,3 +152,10 @@ For each active keeper, position recordings SHALL preserve facing, movement inte
 - **WHEN** the same seeded match is run with position recording disabled, clipped and full
 - **THEN** keeper movements, contacts, scores and player statistics agree across runs
 - **AND** with positions disabled no keeper motion track is produced
+
+### Requirement: Match execution preserves football context and outcomes
+A worker SHALL receive the same edition rules, team identities, prior leg score, coaching instructions, partnership evidence and set-piece designations as a local match. With the same engine, inputs and seed, local play, remote play and local retry SHALL agree on decisions, events, stints, outcomes and qualification. An incompatible worker SHALL be bypassed.
+
+#### Scenario: A return leg crosses the worker boundary
+- **WHEN** a seeded return leg with a dismissed starter, an interval substitution and a shootout runs locally and through a worker round trip
+- **THEN** both runs agree on the active roles, replacement takers, cards, minutes, kick order, results and advancing team

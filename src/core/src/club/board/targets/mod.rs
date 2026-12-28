@@ -470,7 +470,13 @@ impl<'a> SeasonBudgetDerivation<'a> {
                 | LongTermGoal::WinContinental
                 | LongTermGoal::PromotionToTopFlight => frac = frac.min(0.10),
                 LongTermGoal::EstablishTopHalf => frac = frac.min(0.45),
-                LongTermGoal::Survive => frac = frac.max(0.72),
+                LongTermGoal::Survive
+                    if self.board_ctx.distance_to_relegation != i16::MAX
+                        || self.board_ctx.races.deadline.is_none() =>
+                {
+                    frac = frac.max(0.72)
+                }
+                LongTermGoal::Survive => {}
                 LongTermGoal::WinDomesticCup => {}
             }
         }
@@ -481,6 +487,12 @@ impl<'a> SeasonBudgetDerivation<'a> {
         }
 
         frac = frac.clamp(0.02, 0.97);
+        if self.board_ctx.newly_promoted
+            && let Some(safe) = self.board_ctx.races.safety
+        {
+            let position = safe.places.min(self.board_ctx.league_size);
+            return (position.saturating_sub(1).max(1), position);
+        }
         let expected = ((frac * league_sz).round() as u8).clamp(1, self.board_ctx.league_size);
         // Acceptable floor sits a quarter-table below the target.
         let buffer = (league_sz * 0.25).max(2.0) as u8;

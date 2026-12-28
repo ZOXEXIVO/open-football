@@ -1,9 +1,10 @@
 use crate::shared::PersonIdOrder;
 use crate::utils::random::engine::RandomEngine;
 use chrono::{Datelike, NaiveDate};
+use crossbeam_deque::{Injector, Steal};
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 
 /// Optional seeded census scheduler. Each country owns its mutable data and
 /// reads the same world snapshot. A private one-thread registry keeps *all*
@@ -78,11 +79,17 @@ impl CountryWorkers {
         process: impl Fn(T) -> R + Sync,
     ) -> Vec<R> {
         let count = items.len();
-        let queue = Mutex::new(items.into_iter().enumerate());
+        let queue = Injector::new();
+        for item in items.into_iter().enumerate() {
+            queue.push(item);
+        }
         let order = Arc::new(PersonIdOrder::new(count));
         let run = |results: &mut Vec<(usize, R)>| loop {
-            let next = queue.lock().unwrap().next();
-            let Some((index, item)) = next else { break };
+            let (index, item) = match queue.steal() {
+                Steal::Success(job) => job,
+                Steal::Retry => continue,
+                Steal::Empty => break,
+            };
             let key = phase.key(date, country_id(&item));
             let result = order.in_turn(index, || {
                 RandomEngine::with_country_stream(key, || process(item))
@@ -90,9 +97,15 @@ impl CountryWorkers {
             results.push((index, result));
         };
         let lanes = &self.lanes[..count.min(self.lanes.len())];
-        let mut results: Vec<_> = lanes.iter().map(|_| Vec::new()).collect();
+        let mut results: Vec<_> = lanes
+            .iter()
+            .map(|_| Vec::with_capacity(count.div_ceil(lanes.len())))
+            .collect();
         Self::dispatch(lanes, &mut results, &run);
-        let mut ordered: Vec<_> = results.into_iter().flatten().collect();
+        let mut ordered = Vec::with_capacity(count);
+        for lane in results {
+            ordered.extend(lane);
+        }
         ordered.sort_unstable_by_key(|(index, _)| *index);
         ordered.into_iter().map(|(_, result)| result).collect()
     }
@@ -125,6 +138,20 @@ mod tests {
     use std::sync::atomic::{AtomicU32, Ordering};
 
     #[test]
+    fn empty_phase_dispatches_no_country_jobs() {
+        let workers = CountryWorkers::new(2).unwrap();
+        let date = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let results = workers.map(
+            Vec::<u32>::new(),
+            date,
+            CountryPhase::Snapshot,
+            |id| *id,
+            |id| id,
+        );
+        assert!(results.is_empty());
+    }
+
+    #[test]
     fn countries_replay_nested_draws_and_person_ids_across_worker_counts() {
         let _seed = RandomEngine::hold_seed_for_test(17);
         let date = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
@@ -133,7 +160,7 @@ mod tests {
             let first_wave = Barrier::new(workers);
             let next_id = AtomicU32::new(0);
             scheduler.map(
-                (1..19u32).collect(),
+                (1..=129u32).collect(),
                 date,
                 CountryPhase::Matchday,
                 |id| *id,
@@ -156,6 +183,7 @@ mod tests {
             )
         };
         let one = evaluate(1);
+        assert!(one.iter().map(|r| r.0).eq(1..=129));
         assert_eq!(one, evaluate(4));
         assert_eq!(one, evaluate(4));
         assert_ne!(one[0].1, one[1].1);

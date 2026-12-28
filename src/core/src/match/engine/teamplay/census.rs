@@ -3,7 +3,7 @@
 //! began and ended. Fed once a tick from the match loop and folded into the
 //! result's tally at full time; it reads the match and never changes it.
 
-use crate::r#match::engine::ball::ball::OffsideLine;
+use crate::r#match::engine::ball::ball::{OffsideLine, PossessionSource};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::result::team_census::{
     LedgerState, PossessionEnd, PossessionTally, StateLedger, TeamCensusTally,
@@ -144,6 +144,11 @@ impl TeamCensus {
         self.last_progress = progress;
         self.length = length;
         self.track_possession(inputs, team_ids, goals, length);
+        if inputs.playing_time == PlayingTime::Live
+            && let Some(open) = self.open
+        {
+            self.tally.live_ticks[open.side] += 1;
+        }
     }
 
     pub fn finish(&mut self, tally: &mut MatchTally) {
@@ -182,6 +187,15 @@ impl TeamCensus {
             } else if self.counters[held].shots > open.shots_at_start {
                 PossessionEnd::Shot
             } else if inputs.playing_time == PlayingTime::Live {
+                let ball = &inputs.field.ball;
+                let source = if ball.current_owner.is_some()
+                    && ball.current_owner == ball.possession_source_for
+                {
+                    ball.possession_source
+                } else {
+                    PossessionSource::Unknown
+                };
+                self.tally.turnovers[held][source.index()] += 1;
                 PossessionEnd::LostInPlay
             } else {
                 PossessionEnd::DeadBall

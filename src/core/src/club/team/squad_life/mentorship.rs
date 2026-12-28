@@ -1,27 +1,12 @@
-//! Mentorship — senior players tutoring juniors.
-//!
-//! FM has a thin tutoring system where one senior "tutors" one junior and
-//! slowly nudges the junior's personality attributes. This module takes the
-//! same idea further:
-//!
-//! 1. **Automatic pairing** by the Head of Youth Development when a club
-//!    has both eligible mentors and mentees. No manual UI required.
-//! 2. **Multi-axis transfer**: personality (ambition/professionalism/
-//!    determination), plus a tiny weekly CA nudge that represents the
-//!    tactical/positional know-how rubbing off.
-//! 3. **Rapport-aware**: mentors with high Man Management (if a staff
-//!    member is supervising) or high `leadership` skill progress faster.
-//! 4. **Position-aware**: a striker is mentored by a striker, a CB by a CB.
-//! 5. **Status-driven**: both sides get the `Tut`/`Lrn` status set, which
-//!    is visible in the UI so the manager can see who's pairing with whom.
-//!
-//! The pass runs weekly alongside training. It iterates the main team,
-//! builds pairings, and applies gentle nudges to the mentee.
+//! A weekly review pairs senior and junior players, then credits only
+//! shared, supervised sessions. The participants retain separate records
+//! when a placement ends or one of them changes squads.
 
 use crate::PlayerFieldPositionGroup;
 use crate::PlayerHappiness;
 use crate::club::person::Person;
 use crate::club::player::development::Mentoring;
+use crate::club::player::development::SkillKey;
 use crate::club::player::language::Language;
 use crate::club::player::traits::PlayerTrait;
 use crate::club::{
@@ -32,6 +17,7 @@ use crate::{
     HappinessEventFollowUp, HappinessEventScope, HappinessEventSeverity, TeammateConflictContext,
     TeammateConflictReason,
 };
+use chrono::Duration;
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 use std::cmp::Ordering;
@@ -40,6 +26,71 @@ use std::cmp::Ordering;
 /// rejected outright. Stops the system from forcing mismatched pairs that
 /// would either do nothing or actively hurt the mentee.
 pub const MIN_COMPATIBILITY: f32 = 55.0;
+
+#[derive(Clone, Copy, Debug)]
+pub struct MentoringPeriod {
+    pub team: u32,
+    pub partner: u32,
+    pub teaching: bool,
+    pub focus: SkillKey,
+    pub assigned: NaiveDate,
+    pub review: NaiveDate,
+    pub last_check: Option<NaiveDate>,
+    pub last_meeting: Option<NaiveDate>,
+    pub meetings: u8,
+    pub absences: u8,
+    pub ended: Option<NaiveDate>,
+}
+
+impl Player {
+    pub(crate) fn active_pair(&self) -> Option<&MentoringPeriod> {
+        self.decision_history
+            .mentoring
+            .last()
+            .filter(|m| m.ended.is_none())
+    }
+
+    pub(crate) fn mentoring_focus(&self) -> Option<SkillKey> {
+        let m = self.active_pair()?;
+        (!m.teaching && m.meetings >= 3).then_some(m.focus)
+    }
+
+    pub(crate) fn mentor_left(&mut self, departing: u32, day: NaiveDate, country: u32) -> bool {
+        let Some(m) = self
+            .decision_history
+            .mentoring
+            .last()
+            .copied()
+            .filter(|m| m.partner == departing && !m.teaching && m.meetings > 0)
+        else {
+            return false;
+        };
+        if m.ended.is_some() {
+            return m.ended == Some(day);
+        }
+        let bond = self
+            .relations
+            .get_player(departing)
+            .map_or(50.0, |r| r.friendship);
+        self.on_mentor_departed(departing, bond, country != 0 && country == self.country_id);
+        self.close_mentoring(day);
+        true
+    }
+
+    pub(crate) fn close_mentoring(&mut self, date: NaiveDate) {
+        if let Some(period) = self.decision_history.mentoring.last_mut()
+            && period.ended.is_none()
+        {
+            period.ended = Some(date);
+            self.relations.clear_mentorship(period.partner);
+            self.statuses.remove(if period.teaching {
+                PlayerStatusType::Lrn
+            } else {
+                PlayerStatusType::Tut
+            });
+        }
+    }
+}
 
 /// One successful tutoring pair this tick.
 pub struct MentorshipPairing {
@@ -206,25 +257,26 @@ impl MentorshipProcessor {
         players: &mut [Player],
         date: NaiveDate,
         head_of_youth_wwy: u8,
+        team: u32,
     ) -> Vec<MentorshipPairing> {
-        if players.len() < 2 {
-            return Vec::new();
-        }
+        let mut pairings = Self::ongoing(players, date, team);
         let (mut mentors, mut mentees) = Self::score_candidates(players, date);
-        if mentors.is_empty() || mentees.is_empty() {
-            return Vec::new();
-        }
-
         // Sort by score — best mentors/mentees first.
         mentors.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
         mentees.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-        let pairings = Self::match_pairs(players, date, &mentors, &mentees);
+        for (i, j, compat) in Self::match_pairs(players, date, &mentors, &mentees) {
+            Self::assign(players, i, j, team, date);
+            pairings.push((i, j, compat));
+        }
 
         // Head of Youth Development amplifies transfer rate: elite HoY → +25%.
         let hoy_factor = 1.0 + (head_of_youth_wwy as f32 / 20.0 - 0.5).max(0.0) * 0.5;
         let mut applied: Vec<MentorshipPairing> = Vec::with_capacity(pairings.len());
 
         for (mentor_idx, mentee_idx, compat) in &pairings {
+            let Some(date) = Self::meeting(players, *mentor_idx, *mentee_idx, date, team) else {
+                continue;
+            };
             let mentor_id = players[*mentor_idx].id;
             let mentee_id = players[*mentee_idx].id;
             let (mentor_prof, mentor_amb, mentor_det, mentor_controversy) = {
@@ -267,41 +319,134 @@ impl MentorshipProcessor {
                     date,
                 );
             }
-            mentee.statuses.add(date, PlayerStatusType::Tut);
             if !(bad_mentor && bad_roll) {
-                players[*mentor_idx].mentored_on(date);
+                let mentor = &mut players[*mentor_idx];
+                mentor.mentored_on(date);
+                mentor.relations.update_with_type(
+                    mentee_id,
+                    bond_mag,
+                    ChangeType::MentorshipBond,
+                    date,
+                );
             }
-
             applied.push(MentorshipPairing {
                 mentor_id,
                 mentee_id,
             });
         }
 
-        // Mark mentors with Lrn status. Mentor-side relation bookkeeping is
-        // handled below via `set_mentorship`, which already mirrors the bond
-        // and influence on the mentor's side.
-        for (mentor_idx, _, _) in &pairings {
-            players[*mentor_idx]
-                .statuses
-                .add(date, PlayerStatusType::Lrn);
-        }
-
-        // Record mentorship on both sides — the mentor flags the mentee's slot
-        // with Mentee and the mentee flags the mentor with Mentor. Chemistry /
-        // influence passes can now see the pairing and surface it in the UI.
-        for (mentor_idx, mentee_idx, _) in pairings.iter() {
-            let mentor_id = players[*mentor_idx].id;
-            let mentee_id = players[*mentee_idx].id;
-            players[*mentor_idx]
-                .relations
-                .set_mentorship(mentee_id, MentorshipType::Mentee);
-            players[*mentee_idx]
-                .relations
-                .set_mentorship(mentor_id, MentorshipType::Mentor);
-        }
-
         applied
+    }
+
+    fn assign(players: &mut [Player], i: usize, j: usize, team: u32, day: NaiveDate) {
+        let focus = match players[j].position().position_group() {
+            PlayerFieldPositionGroup::Defender | PlayerFieldPositionGroup::Goalkeeper => {
+                SkillKey::Positioning
+            }
+            PlayerFieldPositionGroup::Midfielder => SkillKey::Decisions,
+            PlayerFieldPositionGroup::Forward => SkillKey::OffTheBall,
+        };
+        for (who, other, teaching) in [(i, j, true), (j, i, false)] {
+            let partner = players[other].id;
+            let p = &mut players[who];
+            p.decision_history.mentoring.push(MentoringPeriod {
+                team,
+                partner,
+                teaching,
+                focus,
+                assigned: day,
+                review: day + Duration::weeks(12),
+                last_check: None,
+                last_meeting: None,
+                meetings: 0,
+                absences: 0,
+                ended: None,
+            });
+            p.statuses.add(
+                day,
+                if teaching {
+                    PlayerStatusType::Lrn
+                } else {
+                    PlayerStatusType::Tut
+                },
+            );
+        }
+    }
+
+    fn ongoing(players: &mut [Player], day: NaiveDate, team: u32) -> Vec<(usize, usize, f32)> {
+        let mut ongoing = Vec::new();
+        for i in 0..players.len() {
+            let Some(period) = players[i].active_pair().copied() else {
+                continue;
+            };
+            let partner = players.iter().position(|p| {
+                p.id == period.partner
+                    && p.active_pair()
+                        .is_some_and(|m| m.partner == players[i].id && m.team == team)
+            });
+            let stale = (day - period.last_meeting.unwrap_or(period.assigned)).num_days() >= 35;
+            if let Some(j) = partner
+                && period.team == team
+                && day < period.review
+                && !stale
+            {
+                if period.teaching {
+                    ongoing.push((
+                        i,
+                        j,
+                        MentorshipScorer::compatibility(&players[i], &players[j], day),
+                    ));
+                }
+            } else {
+                players[i].close_mentoring(day);
+            }
+        }
+        ongoing
+    }
+
+    fn meeting(
+        players: &mut [Player],
+        i: usize,
+        j: usize,
+        day: NaiveDate,
+        team: u32,
+    ) -> Option<NaiveDate> {
+        let period = players[i].active_pair()?;
+        if period
+            .last_check
+            .is_some_and(|last| (day - last).num_days() < 7)
+        {
+            return None;
+        }
+        let since = period.last_check.map_or(period.assigned, |last| {
+            (last + Duration::days(1)).max(day - Duration::days(6))
+        });
+        let meeting =
+            players[i]
+                .training_history
+                .shared_work(&players[j].training_history, team, since, day);
+        for who in [i, j] {
+            let p = &mut players[who];
+            let entry = p.decision_history.mentoring.last_mut()?;
+            entry.last_check = Some(day);
+            if let Some(session) = meeting {
+                if entry.meetings == 0 {
+                    p.relations.set_mentorship(
+                        entry.partner,
+                        if entry.teaching {
+                            MentorshipType::Mentee
+                        } else {
+                            MentorshipType::Mentor
+                        },
+                    );
+                }
+                entry.meetings += 1;
+                entry.last_meeting = Some(session);
+            } else if day != entry.assigned {
+                entry.absences += 1;
+            }
+        }
+        meeting
     }
 
     fn score_candidates(players: &[Player], date: NaiveDate) -> (Candidates, Candidates) {
@@ -310,7 +455,15 @@ impl MentorshipProcessor {
         for (idx, p) in players.iter().enumerate() {
             // Already paired? Let the existing pairing finish before
             // re-pairing.
-            if p.statuses.has(PlayerStatusType::Inj) {
+            if p.active_pair().is_some()
+                || p.statuses.has(PlayerStatusType::Inj)
+                || p.statuses.is_on_international_duty()
+                || p.player_attributes.is_injured
+                || p.decision_history
+                    .mentoring
+                    .last()
+                    .is_some_and(|m| m.ended == Some(date))
+            {
                 continue;
             }
             let group = p.position().position_group();
@@ -655,6 +808,87 @@ mod tests {
     }
 
     #[test]
+    fn ten_shared_weeks_count_once_and_a_move_closes_the_pair() {
+        use crate::TrainingType;
+        use crate::club::player::mind::GoalKind;
+        use crate::club::player::mind::objective::{Action, Measure, Objective};
+        use crate::club::player::training::observation::TrainingPlace;
+        use crate::club::player::training::{DrillReport, SessionReport};
+        let start = Fixtures::date(2026, 1, 1);
+        let mut players = vec![Fixtures::mentor(1, start), Fixtures::mentee(2, start)];
+        let passing = players[1].skills.technical.passing;
+        players[0].mind.career.objective = Some(Objective {
+            reason: GoalKind::RetireOnMyTerms,
+            plan: None,
+            club: 1,
+            action: Action::Mentor,
+            measure: Measure::Mentoring,
+            baseline: 0,
+            progress: 0,
+            target: 2,
+            chosen: start,
+            review: start + Duration::weeks(12),
+            fallback: None,
+            strength: 1.0,
+        });
+        for n in 0..12 {
+            let day = start + Duration::weeks(n);
+            for p in &mut players {
+                if p.id == 2 && matches!(n, 3 | 8) {
+                    continue;
+                }
+                p.training_history.record_session(&SessionReport {
+                    drill: Some(DrillReport {
+                        effort: 12.0,
+                        focus: 13.0,
+                        execution: 11.0,
+                    }),
+                    registration: p.registration,
+                    date: day,
+                    place: TrainingPlace {
+                        club: Some(1),
+                        team: Some(11),
+                    },
+                    session: TrainingType::TeamShape,
+                    ordinal: 0,
+                    coach: 31,
+                    position: p.position(),
+                    grade: 14.0,
+                });
+            }
+            MentorshipProcessor::process(&mut players, day, 15, 11);
+            assert!(MentorshipProcessor::process(&mut players, day, 15, 11).is_empty());
+            if n == 1 {
+                assert_eq!(players[0].mind.career.objective.unwrap().progress, 2)
+            }
+        }
+        let m = players[0].active_pair().unwrap();
+        assert_eq!((m.meetings, m.absences), (10, 2));
+        assert!(players[1].mentoring_focus().is_some());
+        assert_eq!(players[1].skills.technical.passing, passing);
+        assert_eq!(players[1].statistics.total_games(), 0);
+        let mut stranger = Fixtures::mentee(4, start);
+        let exit = start + Duration::weeks(12);
+        assert!(players[1].mentor_left(1, exit, 1));
+        assert!(players[1].mentor_left(1, exit, 1));
+        assert!(!stranger.mentor_left(1, exit, 1));
+        let losses = |p: &Player| {
+            p.happiness
+                .recent_events
+                .iter()
+                .filter(|e| e.event_type == HappinessEventType::MentorDeparted)
+                .count()
+        };
+        assert_eq!((losses(&players[1]), losses(&stranger)), (1, 0));
+        players[0] = Fixtures::mentor(3, start);
+        MentorshipProcessor::process(&mut players, start + Duration::weeks(12), 15, 11);
+        assert!(players[1].active_pair().is_none());
+        MentorshipProcessor::process(&mut players, start + Duration::weeks(13), 15, 11);
+        assert_eq!(players[1].active_pair().unwrap().partner, 3);
+        assert_eq!(players[1].decision_history.mentoring[0].meetings, 10);
+    }
+
+    #[test]
     fn repeated_healthy_mentorship_does_not_spam_bonding_rows() {
         // 30 weekly mentorship ticks with the same healthy pair must
         // produce at most one visible TeammateBonding row: the 30-day
@@ -678,7 +912,7 @@ mod tests {
                 p.statuses.remove(PlayerStatusType::Tut);
                 p.statuses.remove(PlayerStatusType::Lrn);
             }
-            MentorshipProcessor::process(&mut players, day, 15);
+            MentorshipProcessor::process(&mut players, day, 15, 11);
         }
 
         let mentee = players.iter().find(|p| p.id == mentee_id).unwrap();
@@ -709,7 +943,7 @@ mod tests {
             }
         }
 
-        MentorshipProcessor::process(&mut players, start, 15);
+        MentorshipProcessor::process(&mut players, start, 15, 11);
 
         let mentee = players.iter().find(|p| p.id == mentee_id).unwrap();
         assert_eq!(
@@ -783,7 +1017,7 @@ mod tests {
         assert!(before >= 2, "test setup should fill the same-tick budget");
 
         let mut players = vec![mentor, mentee];
-        MentorshipProcessor::process(&mut players, start, 15);
+        MentorshipProcessor::process(&mut players, start, 15, 11);
 
         let mentee = players.iter().find(|p| p.id == mentee_id).unwrap();
         assert_eq!(

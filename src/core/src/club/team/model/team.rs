@@ -455,7 +455,7 @@ impl Team {
         self.settle_promises_with_the_coach(week_date);
 
         let hoy_wwy = self.staffs.best_youth_development_wwy(10);
-        let _pairings = MentorshipProcessor::process(&mut self.players.players, week_date, hoy_wwy);
+        MentorshipProcessor::process(&mut self.players.players, week_date, hoy_wwy, self.id);
 
         // Without this, every relationship and rapport entry that ever
         // fired stays at its peak forever — squads wouldn't naturally

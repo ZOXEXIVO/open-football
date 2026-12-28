@@ -52,15 +52,9 @@ impl Field {
     /// Laws cap the thickness at 12 cm.
     pub const POST_RADIUS: f32 = 0.06;
 
-    /// Goal-line to the back of the net, and the height of the netting where
-    /// it gets there.
-    ///
-    /// These must agree with the engine's `GoalNet::DEPTH` (15.2 game units)
-    /// and `GoalNet::BACK_HEIGHT`, because the engine settles the ball inside
-    /// that volume and this is where the volume gets drawn. If they drift,
-    /// the ball comes to rest somewhere the netting isn't.
+    /// Depth of the rectangular net, matching `GoalNet::DEPTH` (15.2 game
+    /// units). The roof stays at [`Self::PHYSICS_GOAL_HEIGHT`] throughout.
     pub const NET_DEPTH: f32 = 1.9;
-    pub const NET_BACK_HEIGHT: f32 = 1.15;
 
     /// Recorded engine coordinates to world space (metres).
     ///

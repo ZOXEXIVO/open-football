@@ -58,6 +58,7 @@ pub trait TeamSystem: SystemMeta + Send + Sync {
 /// The context is built once per tick and handed to systems read-only. The
 /// mutable team is passed separately.
 pub struct TeamTickContext<'gc> {
+    trace: bool,
     global: GlobalContext<'gc>,
     calendar: TickCalendar,
     team_id: u32,
@@ -78,6 +79,7 @@ impl<'gc> TeamTickContext<'gc> {
         development_lean: Option<f32>,
     ) -> Self {
         Self {
+            trace: true,
             global,
             calendar,
             team_id,
@@ -145,6 +147,10 @@ impl<'gc> TeamTickContext<'gc> {
 }
 
 impl TickContext for TeamTickContext<'_> {
+    fn trace_systems(&self) -> bool {
+        self.trace
+    }
+
     fn calendar(&self) -> TickCalendar {
         self.calendar
     }
@@ -155,14 +161,20 @@ pub struct TeamTick;
 
 impl TeamTick {
     pub(crate) fn run(team: &mut Team, ctx: GlobalContext<'_>) -> TeamResult {
-        Self::run_with_trace(team, ctx).0
+        Self::execute(team, ctx, false).0
     }
 
+    #[cfg(test)]
     pub(crate) fn run_with_trace(
         team: &mut Team,
         ctx: GlobalContext<'_>,
     ) -> (TeamResult, SystemTrace) {
-        let tick = TeamTickContext::prepare(team, ctx);
+        Self::execute(team, ctx, true)
+    }
+
+    fn execute(team: &mut Team, ctx: GlobalContext<'_>, trace: bool) -> (TeamResult, SystemTrace) {
+        let mut tick = TeamTickContext::prepare(team, ctx);
+        tick.trace = trace;
         let mut result = TeamTickResult::new(tick.team_id());
         let trace = TeamSchedule::standard().run(team, &tick, &mut result);
         (result.finish(), trace)

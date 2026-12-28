@@ -60,7 +60,7 @@ use crate::transfers::scouting::config::ScoutingConfig;
 use crate::transfers::value::scouting::ScoutingFees;
 use crate::transfers::view::player::{PlayerSummaryBuilder, SummaryClubContext};
 use crate::utils::IntegerUtils;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::{
     Club, Country, Person, PlayerFieldPositionGroup, PlayerPositionType, PlayerStatusType, Staff,
     StaffEventType, StaffPosition, TeamType, TransferInterestSource, TransferInterestStage,
@@ -1391,7 +1391,7 @@ impl ScoutingPass {
         let config = ScoutingConfig::default();
         // Scoring-chart + recent-award lookup, built once so the data
         // pre-filter can fold each candidate's breakout score into its rank.
-        let performance_lookup = PerformanceProfiler::stage("scout_performance_lookup", 4, || {
+        let performance_lookup = SimulationProfiler::stage("Index scouting performance", 4, || {
             LeaguePerformanceLookup::build(country)
         });
 
@@ -1400,7 +1400,7 @@ impl ScoutingPass {
         // that already runs once per country to build the shared foreign
         // pool. Now it runs once.
         let all_players: Vec<PlayerSummary> =
-            PerformanceProfiler::stage("scout_domestic_pool", 4, || {
+            SimulationProfiler::stage("Build domestic scouting pool", 4, || {
                 Self::collect_player_pool(&*country, date, false)
             });
 
@@ -1421,7 +1421,7 @@ impl ScoutingPass {
         // walked past him. Same relative order inside each bucket, so the
         // filtered sequences (and the data-prefilter sort that reads them)
         // stay deterministic.
-        let partition = PerformanceProfiler::stage_scope("scout_partition_pools", 4);
+        let partition = SimulationProfiler::stage_scope("Partition scouting pools", 4);
         let candidates = CandidatePool::new(all_players.iter(), foreign_players.iter());
 
         // Pass 1 (PARALLEL): each club's scan is read-only — over the
@@ -1435,7 +1435,7 @@ impl ScoutingPass {
         // already has at country granularity.
         drop(partition);
 
-        let scan = PerformanceProfiler::stage_scope("scout_club_scan", 4);
+        let scan = SimulationProfiler::stage_scope("Scan clubs for scouting", 4);
         let country_ref: &Country = country;
         let staged_per_club: Vec<ClubScoutingStaged> = country_ref
             .clubs
@@ -1455,7 +1455,7 @@ impl ScoutingPass {
 
         drop(scan);
 
-        let apply = PerformanceProfiler::stage_scope("scout_apply", 4);
+        let apply = SimulationProfiler::stage_scope("Apply scouting reports", 4);
         // The only cross-club effect: the `Wnt` / `Sct` badge lands on the
         // TARGET, who plays for somebody else. Everything else a club
         // staged is about that club, so it stays with it for the parallel
@@ -2441,6 +2441,8 @@ mod shadow_seed_tests {
                     role_fit: 1.0,
                     risk_flags: Vec::new(),
                 },
+                position: PlayerPositionType::MidfielderCenter,
+                duty: TacticalDuty::Support,
                 position_group: PlayerFieldPositionGroup::Midfielder,
                 observed_ability: 110,
                 recorded_on: TestDate::on(2026, 1, 31),

@@ -229,3 +229,32 @@ The player SHALL retain at least 80% of each ordinary drill component. Repetitio
 #### Scenario: A player cannot take extra practice
 - **WHEN** a session is missed, cancelled, rejected as a duplicate, of zero duration or restricted to rest, recovery, rehabilitation or video
 - **THEN** the player receives no redirected work from it and no credit to spend on a later day
+
+### Requirement: Training follows the team's campaign and the player's availability
+
+Each squad SHALL plan its rest, preparation and competitive work from its own campaign dates and actual fixtures. A live cup or playoff commitment SHALL prevent an automatic end to in-season preparation. Training and club camps SHALL respect matchday exclusions, recent workload, medical restrictions, international duty and actual return dates. An absence SHALL give no completed work, contact, coaching credit or failure of effort. Returning players SHALL train at a load appropriate to recovery.
+
+#### Scenario: Opposite seasons
+
+- **WHEN** one club is midway through a summer league in June and another has finished its last match and entered its break
+- **THEN** only the second club uses its off-season programme
+- **AND** a third club preparing for a playoff after its final league round still prepares for competition
+
+#### Scenario: Two players are away on duty
+
+- **WHEN** a senior international and an under-21 international miss a week of club sessions and only the senior plays extra time
+- **THEN** neither receives club attendance, load or partner effects during duty and the senior's extra work can limit his first session back
+
+### Requirement: The coach and partners reflect the session actually attended
+
+Each participant's coaching quality, contact, feedback and impressions SHALL reflect the work delivered and the people involved in that session. An available fitness specialist SHALL lead ordinary endurance, strength and speed work, and the goalkeeping specialist SHALL lead keeper drills. An applicable individual assignment SHALL take precedence for its agreed work. Without the relevant specialist, the assigned training coach SHALL provide the session. Overlapping assignments SHALL create no extra repetitions or load.
+
+#### Scenario: A new fitness specialist
+
+- **WHEN** the club replaces a weak fitness coach with a stronger one while holding the squad coach, work and player execution constant
+- **THEN** the quality of ordinary conditioning improves and the quality of a separate passing drill is unchanged
+
+#### Scenario: Separate practice groups
+
+- **WHEN** the keeper trains separately with the goalkeeper coach while an outfielder works individually on crossing before both attend team shape
+- **THEN** only the shared team session supplies mutual contact and each coach receives credit only for the work delivered

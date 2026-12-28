@@ -196,23 +196,26 @@ When an aerial contest has been decided and its ball is still being delivered, t
 whatever he was doing, short of an action already under way that cannot be abandoned. This SHALL hold for every role,
 whatever the outcome (a header, a clearance or a ball hooked behind), and in open play and at set pieces alike.
 
-- While the ball is in flight, the winner SHALL run to the point the delivery is aimed at. Once the ball is down in
-  the heading band, he SHALL run to the ball.
-- He SHALL NOT run to where the ball would have come down on the grass had nothing held it.
-- He SHALL run at full effort.
+- The winner SHALL run to the point where the delivery comes through heading height. He SHALL close at full effort and settle for takeoff as he arrives.
+- A cross or corner that calls for the winner to prepare a header SHALL signal him once on the final approach. The ball must be descending, within 3 m of its target and no higher than 3.1 m.
+- The winner SHALL be able to start his jump on that signal, before the ball reaches his head. The signal alone SHALL NOT count as contact.
 - No positional hold, whether a set-piece station or the team's shape, SHALL keep him from the ball.
-- His run SHALL end when the delivery ends: he gets within heading reach, the ball comes down to boot height, the
-  delivery's deadline passes, or another player touches the ball.
+- His run SHALL end at contact or when the award ends.
 
 What he does with the ball on arrival SHALL remain his role's decision.
 
 #### Scenario: A defender who won a cross leaves his man for it
 - **WHEN** a defender wins the aerial contest for a cross while marking an attacker away from where the ball is aimed
-- **THEN** he runs to the aim point while the ball is in flight, and to the ball once it is held in the heading band
+- **THEN** he leaves the attacker and runs to meet the descending cross at heading height
 
-#### Scenario: The run does not overshoot the hold
-- **WHEN** a won delivery's ball is held at its aim point, short of where its flight would have taken it to the grass
-- **THEN** the winner runs to the held ball, not past it to that landing point
+#### Scenario: The ball would land beyond the meeting point
+- **WHEN** a won delivery will pass through heading height short of its projected landing on the grass
+- **THEN** the winner aims for the earlier meeting point and steadies for his jump there
+
+#### Scenario: A midfielder attacks a dropping corner
+- **WHEN** the midfielder wins the contest with the ball already descending at 2.9 m near its target
+- **THEN** he receives the signal in time to prepare his jump on that tick
+- **AND** subsequent ticks of the same approach give no further signal and the ball keeps its flight until he reaches it
 
 #### Scenario: A centre-back who won the corner is not held on his station
 - **WHEN** a centre-back up for a corner wins the corner's aerial contest while the ball is still on its way from
@@ -801,6 +804,8 @@ When the goalkeeper comes for a high ball:
 ### Requirement: A goalkeeper is set when the shot is struck
 While no shot is in flight and a strike is imminent, the goalkeeper's set stance SHALL move no faster than a set keeper's shuffle. Sprinting is for coming off his line, closing down a one-on-one and recovering his position. A keeper still moving when a shot is struck SHALL react later than a keeper who was set.
 
+The keeper SHALL register his movement at the strike even if he cannot hop. When a split step is possible, its height SHALL respect both his agility and the reaction time remaining. He SHALL be back on his feet by his first directional response. While set for the shot he SHALL keep his chest square to the point of the strike.
+
 #### Scenario: Set, not sprinting
 - **WHEN** an opponent on the ball changes the angle 20 m from goal and no shot is in flight
 - **THEN** the keeper adjusts across his goal at no more than 4 m/s
@@ -808,6 +813,16 @@ While no shot is in flight and a strike is imminent, the goalkeeper's set stance
 #### Scenario: Caught moving
 - **WHEN** the same shot is struck once at a set keeper and once at the same keeper running across his goal
 - **THEN** the running keeper starts his save later
+
+#### Scenario: A quick reaction shortens the split step
+- **WHEN** a keeper sees the strike several ticks into its flight and a full hop would outlast the remaining reaction time
+- **THEN** the hop is shortened so he lands in time to move to either side
+- **AND** a point-blank shot with too little flight time gives him no hop
+
+#### Scenario: A shot passes the keeper's shoulder
+- **WHEN** a set keeper faces a shot that passes close to either shoulder
+- **THEN** he stays square to the strike as the ball approaches
+- **AND** once the shot reaches his depth or the save is decided, he keeps his current orientation
 
 ### Requirement: A replacement goalkeeper plays as a goalkeeper
 A player who takes over in goal SHALL play the rest of the match with the goalkeeper's decisions and his own attributes, from the moment he is stationed in goal. This covers both a substitute keeper and an outfielder going in goal after the keeper is sent off or injured.
@@ -913,7 +928,7 @@ A defender who is out of the line and has no job that keeps him out SHALL get ba
 - **THEN** he moves no faster than a jog
 
 ### Requirement: A header a defender has won is played by him, once
-A defender who has won a high ball SHALL go up for it in his heading state and play it himself. That state SHALL carry the header out and SHALL NOT decide the contest again. A header that sends the ball away from his own goal SHALL be recorded as a clearance and never as a shot.
+A defender who has won a high ball SHALL go up for it and play it himself once it reaches his head. He may head at goal while attacking a corner. Neither his heading state nor his corner routine SHALL decide an awarded contest again. A header away from his own goal SHALL be recorded as a clearance.
 
 #### Scenario: The winner goes up
 - **WHEN** a defender wins the contest for a cross into his own area
@@ -926,6 +941,11 @@ A defender who has won a high ball SHALL go up for it in his heading state and p
 #### Scenario: A clearing header is not a shot
 - **WHEN** a defender heads the ball away from his own goal
 - **THEN** no shot is recorded for him, and a clearance is
+
+#### Scenario: A centre-back jumps for an attacking corner
+- **WHEN** a descending corner above standing head height comes within a stride of a grounded centre-back and no other player has won it
+- **THEN** he can jump from his corner position with a lift suited to the ball and his jumping ability
+- **AND** a ball 2.2 m high within horizontal heading reach can be headed on goal after a 0.4 m rise, never from flat feet
 
 #### Scenario: A ball awarded to another man is left
 - **WHEN** a high ball has been awarded to one player and another, in any state, is within heading reach of it
@@ -1146,7 +1166,7 @@ A midfielder who is out of his place in the shape and has no job that keeps him 
 - **THEN** the opposition has the ball, or it is loose, on at least 95% of the ticks a midfielder spends in the recovery-run state
 
 ### Requirement: A header a midfielder has won is played by him, once
-A midfielder who has won a high ball SHALL go up for it in his heading state and play it himself. That state SHALL carry the header out and SHALL NOT decide the contest again. What he does with it SHALL follow where he is: at goal from a genuine chance, clear from his own third, and down into the space ahead of him otherwise. A header that sends the ball away from his own goal SHALL be recorded as a clearance. A header that is not aimed at the goal SHALL NOT be recorded as a shot.
+A midfielder who has won a high ball SHALL go up for it in his heading state and play it himself when his head reaches the ball. That state SHALL NOT decide the contest again. He SHALL head at goal from a genuine chance, clear from his own third and knock the ball down into space otherwise. A header away from his own goal SHALL be recorded as a clearance. Only an attempt at goal SHALL count as a shot.
 
 #### Scenario: The winner goes up
 - **WHEN** a midfielder wins the contest for a ball dropping in midfield
@@ -1385,7 +1405,7 @@ A forward who is out of his place in the shape and has no job that keeps him out
 - **THEN** he makes the run from where he is
 
 ### Requirement: A header a forward has won is played by him, once
-A forward who has won a high ball SHALL go up for it in his heading state and play it himself. That state SHALL carry the header out and SHALL NOT decide the contest. A forward SHALL NOT head a ball that no contest has awarded him.
+A forward who has won a high ball SHALL go up for it in his heading state and play it himself only once his head reaches the ball. That state SHALL NOT decide the contest. A forward SHALL NOT head a ball that no contest has awarded him.
 
 What he heads SHALL be recorded as what it is: an attempt at goal as a shot; a header away from his own goal inside his own third as a clearance; any other header as neither.
 
@@ -1662,6 +1682,11 @@ The keeper SHALL select a standing action, low smother, lateral dive or upright 
 - **THEN** he pushes across toward their predicted crossings at his depth, with a lower trajectory for the drive
 - **AND** a keeper caught moving takes the existing reaction penalty, and a penalty dive respects his committed guess
 
+#### Scenario: The last step before a dive
+- **WHEN** a grounded keeper has committed to a lateral dive and has time to plant before takeoff
+- **THEN** he takes a short step toward the chosen meeting point while keeping his feet on the ground
+- **AND** at push-off he calculates the remaining travel from his actual plant and the time left to reach the ball
+
 #### Scenario: The ball passes him in flight
 - **WHEN** a cross passes over him, a shot is parried or a catch changes his possession while airborne
 - **THEN** absent an external collision his horizontal velocity remains the takeoff velocity until landing, with one continuous vertical arc
@@ -1680,3 +1705,26 @@ The keeper SHALL select a standing action, low smother, lateral dive or upright 
 - **WHEN** the keeper goes down for a low ball that will meet him after his push
 - **THEN** he extends toward its expected meeting point with the time and momentum available
 - **AND** he lands and recovers even if the attacker takes the ball away
+
+### Requirement: Runs and passes use the referee's offside line
+A player assessing a through ball, a supporting run or a pass to feet SHALL use the same halfway line, ball, active second-last opponent, tolerance and direct restart exemptions as the referee. The assessment SHALL distinguish the runner's position at the kick from the target of the run. A legal run can still be rejected for football reasons such as interception risk.
+
+#### Scenario: A high line leaves room behind
+- **WHEN** a team attacks toward increasing x on a pitch of length 840 with the ball at 280, the second-last opponent at 360 and a runner at 390
+- **THEN** the midfielder considers a through ball beyond 420 without an offside penalty and the supporting runner can advance to halfway
+- **AND** the equivalent positions attacking the other direction receive the same decision
+
+#### Scenario: A runner goes early
+- **WHEN** the same runner is already at 430 at the moment of an open-play pass
+- **THEN** the through-ball decision recognises the runner as offside and the referee penalises subsequent involvement
+
+### Requirement: Players read only active participants in their current roles
+From the next decision after a dismissal, injury departure, change of formation or substitution, players SHALL use the active line-up and current roles for passing, pressing, marking, cover, line depth and keeper identification. Positions used solely to depict departures SHALL have no tactical effect.
+
+#### Scenario: Three defenders remain in line
+- **WHEN** one centre-back is dismissed and the three remaining defenders are level 25 m from their goal with no other player assigned to that line
+- **THEN** the observed line is 25 m from goal before tactical adjustment, including after mirroring the play and changing ends
+
+#### Scenario: A midfielder moves into defence
+- **WHEN** a reshuffle moves a midfielder to centre-back and a forward comes off
+- **THEN** the new defender participates in the line and no player chooses the departed forward as a receiver or marking target

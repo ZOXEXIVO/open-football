@@ -6,9 +6,9 @@ Owns the ball itself — flight physics, boundary/goal detection, possession cla
 ## Requirements
 
 ### Requirement: Goal detection and scoring
-The system SHALL detect when the ball fully crosses the goal line within the goal frame. It SHALL credit the goal to the scoring team's tally and to the responsible player, and trigger the post-goal restart sequence.
+A goal SHALL count once when the whole ball crosses the goal line between the posts and under the crossbar in legal play. The decision SHALL depend on the crossing, offences, restart type and subsequent touches. A shot label, intended target or recent shot SHALL have no bearing on whether a legal crossing scores. Once the goal is awarded, the scoring side SHALL receive the goal and its opponent the restart if play continues. Player credit SHALL be determined separately. A gap in attribution SHALL leave the scorer unknown and preserve the score.
 
-The responsible player SHALL be decided by the football rule for own goals:
+The following rules apply to assigning own goals.
 - When the last player to touch the ball belongs to the side whose goal it entered, the goal SHALL be an own goal against that player.
 - The one exception is a shot by the other side that reached him untouched and was already heading on frame when he touched it. That goal SHALL stay the shooter's.
 - How long the defender had the ball SHALL NOT decide whose goal it is.
@@ -16,7 +16,7 @@ The responsible player SHALL be decided by the football rule for own goals:
 
 #### Scenario: Own goal credited correctly
 - **WHEN** a defending player deflects a cross into his own goal
-- **THEN** the goal is added to the opposing team's tally and recorded as an own goal against the defending player, not as a goal for any attacking player
+- **THEN** the goal is added to the opposing team's tally and recorded as an own goal against the defending player, with no goal or assist for any attacker
 
 #### Scenario: A shot on target deflected in is the shooter's goal
 - **WHEN** a shot heading on frame touches a defender on its way and goes in
@@ -33,6 +33,19 @@ The responsible player SHALL be decided by the football rule for own goals:
 #### Scenario: A brief touch is still an own goal
 - **WHEN** a defender gets the faintest touch to a low ball driven across his six-yard box and it goes in
 - **THEN** the goal is recorded as an own goal against him, however short his touch
+
+#### Scenario: An untouched cross curls into goal
+- **WHEN** an open-play delivery crosses fully inside the frame without another touch or offence
+- **THEN** the goal counts for the delivering side and its known kicker whether the delivery was recorded as a pass, cross or shot
+
+#### Scenario: The crossing alone is insufficient
+- **WHEN** a ball only partly crosses the line, passes outside a post, or enters the net after going out of play
+- **THEN** no goal is awarded even if the last action was a shot
+
+#### Scenario: Direct scoring depends on the restart
+- **WHEN** a legal corner, throw-in or correctly signalled indirect free kick travels untouched into the opponents' net
+- **THEN** the corner scores and the other two produce goal kicks
+- **AND** an untouched throw-in entering the thrower's own goal produces a corner for the opposition
 
 ### Requirement: Pass interception contest
 A pass in flight SHALL be contestable by defending players positioned to intercept it, evaluated once per opposing player at that player's closest point of approach to the ball's flight path, rather than being resolved once at the moment the ball is kicked.
@@ -79,43 +92,26 @@ The system SHALL snapshot every attacker's offside status at the moment a team-m
 - **WHEN** a shot is saved and the rebound is first played by an attacker who was in an offside position when the shot was struck
 - **THEN** that attacker is flagged offside
 
-### Requirement: One reach rule decides who can head the ball, and a won aerial contest is always played
-Whether a player can head the ball SHALL be decided by one heading reach rule. The ball is headable when it is:
+### Requirement: A header requires the ball to reach the player's head
+The contest may use the player's full jumping ability. For contact, every outfield role SHALL use the player's actual lift at that instant. All of these conditions must hold.
 
-- within the player's heading reach, 0.75 m measured across the grass and the same for every role;
-- above the highest ball a boot can strike;
-- at or below the player's own jumping ceiling.
+- The player is able to play the ball and within 0.75 m of it across the grass.
+- The ball's centre is above the 1.45 m volley limit and at or below the player's jumping ceiling.
+- The bottom of the ball, 0.11 m below its centre, is no higher than the player's head at 1.80 m plus current lift.
 
-A head SHALL NOT reach as far across the grass as a boot does.
+The same contact rule SHALL apply when resolving an awarded delivery, playing a header and accepting a headed shot in open play or from a set piece. The award alone SHALL NOT slow, redirect or relocate the ball. A header, knock-down, clearance or ball headed behind takes effect at the point of contact.
 
-That one rule SHALL decide all of the following:
-
-- when a delivery awarded by an aerial contest has reached its winner;
-- whether the winner can head it;
-- every header in open play, whether or not a contest awarded the ball.
-
-On arrival the winner SHALL play the ball while it is still headable. The role decides whether that is a header at
-goal, a knock-down or a clearance. The award SHALL NOT lapse because the winner was judged out of reach by a different
-rule than the one that judged the delivery arrived.
-
-The award reserves the ball for the winner only while the winner can head it. If the ball falls to boot height first,
-the award SHALL be released at that height, and the ball SHALL be free for any player to claim. No height SHALL leave
-the ball reserved for a winner who may no longer head it.
-
-A contest decided while the ball is already descending in flight SHALL leave the ball on its own flight to where it
-was aimed. The ball SHALL NOT be relaunched or re-aimed at the winner's head to make the header possible.
-
-While a won delivery waits at its aim point for a winner who is not yet within reach, the ball SHALL be held in the
-heading band. Its descent and its speed across the grass SHALL be slowed along its own line, and it SHALL NOT be turned
-toward goal or toward the winner. This SHALL hold whatever the delivery's outcome: a header, a clearance or a ball
-hooked behind. The wait SHALL end when the winner gets within reach, when the ball comes down to boot height, when the
-delivery's deadline passes, or when another player touches the ball.
+The award SHALL end without a header if the ball falls to boot height first, the winner leaves play, another player touches the ball or the delivery expires.
 
 #### Scenario: A won cross is headed when it arrives
-- **WHEN** an attacker wins the aerial contest for a cross, and the ball reaches them within striking distance above
-  boot height
-- **THEN** the attacker heads it at their next decision, at goal, as a knock-down or clear, as their role decides
-- **AND** the award does not lapse with the ball unplayed
+- **WHEN** the winner of a cross reaches the ball at heading height
+- **THEN** the winner's role determines whether to head at goal, knock the ball down or clear it
+- **AND** the same reach limits apply throughout the decision and the resulting contact
+
+#### Scenario: A headed shot is checked at the strike
+- **WHEN** a player attempts a header in open play or from a set piece after leaving the heading state
+- **THEN** the shot type still requires the ball to be within the player's current heading reach
+- **AND** a strike outside that reach leaves the ball on its flight
 
 #### Scenario: Reach does not depend on the role
 - **WHEN** a ball at head height is 0.6 m across the grass from a forward, from a midfielder and from a defender, each
@@ -127,36 +123,36 @@ delivery's deadline passes, or when another player touches the ball.
   be his to kick
 - **THEN** he cannot head it
 
-#### Scenario: Height counts for nothing in the distance
-- **WHEN** a ball 2.4 m up is directly above a player whose jumping ceiling is higher than that
-- **THEN** the player can head it, because the ball is no distance away across the grass
+#### Scenario: The winner is still rising
+- **WHEN** a ball 2.4 m up is directly above a player capable of reaching it at the top of a jump
+- **THEN** standing still or rising only 0.3 m leaves the ball out of reach
+- **AND** a lift of 0.6 m brings it within reach at that same ball height
 
 #### Scenario: A ball that drops to boot height is free
 - **WHEN** a ball awarded to a contest winner falls to boot height before the winner has played it
 - **THEN** the award is released at that height and any player may claim the ball, the winner included
 
-#### Scenario: A ball above the winner's leap waits for the winner
+#### Scenario: A ball above the winner's leap
 - **WHEN** an awarded ball is still above the winner's jumping ceiling as it comes over them
 - **THEN** no header is made until it comes down into reach, and nobody else may take the ball from the winner in
   the meantime
 
 #### Scenario: A cross already on its way is not relaunched
-- **WHEN** the aerial contest for an open-play cross is decided while the ball is already descending toward the box
-- **THEN** the ball carries on along that flight to where it was going, and is not relaunched toward the winner
+- **WHEN** an open-play cross is already descending through heading height and its natural drop is within a stride of the winner
+- **THEN** it continues on that flight toward its natural meeting point
 
-#### Scenario: A won ball waits in the band for its winner
-- **WHEN** a won delivery comes down into the heading band at its aim point while its winner is still out of reach
-  and closing
-- **THEN** the ball stays above boot height while he closes, within the delivery's deadline
-- **AND** when he gets within reach he plays it, as his role decides
+#### Scenario: The cross reaches its target before the winner
+- **WHEN** the delivery descends through the intended contact height while the winner is still too far away or too low
+- **THEN** the ball continues along its flight with no braking or turn to help the winner
+- **AND** the engine checks reach again as the ball drops until contact or the end of the award
 
-#### Scenario: The hold does not turn the ball
-- **WHEN** a won delivery is held while its winner closes
-- **THEN** the ball keeps the direction across the grass it was travelling in, and only slows
+#### Scenario: The ball drops straight down
+- **WHEN** the ball is directly over its target and there is no horizontal direction for a new flight
+- **THEN** it keeps its velocity and must pass the same arrival and contact checks before a header can change its path
 
 #### Scenario: A winner who never arrives leaves the ball to anybody
-- **WHEN** the winner of a held delivery does not get within reach before its deadline
-- **THEN** the hold ends at the deadline, the award with it, and any player may claim the ball
+- **WHEN** the winner does not get within reach before the delivery deadline
+- **THEN** the award expires and any player may claim the ball
 
 ### Requirement: A pass in flight can be blocked by the men it passes
 Every opponent a pass, cross included, passes on its way SHALL have one chance per flight to block it. The chance SHALL be one rule that changes continuously with the blocker's time to react, the time the ball takes to reach him:
@@ -401,7 +397,7 @@ A goalkeeper who is down injured SHALL NOT make any save, catch, parry or claim.
 - **THEN** it can be stopped only by striking his body where he lies; he does not dive, catch, parry or move toward it
 
 ### Requirement: A high ball is contested once
-A ball in the air SHALL be contested once in its flight, whichever rule decides it: the contest for a cross or a corner, or the duel for any other lofted pass. A flight one of them has decided SHALL NOT be decided again by the other, nor by the player who goes up for it. The outcome SHALL be handed to the player who won it, and he SHALL carry it out.
+A ball in the air SHALL be contested once in its flight, whether by the contest for a cross or corner or by the duel for another lofted pass. No other rule or player SHALL decide that flight again. The winner SHALL play the awarded header if the ball comes within reach during the award.
 
 #### Scenario: A cross is not rolled twice
 - **WHEN** a cross is decided by the aerial duel before it comes down into the cross contest's band
@@ -412,8 +408,8 @@ A ball in the air SHALL be contested once in its flight, whichever rule decides 
 - **THEN** no flight is decided by more than one aerial rule, and no player who has been awarded a high ball rolls again for it
 
 #### Scenario: The winner carries it out
-- **WHEN** a defender wins a high ball
-- **THEN** the header is played by him, from the state he heads in, and his state is not written by the rule that decided the contest
+- **WHEN** a defender wins a high ball and reaches it in time
+- **THEN** the defender's own decision puts him into his heading state and he plays the ball without another contest
 
 ### Requirement: A carried ball is taken by a challenge that is decided once
 A player in possession SHALL lose the ball to an opponent only through a challenge that opponent makes, an interception or a block of a ball he has released, or his own loss of control. An opponent who is merely close to him SHALL NOT take it by being close.
@@ -487,11 +483,11 @@ A player who is injured, or who is recovering from a challenge he has just misse
 ### Requirement: A ball dropping with no intended receiver is contested once by the men under it
 A ball in the air that was played to nobody in particular (a clearance, a deflection, a header away) SHALL be contested when it comes down into heading reach of players of both sides. The contest SHALL be decided once in the ball's flight, by both players' aerial attributes and by how hard the ball is for each of them to reach. It SHALL be the same single decision a high ball played to a named receiver gets, and no other rule and no player SHALL decide that flight again.
 
-The outcome SHALL be handed to the player who won it, and he SHALL play the header himself. A ball that players of only one side can reach is not contested: it is that side's to play, and nothing rolls for whether the nearest of them makes contact.
+The winner SHALL play the header himself if he reaches the ball in time. When players of only one side can reach the ball, that side may play it without a contest or a second decision on contact.
 
 #### Scenario: A clearance dropping in midfield
 - **WHEN** a clearance comes down between two opposing midfielders who can both reach it
-- **THEN** one contest decides which of them wins it, and the winner heads it
+- **THEN** one contest decides which of them wins it, and only the winner may head it while the award lasts
 
 #### Scenario: Decided once
 - **WHEN** a 100-match batch is played
@@ -582,3 +578,10 @@ A smother against a carrier SHALL be decided at most once against the player sti
 - **WHEN** the carrier shoots, passes or loses control after the keeper pushes off but before the challenge reaches him
 - **THEN** the previous carry cannot award a gather, block or foul against that carrier
 - **AND** the live ball is judged on its new path against the keeper's committed movement, with a single save decision for a shot and no second launch
+
+### Requirement: Goal kicks start inside the goal area
+The ball SHALL come to rest for the kick within the defending goal area, including its lines. The exit and collection points SHALL remain independent of where the player takes the kick.
+
+#### Scenario: The ball exits by the corner flag
+- **WHEN** an attacker puts the ball out near either corner and the goalkeeper fetches it
+- **THEN** the ball is placed at most 5.5 m from the goal line and at most 5.5 m outside either post before the kick, at either end of the field

@@ -9,13 +9,16 @@ edition.workspace = true
 career-census = []
 default = []
 
+# Independent counters for the daily simulation and the match tick loop.
+profile-simulation = []
+profile-match = []
+
 # ── Match engine features ──────────────────────────────────────────────
 # Off-by-default toggles that change what `FootballEngine::play` does or
 # emits. Production runs (web simulator, league batch simulation) leave
 # all of these off; dev/profiling harnesses opt in.
 #
-# `match` is an aggregate: `--features match` turns on every match-*
-# toggle at once. Sub-features stay individually selectable.
+# `match` combines logs and stub results. Timing has its own switch.
 #
 # match-logs : diagnostic logs from the match engine (shot reasons,
 #              blowout profile, per-tick ball decisions). Sites go
@@ -36,6 +39,7 @@ match-stub = []
 chrono = { version = "0.4.45", features = ["serde"] }
 rand = "0.10.4"
 rayon = "1.12.0"
+crossbeam-deque = "0.8"
 serde = { version = "1.0.229", features = ["derive"] }
 log = "0.4.35"
 itertools = "0.15.0"

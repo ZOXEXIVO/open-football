@@ -694,6 +694,8 @@ use crate::transfers::deal::pitch::ManagerContact;
 /// A dated recruitment job survives window-local request identifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Handover {
+    pub team_id: u32,
+    pub duty: TacticalDuty,
     pub incumbent: u32,
     pub owned_since: Option<NaiveDate>,
     pub shirt: PlayerPositionType,
@@ -974,13 +976,16 @@ impl TransferRequest {
 
     /// Name the man whose shirt the club is shopping for.
     pub(crate) fn same_job(&self, other: &Self) -> bool {
-        if self.youth_team() != other.youth_team() {
+        if self.youth_team() != other.youth_team()
+            || self.position != other.position
+            || self.duty != other.duty
+        {
             return false;
         }
         if self.handover.is_some() || other.handover.is_some() {
             return self.handover.is_some() && self.handover == other.handover;
         }
-        self.position.position_group() == other.position.position_group()
+        self.incumbent.map(|p| p.player_id) == other.incumbent.map(|p| p.player_id)
             && self.reason == other.reason
     }
 
@@ -1988,6 +1993,8 @@ pub struct ClubTransferPlan {
 
     /// Persistent knowledge gathered from scouting and match exposure.
     pub known_players: Vec<KnownPlayerMemory>,
+    /// Visits and their authors, retained separately from the player's latest whereabouts.
+    pub(crate) scouting_visits: Vec<ScoutingVisit>,
     /// Dated evidence survives closing a live scouting file when a player moves.
     pub appearance_interest: FxHashMap<u32, Vec<AppearanceInterest>>,
 
@@ -2122,9 +2129,18 @@ pub struct WatchlistEntry {
 #[derive(Debug, Clone)]
 pub struct ShadowReport {
     pub report: DetailedScoutingReport,
+    pub position: PlayerPositionType,
+    pub duty: TacticalDuty,
     pub position_group: PlayerFieldPositionGroup,
     pub observed_ability: u8,
     pub recorded_on: NaiveDate,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ScoutingVisit {
+    pub memory: KnownPlayerMemory,
+    pub observer: Option<u32>,
+    pub duty: TacticalDuty,
 }
 
 /// What the department last concluded about a player it holds anything on:
@@ -2359,6 +2375,8 @@ impl ClubTransferPlan {
     pub fn open_replacement_search(&mut self, request: TransferRequest) {
         let open = self.transfer_requests.iter_mut().find(|existing| {
             existing.position == request.position
+                && existing.duty == request.duty
+                && existing.youth_team() == request.youth_team()
                 && existing.handover.is_none_or(|job| {
                     request
                         .incumbent
@@ -3001,6 +3019,7 @@ impl ClubTransferPlan {
             loan_placements: Vec::new(),
             shadow_reports: Vec::new(),
             known_players: Vec::new(),
+            scouting_visits: Vec::new(),
             appearance_interest: FxHashMap::default(),
             scout_monitoring: Vec::new(),
             scout_tips: Vec::new(),
@@ -3485,28 +3504,29 @@ impl ClubTransferPlan {
             .unwrap_or_else(|| NaiveDate::from_ymd_opt(2024, 1, 1).unwrap());
 
         for report in &self.scouting_reports {
-            // Skip reports we've already shadowed (e.g. in-window archive calls).
-            if self
-                .shadow_reports
-                .iter()
-                .any(|s| s.report.player_id == report.player_id)
-            {
+            let Some(assignment) = assign_lookup.get(&report.assignment_id) else {
                 continue;
-            }
-            // Only keep reports for non-Pass recommendations — Pass-flagged
-            // players are already on the rejection blocklist.
-            if matches!(report.recommendation, ScoutingRecommendation::Pass) {
-                continue;
-            }
-            let group = match assign_lookup.get(&report.assignment_id) {
-                Some(a) => a.target_position.position_group(),
-                None => continue,
             };
+            let position = assignment.target_position;
+            let duty = assignment.duty;
+            let day = report.basis.as_ref().map_or(today, |b| b.date);
+            if self.shadow_reports.iter().any(|s| {
+                s.report.player_id == report.player_id
+                    && s.position == position
+                    && s.duty == duty
+                    && s.recorded_on == day
+                    && s.report.basis.as_ref().and_then(|b| b.observer)
+                        == report.basis.as_ref().and_then(|b| b.observer)
+            }) {
+                continue;
+            }
             self.shadow_reports.push(ShadowReport {
                 report: report.clone(),
-                position_group: group,
+                position,
+                duty,
+                position_group: position.position_group(),
                 observed_ability: report.assessed_ability,
-                recorded_on: today,
+                recorded_on: day,
             });
         }
 
@@ -3544,8 +3564,7 @@ impl ClubTransferPlan {
         }
     }
 
-    /// Rehydrate shadow reports into the active window's report pool for any
-    /// ScoutingAssignment whose position group matches. Gives newly opened
+    /// Rehydrate shadow reports for the same position, side and duty. Gives newly opened
     /// windows a warm start instead of rescouting from scratch — for the men
     /// the club may still keep a file on.
     pub fn seed_active_reports_from_shadow(&mut self, keeps_file: impl Fn(u32) -> bool) {
@@ -3560,20 +3579,44 @@ impl ClubTransferPlan {
         if self.shadow_reports.is_empty() || self.scouting_assignments.is_empty() {
             return Vec::new();
         }
-        let mut first = [None; PlayerFieldPositionGroup::COUNT];
-        for assignment in &self.scouting_assignments {
-            first[assignment.target_position.position_group().index()].get_or_insert(assignment.id);
-        }
-        let mut seen: FxHashSet<_> = self.scouting_reports.iter().map(|r| r.player_id).collect();
+        let mut seen: FxHashSet<_> = self
+            .scouting_reports
+            .iter()
+            .map(|r| (r.player_id, r.assignment_id))
+            .collect();
+        let mut unrelated: FxHashSet<_> = self
+            .scouting_reports
+            .iter()
+            .filter(|r| {
+                !self
+                    .scouting_assignments
+                    .iter()
+                    .any(|a| a.id == r.assignment_id)
+            })
+            .map(|r| r.player_id)
+            .collect();
         let config = ScoutingConfig::default();
         self.shadow_reports
             .iter()
             .filter_map(|shadow| {
-                let assignment = first[shadow.position_group.index()]?;
+                if matches!(shadow.report.recommendation, ScoutingRecommendation::Pass) {
+                    return None;
+                }
+                let assignment = self
+                    .scouting_assignments
+                    .iter()
+                    .find(|a| {
+                        a.target_position == shadow.position
+                            && a.target_position.position_group() == shadow.position_group
+                            && a.duty == shadow.duty
+                    })?
+                    .id;
                 let player = shadow.report.player_id;
-                // Plausibility is a property of the player at this club today.
-                // A second file on the same player needs no second valuation.
-                if !seen.insert(player) || !keeps_file(player) {
+                if unrelated.contains(&player) || !seen.insert((player, assignment)) {
+                    return None;
+                }
+                if !keeps_file(player) {
+                    unrelated.insert(player);
                     return None;
                 }
                 let mut seeded = shadow.report.clone();
@@ -3585,7 +3628,40 @@ impl ClubTransferPlan {
     }
 
     pub fn remember_known_player(&mut self, memory: KnownPlayerMemory) {
+        self.remember_observation(memory, None, None);
+    }
+
+    pub(crate) fn remember_observation(
+        &mut self,
+        memory: KnownPlayerMemory,
+        observer: Option<u32>,
+        duty: Option<TacticalDuty>,
+    ) {
         let known_cap = ScoutingConfig::default().shadow.known_player_cap;
+        if let Some(sample) = memory.evidence.as_ref() {
+            let position = sample.example.position.unwrap_or(memory.position);
+            let duty = duty.unwrap_or_else(|| TacticalDuty::for_shirt(position, None));
+            let duplicate = self.scouting_visits.iter().any(|v| {
+                v.memory.player_id == memory.player_id
+                    && v.observer == observer
+                    && v.duty == duty
+                    && v.memory
+                        .evidence
+                        .as_ref()
+                        .is_some_and(|e| e.same_fixture(sample))
+            });
+            if !duplicate {
+                self.scouting_visits.push(ScoutingVisit {
+                    memory: memory.clone(),
+                    duty,
+                    observer,
+                });
+                if self.scouting_visits.len() > known_cap * 4 {
+                    self.scouting_visits.sort_by_key(|v| v.memory.last_seen);
+                    self.scouting_visits.drain(..known_cap);
+                }
+            }
+        }
 
         if let Some(existing) = self
             .known_players
@@ -3896,6 +3972,84 @@ mod known_player_memory_tests {
         for forecast in [None, reading(109.8, 0.95), reading(148.0, 0.01)] {
             assert!(later.score(reliable, None) > later.score(prospect, forecast));
         }
+    }
+
+    #[test]
+    fn retain_opinions_about_the_observed_duty_and_weigh_the_minutes() {
+        use crate::transfers::scouting::judgement::ScoutView;
+        let mut plan = ClubTransferPlan::new();
+        let today = d(2026, 7, 24);
+        let mut brief = TransferRequest::new(
+            1,
+            PlayerPositionType::DefenderLeft,
+            TransferNeedPriority::Important,
+            TransferNeedReason::Replacement,
+            100,
+            130,
+            1_000_000.0,
+        );
+        brief.duty = TacticalDuty::Attack;
+        let visit = |plan: &mut ClubTransferPlan, day, level, minutes, duty| {
+            let mut observed = memory(99, level, 0.85, d(2026, 7, day));
+            let sample = &mut observed.evidence.as_mut().unwrap().example;
+            sample.minutes = Some(minutes);
+            sample.position = Some(PlayerPositionType::DefenderLeft);
+            plan.remember_observation(observed, Some(5), Some(duty));
+        };
+        let level = |plan: &ClubTransferPlan, brief: &TransferRequest| {
+            ScoutView::for_brief(plan, 99, today, Some(brief))
+                .assessed
+                .map(|a| a.0)
+        };
+        for day in 1..=4 {
+            visit(&mut plan, day, 90, 90, TacticalDuty::Attack);
+        }
+        visit(&mut plan, 8, 160, 90, TacticalDuty::Defend);
+        assert_eq!(level(&plan, &brief), Some(90));
+        brief.duty = TacticalDuty::Defend;
+        assert_eq!(level(&plan, &brief), Some(160));
+        brief.position = PlayerPositionType::DefenderRight;
+        assert_eq!(level(&plan, &brief), None);
+        brief.position = PlayerPositionType::DefenderLeft;
+        brief.duty = TacticalDuty::Attack;
+        visit(&mut plan, 10, 170, 4, TacticalDuty::Attack);
+        assert!(level(&plan, &brief).unwrap() < 100);
+        for day in 11..=20 {
+            visit(&mut plan, day, 160, 90, TacticalDuty::Attack);
+        }
+        assert!(level(&plan, &brief).unwrap() > 130);
+    }
+
+    #[test]
+    fn hidden_ability_cannot_change_the_fee_wage_or_promise() {
+        use crate::club::transfers::strategy::{ClubTransferStrategy, TransferStrategyContext};
+        use crate::shared::{Currency, CurrencyValue};
+        use crate::transfers::tests::kit::TestPlayer;
+        let day = d(2026, 7, 1);
+        let mut player = TestPlayer::new(99).on(day).ability(115).proven().build();
+        player.player_attributes.world_reputation = 4000;
+        let mut strategy = ClubTransferStrategy::new(2);
+        strategy.negotiation.max_overpay_ratio = 1.8;
+        let mut ctx = TransferStrategyContext::minimal(day);
+        ctx.allocated_budget = 20_000_000.0;
+        let mut offer = |hidden| {
+            player.player_attributes.current_ability = hidden;
+            let offer = strategy.calculate_initial_offer_with_context(
+                &player,
+                &CurrencyValue::new(7_500_000.0, Currency::Usd),
+                &ctx,
+            );
+            let terms = offer.personal_terms.unwrap();
+            (
+                offer.base_fee.amount,
+                terms.annual_wage,
+                terms.signing_bonus,
+                terms.agent_fee,
+                terms.release_clause_fee,
+                terms.squad_status_promise,
+            )
+        };
+        assert_eq!(offer(149), offer(150));
     }
 
     #[test]

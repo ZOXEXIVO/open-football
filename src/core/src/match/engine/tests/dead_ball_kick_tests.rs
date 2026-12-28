@@ -8,7 +8,7 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
-use crate::r#match::engine::ball::ball::Ball;
+use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball};
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::flow::rng::MatchRng;
 use crate::r#match::engine::officiating::restart_shape::RestartShape;
@@ -25,6 +25,7 @@ use crate::{PlayerFieldPositionGroup, PlayerSkills};
 use nalgebra::Vector3;
 use std::env::var;
 use std::ops::Range;
+use std::sync::OnceLock;
 use std::thread;
 
 const WIDTH: f32 = 840.0;
@@ -648,11 +649,18 @@ fn take_corner(level: f32, seed: u64) -> CornerPhase {
     let mut taker = None;
     let mut kicked_at = None;
     let mut shot_at: Option<u64> = None;
-    for t in 0..5_000u32 {
+    // The restart plan can send a full-back across the pitch to fetch
+    // the ball. Allow both walking legs, the routine and six seconds of play.
+    let limit = 2 * AwaitedRestart::CEILING
+        + PassOriginRestart::Corner.set_routine_ticks()
+        + AwaitedRestart::CORNER_SETUP_CEILING
+        + 1_000;
+    for t in 0..limit {
         tick(&mut field, &mut context);
         if !handed {
             if field.ball.pass_origin_restart == PassOriginRestart::Corner {
                 taker = field.ball.set_piece_kicker;
+                phase.routine = field.ball.pending_corner_routine;
             }
             handed = taker.is_some();
             continue;
@@ -663,7 +671,6 @@ fn take_corner(level: f32, seed: u64) -> CornerPhase {
             }
             phase.kicked = true;
             phase.lofted = field.ball.velocity.z > 0.02;
-            phase.routine = field.ball.pending_corner_routine;
             kicked_at = Some(t);
         }
         if context.score.home_team.get() > home_goals {
@@ -727,10 +734,39 @@ struct CornerCensus {
 }
 
 impl CornerCensus {
-    fn of(level: f32, seeds: Range<u64>) -> Self {
+    // Both checks examine the same first 24 deliveries. Retain the observed
+    // phases so the second check only needs to simulate the remaining seeds.
+    fn standard(count: usize) -> Self {
+        static EARLY: OnceLock<Vec<CornerPhase>> = OnceLock::new();
+        let first = EARLY.get_or_init(|| Self::simulate(14.0, 0..24));
+        let later = Self::simulate(14.0, 24..count as u64);
+        Self::summarize(first.iter().copied().chain(later))
+    }
+
+    fn simulate(level: f32, seeds: Range<u64>) -> Vec<CornerPhase> {
+        let seeds: Vec<_> = seeds.collect();
+        thread::scope(|scope| {
+            let workers: Vec<_> = seeds
+                .chunks(seeds.len().div_ceil(4).max(1))
+                .map(|chunk| {
+                    scope.spawn(move || {
+                        chunk
+                            .iter()
+                            .map(|seed| take_corner(level, 0x9E4A_0000 + seed))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            workers
+                .into_iter()
+                .flat_map(|w| w.join().unwrap())
+                .collect()
+        })
+    }
+
+    fn summarize(phases: impl IntoIterator<Item = CornerPhase>) -> Self {
         let mut c = Self::default();
-        for seed in seeds {
-            let corner = take_corner(level, 0x9E4A_0000 + seed);
+        for corner in phases {
             c.corners += 1;
             c.kicked += corner.kicked as u32;
             c.lofted += corner.lofted as u32;
@@ -768,7 +804,7 @@ fn corner_census() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(14.0);
-    let c = CornerCensus::of(level, 0..1_000);
+    let c = CornerCensus::summarize(CornerCensus::simulate(level, 0..1_000));
     println!(
         "level {level}: {} corners, kicked {:.1}%, lofted {:.1}%  |  first contact: attacker {:.1}%  defender {:.1}%  keeper {:.1}%  |  shot {:.1}%  blocked {:.1}%  saved {:.1}%  goal {:.1}%",
         c.corners,
@@ -795,7 +831,7 @@ fn corner_census() {
 
 #[test]
 fn a_corner_is_kicked_by_its_taker_and_delivered_into_the_box() {
-    let c = CornerCensus::of(14.0, 0..24);
+    let c = CornerCensus::standard(24);
     assert_eq!(c.kicked, c.corners, "{c:#?}");
     let on_the_deck = c.by_routine[3].0 + c.by_routine[4].0;
     assert_eq!(c.lofted + on_the_deck, c.corners, "{c:#?}");
@@ -803,7 +839,7 @@ fn a_corner_is_kicked_by_its_taker_and_delivered_into_the_box() {
 
 #[test]
 fn corners_bring_shots_without_the_keeper_owning_the_box() {
-    let c = CornerCensus::of(14.0, 0..48);
+    let c = CornerCensus::standard(48);
     let shot = c.share(c.shots);
     let keeper = c.share(c.keeper_first);
     assert!((6.0..=45.0).contains(&shot), "shot {shot:.1}%: {c:#?}");

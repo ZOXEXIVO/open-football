@@ -6,8 +6,12 @@ Owns the continent's country and club coefficient rankings, recalculated from co
 ## Requirements
 
 ### Requirement: Continental rankings drive qualification spot counts
-Continental country rankings SHALL be recalculated from clubs' continental competition points, and the resulting rank SHALL determine each country's Champions League and Europa League qualification spot counts for the following cycle.
+The association ranking SHALL use the edition’s continental points divided by the number of distinct entrants representing that association, accumulated over the configured completed seasons with deterministic sporting tiebreaks. No entrants SHALL yield no new points. Freeze the resulting order for the next allocation. An explicit starting order SHALL initialise an empty history. Domestic reputation and the number of inactive clubs SHALL NOT change a settled allocation.
 
 #### Scenario: A country ranks in the top 4 of its continent
-- **WHEN** continental rankings are recalculated and a country is ranked 0-3
-- **THEN** that country is allotted 4 Champions League spots and 2 Europa League spots
+- **WHEN** a country ranks in positions 1–4 under a profile awarding four Champions League and two Europa League entries to those ranks
+- **THEN** the next edition assigns those places exactly once even if reputation changes before its draw
+
+#### Scenario: Non-participating clubs
+- **WHEN** two entrants earn 12 points in total while twenty other clubs stay home
+- **THEN** the association receives six points for the period regardless of the inactive teams

@@ -157,6 +157,68 @@ also runs on normal consumer CPUs.
 
 ![256 CPU core utilization](.docs/images/cores.png "256 CPU core utilization")
 
+## Full match recordings
+
+Run `cargo run --locked --profile profile_match` for a game build that
+records every fixture from kickoff through added time. Run it from a
+separate working directory to keep its `match_results` apart from other
+saves. The normal builds keep their usual highlights settings.
+
+The analysis build checks ball and player positions every 10 ms and
+records changes at replay precision, including player states, movement
+between highlights and match events. Stationary positions are deduplicated.
+The game stores compressed five-minute chunks. Build remote match workers
+with the same profile to get the same sampling rate.
+
+To play just the eight opening fixtures used in the positioning review,
+run this command from the repository root with a fresh output directory.
+
+```sh
+cargo run --locked --profile profile_match -p database --example position_review -- target/position-review/round
+```
+
+The example writes uncompressed `positions.json`, `passes.json` and
+`result.json` for each game, plus a shared `names.json`. Allow about
+210 MB per game for these files. Reusing the directory replaces those
+fixtures. Full recordings also increase memory use during simulation.
+
+For a team-by-team audit, play every home and away pairing of those 16
+clubs. Each club plays 30 matches with its opening squad. The fixtures
+are independent, so fatigue and injuries do not carry between games.
+
+```sh
+cargo run --locked --profile profile_match -p database --example team_audit -- target/match-profiling/round
+```
+
+Allow about 15 GB for 240 full recordings. Each fixture has a compressed
+`positions.json.gz`, an event log and a result. The audit checks the
+scoreline against the goal timeline, player totals and own goals. It
+also checks attempts, shots on target and opposing saves. It prints team
+averages and calibration ranges and saves `team-totals.json`. Reusing
+the directory skips completed games and reruns the checks. Use a fresh
+directory after changing the engine or squads.
+
+## Profiling
+
+Run either command from the repository root. Each builds in release mode
+and enables only its own profiler.
+
+| Command | Default workload | Report |
+|---|---|---|
+| `cargo profile-simulation` | Five seasons with `match-stub` | Daily simulation phases, worker times, CPU usage and allocations |
+| `cargo profile-match` | 30 seeded matches at level 14 | Match tick phases and allocations per match |
+
+For a shorter run, set `OF_DAYS` for the [simulation](src/database/examples/profile-simulation/README.md)
+or pass the match count and squad level, e.g. `cargo profile-match 5 14`.
+The match benchmark includes squad construction in its allocation totals.
+For a plain benchmark use `cargo run --locked --release --manifest-path .dev/match/Cargo.toml -- bench 5 14`.
+
+Both profilers are off in ordinary debug and release builds. The Cargo
+features have the same names as the commands. No environment switch is
+needed to enable either profiler. For stack traces with a sampling tool,
+set `CARGO_PROFILE_RELEASE_DEBUG=true` and `CARGO_PROFILE_RELEASE_STRIP=false`
+for that run.
+
 ## Database
 
 Open Football uses a structured football database maintained in a separate repository:

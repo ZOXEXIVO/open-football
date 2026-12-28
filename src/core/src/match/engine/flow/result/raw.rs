@@ -8,31 +8,49 @@
 //! agree on.
 
 use super::highlights::ChanceDetail;
+use super::participation::Participation;
 use super::player_stats::{PlayerMatchEndStats, PlayerMatchPhysicalSnapshot};
 use super::score::Score;
 use super::substitution::SubstitutionInfo;
 use super::tally::MatchTally;
 use crate::club::team::talks::TeamTalkTone;
 use crate::league::LeagueMatch;
-use crate::r#match::FixtureContext;
 use crate::r#match::engine::environment::{Pitch, Weather};
 use crate::r#match::engine::teamplay::coach::CoachRecord;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::{OmittedPlayer, SelectionReading};
+use crate::r#match::{FixtureContext, MatchTie};
 use crate::r#match::{MatchSquad, RecordingArtifacts, ResultMatchPositionData};
 use crate::{MatchTacticType, PlayerPositionType};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum KickOutcome {
+    Goal,
+    Saved,
+    Wide,
+    Woodwork,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PenaltyShootoutKick {
     pub team_id: u32,
     pub taker_id: u32,
     pub goalkeeper_id: Option<u32>,
     pub round: u8,
     pub scored: bool,
+    /// Absent in older match reports, which do not tell saves from misses.
+    #[serde(default)]
+    pub outcome: Option<KickOutcome>,
     pub sudden_death: bool,
+}
+
+impl PenaltyShootoutKick {
+    pub fn saved(&self) -> bool {
+        self.outcome == Some(KickOutcome::Saved)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -78,6 +96,8 @@ pub struct MatchResultRaw {
     pub player_stats: FxHashMap<u32, PlayerMatchEndStats>,
 
     pub substitutions: Vec<SubstitutionInfo>,
+    #[serde(default)]
+    pub participation: Participation,
 
     /// The near misses worth watching again —
     /// [`HighlightSelector::PER_TEAM`](super::highlights::HighlightSelector::PER_TEAM)
@@ -150,8 +170,27 @@ pub struct MatchResultRaw {
 }
 
 impl MatchResultRaw {
+    /// Playing-time totals in this fixture's home order, including the first leg.
+    pub fn aggregate(&self) -> Option<(u16, u16)> {
+        self.fixture?.tie?.aggregate(self.score.as_ref()?)
+    }
+
+    /// The club or country progressing, independent of the result on the night.
+    pub fn advancing_team(&self) -> Option<u32> {
+        let fixture = self.fixture?;
+        let tie = fixture.tie.or_else(|| {
+            fixture
+                .knockout
+                .then_some(MatchTie::Single { extra_time: true })
+        })?;
+        tie.winner(self.score.as_ref()?)
+    }
+
     /// Recover a stint when the team sheet survived without an individual line.
     pub fn minutes_from_sheet(&self, team: u32, player: u32, starter: bool) -> Option<u16> {
+        if let Some(ms) = self.participation.duration_ms(team, player) {
+            return (ms / 60_000).try_into().ok();
+        }
         let changes = || self.substitutions.iter().filter(|s| s.team_id == team);
         let entered = if starter {
             0
@@ -183,6 +222,7 @@ impl MatchResultRaw {
         MatchResultRaw {
             score: None,
             fixture: None,
+            participation: Participation::default(),
             position_data: ResultMatchPositionData::empty(),
             recording_artifacts: None,
             left_team_players: FieldSquad::new(),
@@ -216,6 +256,7 @@ impl MatchResultRaw {
         Self {
             score: self.score.clone(),
             fixture: self.fixture,
+            participation: self.participation.clone(),
             position_data: ResultMatchPositionData::empty(),
             recording_artifacts: None,
             left_team_players: self.left_team_players.clone(),
@@ -291,7 +332,7 @@ impl MatchResultRaw {
         let shootout = self
             .penalty_shootout
             .iter()
-            .filter(|k| !k.scored && k.goalkeeper_id == Some(keeper_id))
+            .filter(|k| k.saved() && k.goalkeeper_id == Some(keeper_id))
             .count();
         (in_play + shootout).min(u8::MAX as usize) as u8
     }
@@ -526,6 +567,11 @@ mod tests {
             goalkeeper_id,
             round: 1,
             scored,
+            outcome: Some(if scored {
+                KickOutcome::Goal
+            } else {
+                KickOutcome::Saved
+            }),
             sudden_death: false,
         }
     }
@@ -548,6 +594,21 @@ mod tests {
         squad.substitutes = vec![3, 4];
         squad.substitutes_used = vec![3];
         assert_eq!(squad.dressing_room().collect::<Vec<_>>(), vec![1, 2, 3, 4]);
+    }
+
+    #[test]
+    fn three_misses_and_one_stop_credit_one_save() {
+        let mut result = MatchResultRaw::with_match_time(120 * 60 * 1000);
+        result.penalty_shootout = [KickOutcome::Wide, KickOutcome::Woodwork, KickOutcome::Saved]
+            .map(|outcome| PenaltyShootoutKick {
+                outcome: Some(outcome),
+                ..kick(Some(1), false)
+            })
+            .to_vec();
+        assert_eq!(result.penalties_saved_by(1), 1);
+        assert_eq!(result.penalties_missed_by(9), 3);
+        result.penalty_shootout[2].outcome = None;
+        assert_eq!(result.penalties_saved_by(1), 0);
     }
 
     #[test]

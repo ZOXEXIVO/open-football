@@ -1,4 +1,9 @@
 {
+  "league_phase": "Phase de ligue",
+  "goals_for": "Buts pour",
+  "goals_against": "Buts contre",
+  "aggregate": "Cumul",
+  "penalties": "Tirs au but",
   "skill_movement_since": "Depuis le {date}, les flèches indiquent une variation d’au moins 0,10 point ou un changement de la note affichée.",
   "skill_increased": "En hausse",
   "skill_decreased": "En baisse",

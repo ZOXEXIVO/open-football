@@ -149,6 +149,7 @@ impl LoanReview {
         if p.is_on_loan()
             || p.pending_pre_contract().is_some()
             || contract.expiration <= completion
+            || term.is_some_and(|span| !p.parent_covers_loan(completion, span.end))
             || terms
                 .and_then(|t| t.arrival_assessment)
                 .is_some_and(|c| c.id != p.id || c.registration != p.registration)

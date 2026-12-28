@@ -26,7 +26,7 @@ use crate::transfers::squad::arrival::{ArrivalProjection, LoanFootballBoard};
 use crate::transfers::squad::development::{DevelopmentMarket, PlacementNetwork};
 use crate::transfers::value::scouting::ScoutingFees;
 use crate::transfers::view::player::SummaryClubContext;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::{
     Club, ClubLevelAnchor, Country, Player, PlayerFieldPositionGroup, PlayerPositionType,
     PlayerStatusType, SimulatorData, Team,
@@ -814,7 +814,7 @@ impl Invitations {
         enquiries: &Enquiries,
         day: NaiveDate,
     ) -> Option<Self> {
-        let _stage = PerformanceProfiler::stage_scope("placement_prepare", 2);
+        let _stage = SimulationProfiler::stage_scope("Prepare loan invitations", 2);
         let team = club.teams.find_team_with_player(c.player_id)?;
         let p = team.players.find(c.player_id)?;
         if !p.statuses.has(PlayerStatusType::Loa) || !p.placement_term_available(day) {
@@ -1054,7 +1054,7 @@ impl Invitations {
         allow_bonus: bool,
         changed: &Openings,
     ) {
-        let _stage = PerformanceProfiler::stage_scope("placement_invitations", 2);
+        let _stage = SimulationProfiler::stage_scope("Send loan invitations", 2);
         let Some(owner) = data
             .country_mut(self.country)
             .and_then(|c| c.club_mut(self.owner))
@@ -1109,6 +1109,12 @@ impl Invitations {
                     break;
                 }
             }
+        }
+        if contacted > 0
+            && let Some(p) = data.player_mut(self.player)
+        {
+            use crate::club::player::model::duties::Duty;
+            p.duty_action(self.owner, day, Duty::SeekLoan, true);
         }
         if let Some(owner) = data
             .country_mut(self.country)
@@ -1197,7 +1203,7 @@ impl LoanPipeline {
                 group.extend(clubs);
             }
         }
-        let preparation = PerformanceProfiler::phase_scope("visit_preparation", 3);
+        let preparation = SimulationProfiler::phase_scope("Prepare loan visits", 3);
         round.prepare_contacts(data, day);
         round.prepare(
             data,
@@ -1219,7 +1225,7 @@ impl LoanPipeline {
         // A report, vacancy and funding check can all use the same morning
         // squad. Keep the unreviewed visit for a retry if talks reserve a
         // shirt before this report's turn. Observers see only actual checks.
-        let assessment_phase = PerformanceProfiler::phase_scope("visit_assessments", 4);
+        let assessment_phase = SimulationProfiler::phase_scope("Assess loan visits", 4);
         let reviews: Vec<_> = visits
             .par_iter()
             .map(|(market, visit)| {
@@ -1233,7 +1239,7 @@ impl LoanPipeline {
         drop(assessment_phase);
         let mut offers = Self::visit_offers(data, &visits, &reviews, day, round);
         drop(preparation);
-        let _phase = PerformanceProfiler::phase_scope("visit_decisions", 3);
+        let _phase = SimulationProfiler::phase_scope("Apply loan visit decisions", 3);
         for ((market_id, original), review) in visits.into_iter().zip(reviews) {
             let (mut visit, assessment) = match review {
                 Some(result) if !round.needs_refresh(original.borrower) => result,
@@ -1348,12 +1354,12 @@ impl LoanPipeline {
         day: NaiveDate,
         allow_bonus: bool,
     ) {
-        let _phase = PerformanceProfiler::phase_scope("placement_reviews", 1);
+        let _phase = SimulationProfiler::phase_scope("Review loan candidates", 1);
         let mut round = InvitationRound::default();
-        let fresh = PerformanceProfiler::phase("placement_visits", 2, || {
+        let fresh = SimulationProfiler::phase("Review loan visits", 2, || {
             Self::review_visits(data, market, day, &mut round)
         });
-        let preparation = PerformanceProfiler::phase_scope("placement_searches", 2);
+        let preparation = SimulationProfiler::phase_scope("Search for loan placements", 2);
         let enquiries = LoanEnquiry::collect(data, day);
         // All owners prepare against the same snapshot. Only the ordered
         // conversations below can commit money, book a scout or open talks.
@@ -1402,7 +1408,7 @@ impl LoanPipeline {
         // Only changes within this group now need a live recheck.
         let mut arrivals = FxHashSet::default();
         for group in batch.chunks_mut(2048) {
-            PerformanceProfiler::phase("placement_projections", 2, || {
+            SimulationProfiler::phase("Project loan offers", 2, || {
                 round.prepare_contacts(data, day);
                 group.par_iter_mut().for_each(|i| {
                     i.project(
@@ -1415,7 +1421,7 @@ impl LoanPipeline {
                     );
                 });
             });
-            let _contacts = PerformanceProfiler::phase_scope("placement_contacts", 2);
+            let _contacts = SimulationProfiler::phase_scope("Contact loan candidates", 2);
             for invites in group {
                 invites.send(data, day, &mut round, allow_bonus, &fresh);
             }

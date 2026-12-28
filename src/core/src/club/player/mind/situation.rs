@@ -93,6 +93,8 @@ pub struct MindSituation {
     /// [`Self::TRACKED_APPS`] the 0.5 is a placeholder and not a
     /// reading, so nothing may form or resolve on it.
     pub appearances_tracked: u8,
+    /// Eligible senior decisions since the last start, including outside the match squad.
+    pub senior_gap: Option<(u32, u8)>,
     /// Competitive appearances since his last goal. Saturates.
     pub apps_since_goal: u8,
     /// Days left on his deal. 0 when he has none.
@@ -246,6 +248,7 @@ impl MindSituation {
             temperament: 10.0,
             starter_ratio: 0.5,
             appearances_tracked: 0,
+            senior_gap: None,
             apps_since_goal: 0,
             contract_days_left: 0,
             days_at_club: 0,

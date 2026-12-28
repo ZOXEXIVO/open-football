@@ -1,0 +1,100 @@
+{% extends "layout.html" %}
+
+{% block submenu %}
+<div class="fm-tabbar">
+    <a class="fm-tab active" href="{{ path }}">{{ title }}</a>
+    {% for year in edition.years %}<a class="fm-tab" href="{{ path }}?year={{ year }}">{{ year }}</a>{% endfor %}
+</div>
+{% endblock %}
+
+{% block content %}
+<div class="fm-page">
+    <div class="fm-panel-head">
+        <h3>{{ i18n.t(edition.stage) }}
+        {% if let Some(champion) = edition.champion %} · {{ i18n.t("champion") }} {{ champion.name }}{% endif %}</h3>
+    </div>
+
+    {% if edition.groups.is_empty() && edition.ties.is_empty() %}
+    <section class="fm-panel">
+        <div class="fm-empty">{{ i18n.t("competition_not_started") }}</div>
+    </section>
+    {% endif %}
+
+    {% if !edition.groups.is_empty() %}
+    <div class="row g-3">
+        {% for group in edition.groups %}
+        <div class="{% if edition.league %}col-12{% else %}col-md-6{% endif %}">
+            <section class="fm-panel">
+                <div class="fm-panel-head">
+                    <h3>{{ group.name }}</h3>
+                </div>
+                <table class="fm-standings">
+                    <thead>
+                        <tr>
+                            <th class="st-pos">#</th>
+                            <th class="st-club">{{ i18n.t("club") }}</th>
+                            <th>{{ i18n.t("p") }}</th>
+                            <th>{{ i18n.t("w") }}</th>
+                            <th>{{ i18n.t("d") }}</th>
+                            <th>{{ i18n.t("l") }}</th>
+                            <th>{{ i18n.t("goals_for") }}</th><th>{{ i18n.t("goals_against") }}</th><th>{{ i18n.t("gd") }}</th>
+                            <th class="st-pts">{{ i18n.t("pts") }}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for row in group.rows %}
+                        <tr class="{{ row.zone }}">
+                            <td class="st-pos">{{ loop.index }}</td>
+                            <td class="st-club">
+                                {% if row.club.slug.is_empty() %}{{ row.club.name }}{% else %}<a href="/{{ lang }}/teams/{{ row.club.slug }}">{{ row.club.name }}</a>{% endif %}
+                            </td>
+                            <td>{{ row.played }}</td>
+                            <td>{{ row.won }}</td>
+                            <td>{{ row.drawn }}</td>
+                            <td>{{ row.lost }}</td>
+                            <td>{{ row.gf }}</td><td>{{ row.ga }}</td><td class="st-gd">
+                                {% if row.gf as i16 - row.ga as i16 > 0 %}+{% endif %}{{ row.gf as i16 - row.ga as i16 }}
+                            </td>
+                            <td class="st-pts">{{ row.points }}</td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </section>
+        </div>
+        {% endfor %}
+    </div>
+    <div class="fm-legend mt-2">
+        {% if edition.league %}<span><i class="legend-dot uel"></i> 9–24 · {{ i18n.t("playoffs") }}</span>{% endif %}
+        <span><i class="legend-dot ucl"></i> {{ i18n.t("knockout_stage") }}</span>
+    </div>
+    {% endif %}
+
+    {% if !edition.ties.is_empty() %}
+    <section class="fm-panel">
+        <div class="fm-panel-head"><h3>{{ i18n.t("knockout_stage") }}</h3></div>
+        <table class="fm-standings">
+            <thead><tr>
+                <th></th><th>{{ i18n.t("club") }}</th><th>1</th><th>2</th>
+                <th>{{ i18n.t("aggregate") }}</th><th>{{ i18n.t("penalties") }}</th>
+                <th>{{ i18n.t("club") }}</th><th>{{ i18n.t("winner") }}</th>
+            </tr></thead>
+            <tbody>
+            {% for tie in edition.ties %}
+                <tr>
+                    <td>{{ i18n.t(tie.stage) }}</td>
+                    <td>{% if tie.home.slug.is_empty() %}{{ tie.home.name }}{% else %}<a href="/{{ lang }}/teams/{{ tie.home.slug }}">{{ tie.home.name }}</a>{% endif %}</td>
+                    <td>{% if let Some(s) = tie.first %}{{ s.0 }}–{{ s.1 }}{% else %}–{% endif %}</td>
+                    <td>{% if let Some(s) = tie.second %}{{ s.0 }}–{{ s.1 }}{% else if !tie.single %}–{% endif %}</td>
+                    <td>{% if let Some(s) = tie.aggregate %}{{ s.0 }}–{{ s.1 }}{% endif %}</td>
+                    <td>{% if let Some(s) = tie.shootout %}{{ s.0 }}–{{ s.1 }}{% endif %}</td>
+                    <td>{% if tie.away.slug.is_empty() %}{{ tie.away.name }}{% else %}<a href="/{{ lang }}/teams/{{ tie.away.slug }}">{{ tie.away.name }}</a>{% endif %}</td>
+                    <td>{% if let Some(w) = tie.winner %}{{ w.name }}{% else %}–{% endif %}</td>
+                </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+    </section>
+    {% endif %}
+</div>
+{% endblock %}

@@ -1,10 +1,64 @@
-use crate::r#match::PlayerSide;
-use crate::r#match::engine::ball::ball::PassOriginRestart;
+use crate::r#match::engine::ball::ball::{Ball, PassOriginRestart};
+#[cfg(feature = "match-logs")]
+use crate::r#match::player::diagnostics::defender_census::DefenderCensus;
+use crate::r#match::{MatchPlayer, PlayerSide};
+#[cfg(feature = "match-logs")]
+use crate::mid_run_diag::RestartCensus;
+
+impl Ball {
+    /// Judge the run when the ball is played, whether or not the kicker
+    /// owned it or named a receiver. Only a direct restart is exempt.
+    pub(crate) fn offside_at_kick(
+        &self,
+        passer_id: u32,
+        players: &[MatchPlayer],
+        tick: u64,
+    ) -> Option<OffsideSnapshot> {
+        // A corner retains its tag in flight for the aerial contest.
+        // A flick-on from that delivery is a new play of the ball.
+        let origin = if self.last_release_player_id.is_some() {
+            PassOriginRestart::OpenPlay
+        } else {
+            self.pass_origin_restart
+        };
+        if origin.is_offside_exempt() {
+            return None;
+        }
+        let side = players.iter().find(|p| p.id == passer_id)?.side?;
+        let defenders = || {
+            players
+                .iter()
+                .filter(|p| p.side == Some(side.opposite()) && !p.off_pitch)
+        };
+        let line = OffsideLine::second_last(defenders().map(|p| p.position.x), side)?;
+        let snapshot = OffsideSnapshot::at_kick(
+            origin,
+            passer_id,
+            side,
+            self.position.x,
+            line,
+            self.field_width * 0.5,
+            players
+                .iter()
+                .filter(|p| p.side == Some(side) && !p.off_pitch)
+                .map(|p| (p.id, p.position.x)),
+            tick,
+        );
+        #[cfg(feature = "match-logs")]
+        if snapshot.is_some() {
+            RestartCensus::note_offside_snapshot();
+            if let Some(setter) = defenders().find(|p| p.position.x == line) {
+                DefenderCensus::note_offside_line(setter);
+            }
+        }
+        snapshot
+    }
+}
 
 /// **Who was in an offside position when a team-mate last played the
 /// ball.**
 ///
-/// Taken at every pass and shot and kept until somebody deliberately plays
+/// Taken at each deliberate play and kept until somebody deliberately plays
 /// the ball again — a deflection, a save or the woodwork does not end it —
 /// so whichever of them is first involved is flagged, whether the ball was
 /// meant for him or not.
@@ -34,6 +88,10 @@ impl OffsideSnapshot {
         attackers: impl Iterator<Item = (u32, f32)>,
         tick: u64,
     ) -> Option<Self> {
+        if origin.is_offside_exempt() {
+            return None;
+        }
+        let line_x = OffsideLine::including_halfway(line_x, passer_side, halfway_x);
         let mut snap = Self {
             origin,
             passer_id,
@@ -43,12 +101,7 @@ impl OffsideSnapshot {
             set_tick: tick,
         };
         for (id, x) in attackers {
-            let in_opponent_half = match passer_side {
-                PlayerSide::Left => x > halfway_x,
-                PlayerSide::Right => x < halfway_x,
-            };
             if id != passer_id
-                && in_opponent_half
                 && OffsideLine::is_beyond(passer_side, x, ball_x, line_x)
                 && (snap.count as usize) < Self::MAX_ATTACKERS
             {
@@ -69,7 +122,7 @@ impl OffsideSnapshot {
 ///
 /// # Why it is shared
 ///
-/// The referee had this rule and nobody else did. `build_offside_snapshot`
+/// The referee had this rule and nobody else did. `offside_at_kick`
 /// worked the line out at the moment of the pass and flagged the receiver
 /// afterwards, while the pass evaluator — which chooses that receiver —
 /// had no offside term at all: measured over 60 matches, **25.4 offsides a
@@ -120,10 +173,15 @@ impl OffsideLine {
         attacking: PlayerSide,
         halfway_x: f32,
     ) -> Option<f32> {
-        Self::second_last(xs, attacking).map(|line| match attacking {
+        Self::second_last(xs, attacking)
+            .map(|line| Self::including_halfway(line, attacking, halfway_x))
+    }
+
+    fn including_halfway(line: f32, attacking: PlayerSide, halfway_x: f32) -> f32 {
+        match attacking {
             PlayerSide::Left => line.max(halfway_x),
             PlayerSide::Right => line.min(halfway_x),
-        })
+        }
     }
 
     /// The furthest toward goal a run aimed at `x` can go and stay onside:

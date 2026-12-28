@@ -409,6 +409,18 @@ impl Player {
             .recent_events
             .iter()
             .filter(|e| e.event_type == *event_type && e.days_ago <= days)
+            .filter(|e| {
+                let author = e
+                    .context
+                    .as_ref()
+                    .and_then(|c| c.manager_interaction_context.as_ref())
+                    .and_then(|c| c.assurance.as_deref())
+                    .and_then(|id| id.speaker);
+                author.is_none_or(|id| {
+                    self.squad_standing_view
+                        .is_some_and(|s| s.head_coach_id == id)
+                })
+            })
             .count()
     }
 

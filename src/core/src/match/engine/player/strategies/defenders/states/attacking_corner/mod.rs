@@ -2,7 +2,7 @@ use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
     ActivityIntensity, DefenderCondition, DefenderRead, ReadLevel,
 };
-use crate::r#match::engine::ball::ball::KICKABLE_DISTANCE;
+use crate::r#match::engine::ball::ball::{AerialReach, KICKABLE_DISTANCE, PlayerReach};
 use crate::r#match::events::Event;
 use crate::r#match::player::events::{PlayerEvent, ShootingEventContext};
 use crate::r#match::player::strategies::players::ShotType;
@@ -24,10 +24,6 @@ use nalgebra::Vector3;
 /// wide angle that converted at ~1%): a CB who wins the aerial here gets a
 /// prime-distance header.
 const BOX_ATTACK_DEPTH: f32 = 56.0;
-/// A jumping attacker reaches a touch further than the 1.5u of a standing
-/// defensive header, so an arriving CB contests the cross from here.
-const HEADER_REACH: f32 = 6.0;
-const HEADER_HEIGHT: f32 = 1.4;
 /// Near / far post split from the goal-centre line. Enough that the two
 /// CBs don't stack, but tight enough that the header is from a decent
 /// central-ish angle (the old 0.13 put them ~27° off-centre, which gutted
@@ -69,28 +65,24 @@ impl StateProcessingHandler for DefenderAttackingCornerState {
             ));
         }
 
-        // Aerial delivery within a jumping CB's reach — head it ON GOAL.
-        // Emitted directly (rather than routing to the defensive heading
-        // state, which only contacts within 1.5u and clears away from our
-        // own goal) so the attacker gets a realistic reach and the header
-        // is a genuine shot. xG / accuracy of the header is resolved by
-        // the shooting pipeline, so a poor header still mostly misses.
         let ball_pos = ctx.tick_context.positions.ball.position;
-        // A header the aerial contest awarded him is already won: it is his
-        // within the reach the engine granted it at, and the contact is
-        // made — the shooting pipeline grades how good it is.
-        // …and one awarded to somebody else is his, not this man's.
         let winner = ctx.tick_context.ball.aerial_contest_winner;
         let awarded = winner == Some(ctx.player.id);
-        let reach = if awarded {
-            KICKABLE_DISTANCE
-        } else {
-            HEADER_REACH
-        };
-        if (winner.is_none() || awarded)
-            && ball_pos.z >= HEADER_HEIGHT
-            && ctx.ball().distance() < reach
+        let available = winner.is_none() || awarded;
+        if available
+            && !ctx.player.is_airborne()
+            && ctx.tick_context.positions.ball.velocity.z <= 0.0
+            && ball_pos.z > AerialReach::HEAD
+            && ball_pos.z <= AerialReach::HIGHEST
+            && ctx.ball().distance() < KICKABLE_DISTANCE
         {
+            let apex = AerialReach::header_leap_for(ball_pos.z, ctx.player.skills.physical.jumping);
+            return Some(StateChangeResult::with_defender_state_and_event(
+                DefenderState::AttackingCorner,
+                Event::PlayerEvent(PlayerEvent::Leap(ctx.player.id, apex)),
+            ));
+        }
+        if available && PlayerReach::can_head_now(ball_pos, ctx.player) {
             #[cfg(feature = "match-logs")]
             {
                 use std::sync::atomic::Ordering;

@@ -22,8 +22,8 @@ use crate::club::team::squad::ContractRenewalManager;
 use crate::club::tick::squad::ReturnBid;
 use crate::club::tick::{DepartedPlayer, DepartureKind};
 use crate::country::tick::PromotionRelegationSwap;
-use crate::league::League;
 use crate::league::LeagueLadder;
+use crate::league::{League, LeaguePlayoff, PlayoffPurpose};
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::MarketMap;
 use crate::transfers::deal::PersonalTermsOffer;
@@ -292,6 +292,7 @@ enum LoanBuyoutDecision {
 }
 
 /// Trophies per player id, and the happiness events that go with them.
+type ZoneExchanges = (Vec<(u32, u32, Vec<u32>, Vec<u32>)>, FxHashSet<u32>);
 type TrophyEvents = (
     Vec<(u32, AchievementType)>,
     Vec<(u32, HappinessEventType, f32)>,
@@ -373,6 +374,14 @@ impl CountryResult {
         date: NaiveDate,
     ) {
         debug!("Processing season awards");
+        if !country
+            .leagues
+            .leagues
+            .iter()
+            .any(|l| !l.friendly && l.final_table.is_some() && !l.awards_paid)
+        {
+            return;
+        }
 
         let team_to_club = Self::team_to_club(country);
         let ladder = LeagueLadder::new(&country.leagues.leagues);
@@ -386,6 +395,11 @@ impl CountryResult {
             Self::apply_team_squad_event(country, team_id, event, 365, prestige, date);
         }
         Self::reset_disciplinary_state(country);
+        for league in &mut country.leagues.leagues {
+            if league.final_table.is_some() {
+                league.awards_paid = true;
+            }
+        }
     }
 
     fn team_to_club(country: &Country) -> FxHashMap<u32, usize> {
@@ -403,7 +417,7 @@ impl CountryResult {
             .leagues
             .par_iter()
             .filter_map(|league| {
-                if league.friendly {
+                if league.friendly || league.awards_paid {
                     return None;
                 }
                 let table = match &league.final_table {
@@ -419,21 +433,6 @@ impl CountryResult {
                     trophies.push((champion.team_id, AchievementType::LeagueTitle));
                     let prestige = if sends_sides_up { 0.6 } else { 1.0 };
                     events.push((champion.team_id, HappinessEventType::TrophyWon, prestige));
-                }
-
-                if league.settings.tier == 1 {
-                    let europe_spots = if league.reputation >= 7000 {
-                        7
-                    } else if league.reputation >= 5000 {
-                        4
-                    } else if league.reputation >= 3000 {
-                        2
-                    } else {
-                        0
-                    };
-                    for row in table.iter().take(europe_spots).skip(1) {
-                        events.push((row.team_id, HappinessEventType::QualifiedForEurope, 1.0));
-                    }
                 }
 
                 Some((trophies, events))
@@ -471,7 +470,7 @@ impl CountryResult {
     ) -> FxHashMap<usize, (i64, i64)> {
         let mut club_awards: FxHashMap<usize, (i64, i64)> = FxHashMap::default();
         for league in &country.leagues.leagues {
-            if league.friendly {
+            if league.friendly || league.awards_paid {
                 continue;
             }
             let table = match &league.final_table {
@@ -599,7 +598,6 @@ impl CountryResult {
         prestige: f32,
         date: NaiveDate,
     ) {
-        let is_european_qualification = matches!(event, HappinessEventType::QualifiedForEurope);
         for club in &mut country.clubs {
             let club_id = club.id;
             for team in club.teams.iter_mut() {
@@ -618,9 +616,6 @@ impl CountryResult {
                     // is a title the season already counted.
                     if fired {
                         player.remember_season_outcome(&event, club_id, date);
-                    }
-                    if is_european_qualification {
-                        player.on_continental_qualification_satisfaction();
                     }
                 }
             }
@@ -909,6 +904,7 @@ impl CountryResult {
             borrower_rep,
             borrower_league_rep,
             promised,
+            AbilityEstimator::level_on(player, date),
         );
         let mut offer = OfferViewBuilder::build(
             OfferKind::Permanent,
@@ -1066,7 +1062,7 @@ impl CountryResult {
         .with_reason(TransferReason::key("dec_loan_buyout"));
         data.continents[bci].countries[bcoi].clubs[bcli]
             .finance
-            .register_obligated_purchase(fee as f64, 4);
+            .buy_registration(event.spell.player, date, fee as f64, fee as f64, 4);
         if let Some((ci, coi, cli, _)) = parent {
             data.continents[ci].countries[coi].clubs[cli].on_player_departed(&departed);
         }
@@ -1333,6 +1329,15 @@ impl CountryResult {
         let Some(delivery) = data.purchase_delivery(commitment.id, date) else {
             return false;
         };
+        let Some((player, _)) = event.registration(data) else {
+            return false;
+        };
+        let Some(buyer) = data.country(delivery.buying_country_id) else {
+            return false;
+        };
+        if !TransferExecutor::valid_terms(player, &delivery, buyer, date) {
+            return false;
+        }
         let in_place = commitment.buyer == event.spell.borrower;
         let (mut player, side) = if in_place {
             let Some(team) = data
@@ -1929,6 +1934,7 @@ impl CountryResult {
                     player.age(date)
                 );
                 player.retire_from_squad(&from, date, reason);
+                club.consider_retiring_coach(&mut player, date);
                 country.retired_players.add(player);
             }
         }
@@ -2029,6 +2035,9 @@ impl CountryResult {
     }
 
     pub(crate) fn process_promotion_relegation(country: &mut Country, date: NaiveDate) {
+        if country.playoffs.iter().any(|p| p.winner().is_none()) {
+            return;
+        }
         // Collect league info: (league_id, tier, relegation_spots, promotion_spots)
         let league_info: Vec<(u32, u8, u8, u8)> = country
             .leagues
@@ -2056,7 +2065,7 @@ impl CountryResult {
         // champion. Those zones are then skipped by the generic per-league
         // loop below.
         let (split_pairs, split_handled) =
-            Self::split_competition_swap_pairs(&country.leagues.leagues);
+            Self::split_pairs_with_ceilings(&country.leagues.leagues, &reserve_ceilings);
         for (tier1_id, tier2_id, relegated, promoted) in split_pairs {
             let relegated: Vec<(u32, u32)> = relegated.iter().map(|&t| (t, tier2_id)).collect();
             let promoted: Vec<(u32, u32)> = promoted.iter().map(|&t| (t, tier2_id)).collect();
@@ -2075,7 +2084,7 @@ impl CountryResult {
                 continue;
             }
             let Some((relegated, promoted)) =
-                Self::boundary_swap(&country.leagues.leagues, tier1_id, &reserve_ceilings)
+                Self::boundary_swap(country, tier1_id, &reserve_ceilings)
             else {
                 continue;
             };
@@ -2093,10 +2102,39 @@ impl CountryResult {
         // transfer deals — the resolver had no caller before this, so
         // every scheduled promotion bonus silently expired unpaid.
         TransferClauseSettler::settle_promotions(country, date, &promoted_club_ids);
+        Self::review_sporting_projects(country, date);
 
         // Clear final tables after processing
         for league in &mut country.leagues.leagues {
             league.final_table = None;
+        }
+    }
+
+    fn review_sporting_projects(country: &mut Country, date: NaiveDate) {
+        let leagues = &country.leagues.leagues;
+        for club in &mut country.clubs {
+            let Some(team) = club.teams.main() else {
+                continue;
+            };
+            let settled = leagues.iter().find_map(|league| {
+                let position = league
+                    .final_table
+                    .as_ref()?
+                    .iter()
+                    .position(|row| row.team_id == team.id)?;
+                Some((league, position as u8 + 1))
+            });
+            let Some((league, position)) = settled else {
+                continue;
+            };
+            let stayed_up = leagues
+                .iter()
+                .find(|l| Some(l.id) == team.league_id)
+                .is_some_and(|l| LeagueLadder::step(l) <= LeagueLadder::step(league));
+            let champion =
+                league.last_settlement.as_ref().and_then(|s| s.champion) == Some(team.id);
+            club.board
+                .settle_project(date, position, stayed_up, champion);
         }
     }
 
@@ -2115,10 +2153,11 @@ impl CountryResult {
     /// the table takes the place.
     #[allow(clippy::type_complexity)]
     fn boundary_swap(
-        leagues: &[League],
+        country: &Country,
         tier1_id: u32,
         reserve_ceilings: &FxHashMap<u32, u8>,
     ) -> Option<(Vec<(u32, u32)>, Vec<(u32, u32)>)> {
+        let leagues = &country.leagues.leagues;
         let upper = leagues.iter().find(|l| l.id == tier1_id)?;
         let split: Vec<(u32, usize)> = LeagueLadder::new(leagues)
             .relegation_split(upper)
@@ -2130,39 +2169,20 @@ impl CountryResult {
             return None;
         }
 
-        // Worst first.
-        let relegated_candidates: Vec<u32> = upper
-            .final_table
-            .as_ref()
-            .map(|table| {
-                table
-                    .iter()
-                    .rev()
-                    .take(nominal_swap)
-                    .map(|r| r.team_id)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let relegated_candidates = Self::dropping_teams(upper, nominal_swap, &country.playoffs);
 
         // Champions first across the lower leagues, then runners-up, so a
         // truncated swap drops the lowest-placed promotions.
         let lower_tops: Vec<(u32, Vec<u32>)> = split
             .iter()
             .map(|&(lower_id, places)| {
-                let top = leagues
-                    .iter()
-                    .find(|l| l.id == lower_id)
-                    .and_then(|l| l.final_table.as_ref())
-                    .map(|t| {
-                        t.iter()
-                            .map(|r| r.team_id)
-                            .filter(|&team| {
-                                Self::may_go_up(reserve_ceilings, team, upper.settings.tier)
-                            })
-                            .take(places)
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let top = Self::rising_teams(
+                    country,
+                    lower_id,
+                    places,
+                    upper.settings.tier,
+                    reserve_ceilings,
+                );
                 (lower_id, top)
             })
             .collect();
@@ -2223,7 +2243,7 @@ impl CountryResult {
 
     /// Every reserve side in a league (B team, U23, Jong) mapped to the tier
     /// its club's first team plays in.
-    fn reserve_ceilings(country: &Country) -> FxHashMap<u32, u8> {
+    pub(crate) fn reserve_ceilings(country: &Country) -> FxHashMap<u32, u8> {
         let tier_of: FxHashMap<u32, u8> = country
             .leagues
             .leagues
@@ -2253,10 +2273,85 @@ impl CountryResult {
 
     /// Whether `team_id` may be promoted into `tier`: a reserve side must
     /// stay strictly below its first team.
-    fn may_go_up(reserve_ceilings: &FxHashMap<u32, u8>, team_id: u32, tier: u8) -> bool {
+    pub(crate) fn may_go_up(reserve_ceilings: &FxHashMap<u32, u8>, team_id: u32, tier: u8) -> bool {
         reserve_ceilings
             .get(&team_id)
             .is_none_or(|&main_tier| tier > main_tier)
+    }
+
+    fn rising_teams(
+        country: &Country,
+        lower_id: u32,
+        places: usize,
+        tier: u8,
+        ceilings: &FxHashMap<u32, u8>,
+    ) -> Vec<u32> {
+        let Some(lower) = country.league(lower_id) else {
+            return Vec::new();
+        };
+        let Some(rows) = lower.final_table.as_deref() else {
+            return Vec::new();
+        };
+        let eligible = |id| Self::may_go_up(ceilings, id, tier);
+        let automatic = places.saturating_sub(usize::from(lower.contested_promotions));
+        let mut up: Vec<_> = rows
+            .iter()
+            .map(|r| r.team_id)
+            .filter(|&id| eligible(id))
+            .take(automatic)
+            .collect();
+        for playoff in &country.playoffs {
+            if matches!(
+                playoff.purpose,
+                PlayoffPurpose::Promotion { .. } | PlayoffPurpose::Interdivision { .. }
+            ) && playoff.group_league_ids.contains(&lower_id)
+                && let Some(id) = playoff.winner()
+                && up.len() < places
+                && !up.contains(&id)
+                && eligible(id)
+                && rows.iter().any(|r| r.team_id == id)
+            {
+                up.push(id);
+            }
+        }
+        up
+    }
+
+    fn dropping_teams(upper: &League, places: usize, playoffs: &[LeaguePlayoff]) -> Vec<u32> {
+        let Some(rows) = upper.final_table.as_deref() else {
+            return Vec::new();
+        };
+        let mut automatic = places;
+        let mut lost = Vec::new();
+        for playoff in playoffs {
+            let applies = match playoff.purpose {
+                PlayoffPurpose::Survival { .. } => playoff.group_league_ids.contains(&upper.id),
+                PlayoffPurpose::Interdivision { upper: id, .. } => id == upper.id,
+                _ => false,
+            };
+            if !applies {
+                continue;
+            }
+            automatic = automatic.saturating_sub(1);
+            if let Some(game) = playoff.final_series()
+                && let Some(winner) = game.winner()
+            {
+                let loser = if winner == game.home_team_id {
+                    game.away_team_id
+                } else {
+                    game.home_team_id
+                };
+                if rows.iter().any(|r| r.team_id == loser) {
+                    lost.push(loser);
+                }
+            }
+        }
+        rows.iter()
+            .rev()
+            .take(automatic)
+            .map(|r| r.team_id)
+            .chain(lost)
+            .collect()
     }
 
     /// Swap pairs for split-season grouped competitions (Argentine
@@ -2267,10 +2362,15 @@ impl CountryResult {
     /// zones and the lower groups at constant size).
     /// The second value lists every zone id the split path claimed, so
     /// the generic per-league loop skips them.
-    #[allow(clippy::type_complexity)]
-    fn split_competition_swap_pairs(
+    #[cfg(test)]
+    fn split_competition_swap_pairs(leagues: &[League]) -> ZoneExchanges {
+        Self::split_pairs_with_ceilings(leagues, &FxHashMap::default())
+    }
+
+    fn split_pairs_with_ceilings(
         leagues: &[League],
-    ) -> (Vec<(u32, u32, Vec<u32>, Vec<u32>)>, FxHashSet<u32>) {
+        ceilings: &FxHashMap<u32, u8>,
+    ) -> ZoneExchanges {
         use std::collections::BTreeMap;
 
         // competition name → zone leagues (tier-1, split, grouped).
@@ -2357,7 +2457,15 @@ impl CountryResult {
                     .iter()
                     .find(|l| l.id == group_id)
                     .and_then(|l| l.final_table.as_ref())
-                    .map(|t| t.iter().take(1).map(|r| r.team_id).collect())
+                    .map(|t| {
+                        t.iter()
+                            .filter(|r| {
+                                Self::may_go_up(ceilings, r.team_id, zones[0].settings.tier)
+                            })
+                            .take(1)
+                            .map(|r| r.team_id)
+                            .collect()
+                    })
                     .unwrap_or_default();
                 if promoted.is_empty() {
                     continue;
@@ -2414,6 +2522,9 @@ impl CountryResult {
                 .find(|club| club.teams.iter().any(|team| team.id == team_id))
             {
                 Self::award_trophy(club, team_id, AchievementType::Promotion, date);
+                if club.teams.main().is_some_and(|team| team.id == team_id) {
+                    club.board.promoted_on = Some(date);
+                }
             }
             Self::apply_team_squad_event(
                 country,
@@ -2722,6 +2833,28 @@ mod tests {
                 .collect(),
         );
         league
+    }
+
+    #[test]
+    fn football_audit_split_qualification_finds_the_annual_winner_in_either_zone() {
+        use crate::continent::ContinentalQualification;
+
+        let mut leagues = vec![
+            split_zone_league(100, "Primera", "A", vec![(11, 40), (12, 31)]),
+            split_zone_league(101, "Primera", "B", vec![(21, 48), (22, 30)]),
+        ];
+        let mut winners = Vec::new();
+        for _ in 0..2 {
+            let country = build_country(Vec::new(), leagues.clone());
+            let rows = ContinentalQualification::frozen_rows(&country, 2031);
+            let winner = rows
+                .as_ref()
+                .and_then(|rows| rows.first())
+                .map(|row| row.team_id);
+            winners.push(winner);
+            leagues.reverse();
+        }
+        assert_eq!(winners, [Some(21), Some(21)]);
     }
 
     #[test]
@@ -5282,6 +5415,142 @@ mod tests {
         }
     }
 
+    fn country_with_contested_place() -> Country {
+        use crate::league::{PlayoffFormat, PlayoffSeries, PlayoffStage};
+
+        let mut clubs = Vec::new();
+        let mut leagues = Vec::new();
+        for (tier, first, up, down) in [(1, 11, 0, 3), (2, 21, 3, 0)] {
+            let mut rows = Vec::new();
+            for rank in 0..6 {
+                let id = first + rank;
+                let team = make_simple_team(id, id + 100, tier);
+                clubs.push(make_club(id + 100, vec![team]));
+                rows.push((id, 10, 30 - 6 * rank as u8));
+            }
+            leagues.push(make_league_with_settings(tier, tier as u8, up, down, rows));
+        }
+        leagues[1].contested_promotions = 1;
+        leagues[1].playoff_entrants = 4;
+        let mut country = build_country(clubs, leagues);
+        let mut bracket = LeaguePlayoff::new(
+            league_with_group(90, 0, 0, 0, None, ""),
+            "Promotion".into(),
+            vec![2],
+            4,
+            PlayoffFormat::SingleElimination,
+            PlayoffStage::FullSeason,
+        );
+        bracket.season_start_year = 2031;
+        bracket.purpose = PlayoffPurpose::Promotion { automatic: 2 };
+        bracket
+            .seed_rank
+            .extend([(23, 1), (24, 2), (25, 3), (26, 4)]);
+        let game = |round, slot, home, away, winner| PlayoffSeries {
+            round,
+            slot,
+            bracket: 0,
+            home_team_id: home,
+            away_team_id: away,
+            best_of: 1,
+            home_wins: u8::from(winner == home),
+            away_wins: u8::from(winner == away),
+            neutral: round == 2,
+            games_scheduled: 1,
+            last_game_date: Some(d(2032, 5, 10 + u32::from(round) * 7)),
+        };
+        bracket.series = vec![
+            game(1, 0, 23, 26, 23),
+            game(1, 1, 24, 25, 25),
+            game(2, 0, 23, 25, 25),
+        ];
+        assert_eq!(
+            bracket.final_series().and_then(PlayoffSeries::winner),
+            Some(25)
+        );
+        assert_eq!(bracket.champion(), None);
+        country.playoffs.push(bracket);
+        country
+    }
+
+    #[test]
+    fn football_audit_fifth_beats_third_for_the_last_promotion_place() {
+        let mut country = country_with_contested_place();
+
+        CountryResult::process_promotion_relegation(&mut country, d(2032, 6, 1));
+        let promoted: Vec<_> = (21..=26)
+            .filter(|&team| league_of_team(&country, team) == Some(1))
+            .collect();
+        assert_eq!(promoted, [21, 22, 25]);
+    }
+
+    #[test]
+    fn an_interdivision_winner_retains_the_place_or_forces_an_equal_exchange() {
+        for retained in [true, false] {
+            let mut country = country_with_contested_place();
+            let pf = &mut country.playoffs[0];
+            pf.purpose = PlayoffPurpose::Interdivision {
+                upper: 1,
+                automatic: 2,
+            };
+            pf.group_league_ids = vec![1, 2];
+            pf.seed_rank = [(14, 1), (23, 1)].into_iter().collect();
+            pf.series.truncate(1);
+            pf.series[0].home_team_id = 14;
+            pf.series[0].away_team_id = 23;
+            pf.series[0].home_wins = u8::from(retained);
+            pf.series[0].away_wins = u8::from(!retained);
+            let ladder = LeagueLadder::new(&country.leagues.leagues);
+            let up = ladder.promotions(&country.leagues.leagues[1]);
+            assert_eq!(up, ladder.relegations(&country.leagues.leagues[0]));
+            assert_eq!((up.automatic, up.contested), (2, 1));
+            let swaps = up.confirmed(usize::from(retained));
+            CountryResult::process_promotion_relegation(&mut country, d(2032, 6, 1));
+            assert_eq!(
+                (11..=16)
+                    .filter(|&id| league_of_team(&country, id) == Some(2))
+                    .count(),
+                swaps
+            );
+            assert_eq!(
+                (21..=26)
+                    .filter(|&id| league_of_team(&country, id) == Some(1))
+                    .count(),
+                swaps
+            );
+            assert_eq!(league_of_team(&country, 14) == Some(1), retained);
+        }
+    }
+
+    #[test]
+    fn final_day_is_replay_safe_and_preserves_the_outgoing_division() {
+        let mut country = country_with_contested_place();
+        let day = d(2032, 6, 15);
+        country.leagues.leagues[0].financials.prize_pool = 1_000_000;
+        let before = country.clubs[0].finance.balance.balance;
+        country.playoffs[0].series[2].away_wins = 0;
+        country.settle_campaigns(day);
+        assert_eq!(country.clubs[0].finance.balance.balance, before);
+        assert_eq!(league_of_team(&country, 25), Some(2));
+        country.playoffs[0].series[2].away_wins = 1;
+        country.settle_campaigns(day);
+        let paid = country.clubs[0].finance.balance.balance;
+        assert!(paid > before);
+        let winner = country
+            .clubs
+            .iter()
+            .flat_map(|c| c.teams.iter())
+            .find(|t| t.id == 25)
+            .unwrap();
+        assert_eq!(
+            (winner.previous_league_id, winner.league_id),
+            (Some(2), Some(1))
+        );
+        country.settle_campaigns(day);
+        assert_eq!(country.clubs[0].finance.balance.balance, paid);
+        assert_eq!(league_of_team(&country, 25), Some(1));
+    }
+
     #[test]
     fn a_reserve_side_never_goes_up_into_its_first_teams_tier() {
         // Club 10's B team (100) tops tier 2 while its first team plays in
@@ -6266,6 +6535,7 @@ mod tests {
             let parent = data.club(100).unwrap();
             let opponent = data.club(200).unwrap().teams.main().unwrap();
             let side = MatchdaySide {
+                competition_id: None,
                 team: parent.teams.main().unwrap(),
                 club: Some(parent),
                 opponent,
@@ -6832,31 +7102,23 @@ mod tests {
     // ── Manual / AI loan parent-contract safety ───────────────────
 
     #[test]
-    fn ensure_contract_covers_loan_end_extends_short_parent_contract() {
-        // Parent contract expires in March, loan runs until June of the
-        // SAME year. The helper must push expiration past loan_end + 1
-        // year so the player can't walk on a free immediately after
-        // returning.
+    fn parent_coverage_requires_signed_consent_and_can_be_shortened() {
         let mut p = make_player(7);
-        p.contract = Some(crate::PlayerClubContract::new(100_000, d(2026, 3, 31)));
-        let loan_end = d(2026, 6, 30);
-
-        p.ensure_contract_covers_loan_end(loan_end);
-
-        let new_expiration = p.contract.as_ref().unwrap().expiration;
-        let expected_min = loan_end
-            .checked_add_signed(chrono::Duration::days(365))
-            .unwrap();
-        assert!(
-            new_expiration >= expected_min,
-            "expiration {} must be >= loan_end + 1y = {}",
-            new_expiration,
-            expected_min
-        );
+        let start = d(2026, 1, 1);
+        let march = d(2026, 3, 31);
+        let june = d(2026, 6, 30);
+        let december = d(2026, 12, 31);
+        p.contract = Some(crate::PlayerClubContract::new(100_000, march));
+        assert!(!p.parent_covers_loan(start, june));
+        assert!(p.parent_covers_loan(start, march));
+        assert_eq!(p.contract.as_ref().unwrap().expiration, march);
+        p.contract = Some(crate::PlayerClubContract::new(100_000, december));
+        assert!(p.parent_covers_loan(start, june));
+        assert_eq!(p.contract.as_ref().unwrap().expiration, december);
     }
 
     #[test]
-    fn ensure_contract_covers_loan_end_does_not_shorten_long_parent_contract() {
+    fn parent_coverage_does_not_shorten_long_parent_contract() {
         // Parent contract already runs 4 years past loan end. Helper
         // must leave it alone — clubs don't pull expiration back.
         let mut p = make_player(7);
@@ -6864,7 +7126,7 @@ mod tests {
         p.contract = Some(crate::PlayerClubContract::new(100_000, original_expiration));
         let loan_end = d(2026, 6, 30);
 
-        p.ensure_contract_covers_loan_end(loan_end);
+        assert!(p.parent_covers_loan(d(2026, 1, 1), loan_end));
 
         assert_eq!(
             p.contract.as_ref().unwrap().expiration,

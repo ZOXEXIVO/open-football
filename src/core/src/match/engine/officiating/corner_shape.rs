@@ -9,21 +9,10 @@
 //! attacking side loads five or six into the box and leaves a short
 //! option by the flag.
 //!
-//! The simulation has no such stoppage. The corner is awarded, the taker
-//! is teleported onto the ball, and [`MidfielderCrossingState`] delivers
-//! it five ticks (50 ms) later. Nobody can walk anywhere in 50 ms, so
-//! until this module existed the "corner shape" was simply whatever
-//! open-play positions the twenty-two happened to be standing in when the
-//! ball went behind — which, after a counter-attack that ended with a
-//! defender hooking it out, routinely meant **the defending side had
-//! nobody but the goalkeeper in its own box**. Measured off a recorded
-//! match: 3–6 outfielders inside the penalty area at the moment of the
-//! cross, against a real 7–9, and a low of none.
-//!
-//! The engine already accepted the premise for one half of the problem —
-//! `Ball::check_wide_of_goal` teleported the attacking side's two best
-//! centre-backs into the box for exactly this reason. This module is that
-//! idea carried through to all twenty players.
+//! While the taker fetches the ball and carries it to the arc, even the
+//! men left back need a station. With only open-play instructions they
+//! follow the attack into the area and leave the other side's outlet free
+//! to run from his own half onto a clearance.
 //!
 //! # What it does NOT do
 //!
@@ -62,6 +51,8 @@ pub enum CornerRole {
     ShortOption,
     /// Top of the area, for the cut-back and the second ball.
     EdgeRunner,
+    /// Staying back for the attacking side to guard against a counter.
+    CounterCover,
 
     // ── defending side ────────────────────────────────────────────────
     /// On a post, inside the goal frame.
@@ -227,67 +218,15 @@ impl CornerShape {
         field_height: f32,
     ) -> Vec<CornerStation> {
         let geometry = CornerGeometry::new(goal_x, flag, field_width, field_height);
-        let mut stations = Vec::with_capacity(18);
+        let mut stations = Vec::with_capacity(19);
 
         let mut defenders = Self::pool(players, attacking_side, taker_id, false);
         let mut attackers = Self::pool(players, attacking_side, taker_id, true);
 
-        // Attack first, deliberately: it leaves `attackers` holding exactly
-        // the men the attacking side did NOT send forward, and those —
-        // with their goalkeeper — are the last line the outlet has to stay
-        // onside of.
-        Self::plan_attack(&mut attackers, &geometry, &mut stations);
-        let outlet_depth = Self::outlet_depth(players, &attackers, attacking_side, &geometry);
+        let outlet_depth = Self::plan_attack(&mut attackers, &geometry, &mut stations);
         Self::plan_defence(&mut defenders, &geometry, outlet_depth, &mut stations);
 
         stations
-    }
-
-    /// How far up the man left forward stands, as a depth from his own
-    /// goal line.
-    ///
-    /// He is a striker holding the last line, and the last line is the
-    /// second-rearmost opponent — the deeper of the two the attacking
-    /// side leaves back, since their goalkeeper is the rearmost. Standing
-    /// a stride goal-side of him is what a real outlet does, and the
-    /// reason he does it is the same reason it matters here: everything
-    /// beyond that line is offside the moment the clearance is played.
-    /// Parking him on the halfway line regardless cost about one extra
-    /// offside per match.
-    ///
-    /// Capped at halfway: the man left up does not wander into the
-    /// opposition half while his side defends a corner, whatever the
-    /// opposition's cover is doing.
-    fn outlet_depth(
-        players: &[MatchPlayer],
-        cover: &[&MatchPlayer],
-        attacking_side: PlayerSide,
-        g: &CornerGeometry,
-    ) -> f32 {
-        // Depth here is measured from the goal being DEFENDED at this
-        // corner, so the attacking side's own goalkeeper has the largest
-        // depth of anybody and their cover men come next. Sorted
-        // descending, the second entry is the second-rearmost opponent —
-        // the offside line.
-        let mut line: Vec<f32> = cover
-            .iter()
-            .map(|p| (p.position.x - g.goal_x).abs())
-            .collect();
-        line.extend(
-            players
-                .iter()
-                .filter(|p| {
-                    p.side == Some(attacking_side)
-                        && !p.off_pitch
-                        && p.tactical_position.current_position.is_goalkeeper()
-                })
-                .map(|p| (p.position.x - g.goal_x).abs()),
-        );
-        line.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
-        let last_line = line.get(1).copied().unwrap_or(OUTLET_MAX_DEPTH);
-        // A stride onside of him, never past halfway, and never so deep
-        // that the outlet is standing in his own box instead of forward.
-        (last_line - 12.0).clamp(160.0, OUTLET_MAX_DEPTH)
     }
 
     /// Outfield players of one side who are still on the pitch, in roster
@@ -330,7 +269,7 @@ impl CornerShape {
         // ball has somewhere to go; without him a corner is a free
         // ten-versus-ten siege with no downside for the attacking side.
         // The quickest forward is the one who gets left, and he holds the
-        // last line rather than the halfway line — see `outlet_depth`.
+        // last line rather than the halfway line — see `plan_cover`.
         if let Some(p) = Self::take_best(pool, Self::outlet_score) {
             out.push(CornerStation {
                 player_id: p.id,
@@ -339,10 +278,10 @@ impl CornerShape {
             });
         }
 
-        // The short-corner cover, on the ten-yard retreat line. Whoever is
-        // already nearest the flag goes — it is a job about being close,
-        // not about being good at anything in particular.
-        if let Some(p) = Self::take_best(pool, |p| -(p.position - g.flag).magnitude()) {
+        // A practised defender can take the short cover ahead of a slightly closer teammate.
+        if let Some(p) = Self::take_best(pool, |p| {
+            8.0 * f32::from(p.restarts.defence.min(4)) - (p.position - g.flag).magnitude()
+        }) {
             out.push(CornerStation {
                 player_id: p.id,
                 position: g.short_corner_cover(),
@@ -408,10 +347,13 @@ impl CornerShape {
 
     /// Two centre-backs into the box (unchanged from the original
     /// push-up), a short option by the flag, three runners on the near
-    /// post / spot / back post, and one on the edge. Everyone else — in
-    /// practice the full-backs and the holding midfielder — is left where
-    /// he is, which is back, covering the counter.
-    fn plan_attack(pool: &mut Vec<&MatchPlayer>, g: &CornerGeometry, out: &mut Vec<CornerStation>) {
+    /// post / spot / back post, and one on the edge. Reserve the cover
+    /// before assigning runners and return the opposing outlet's depth.
+    fn plan_attack(
+        pool: &mut Vec<&MatchPlayer>,
+        g: &CornerGeometry,
+        out: &mut Vec<CornerStation>,
+    ) -> f32 {
         // The centre-back push-up, kept exactly as it was: the two best
         // headers of the back line, split either side of the goal line at
         // penalty-spot depth. Their spots are ABSOLUTE (not mirrored on
@@ -445,11 +387,15 @@ impl CornerShape {
             pool.retain(|p| p.id != cb.id);
         }
 
+        let outlet_depth = Self::plan_cover(pool, g, out);
+
         // Short option. `pick_corner_routine` can choose `Short` or
         // `EdgeCutback`, and both of them used to be played into an empty
         // quadrant — there was no one near the flag and no one on the edge
         // for the taker to find.
-        if let Some(p) = Self::take_best(pool, |p| -(p.position - g.flag).magnitude()) {
+        if let Some(p) = Self::take_best(pool, |p| {
+            8.0 * f32::from(p.restarts.attack.min(4)) - (p.position - g.flag).magnitude()
+        }) {
             out.push(CornerStation {
                 player_id: p.id,
                 position: g.short_option(),
@@ -482,6 +428,55 @@ impl CornerShape {
                 role: CornerRole::EdgeRunner,
             });
         }
+        outlet_depth
+    }
+
+    /// One man marks the outlet goal-side, the other covers the space
+    /// behind him. The outlet can legally start beyond both while still
+    /// in his own half, so keep both stations until the first contact.
+    fn plan_cover(
+        pool: &mut Vec<&MatchPlayer>,
+        g: &CornerGeometry,
+        out: &mut Vec<CornerStation>,
+    ) -> f32 {
+        // Leave at least two runners and a short option on a depleted side.
+        let count = pool.len().saturating_sub(3).min(2);
+        let mut line = 0.0_f32;
+        let mut cover = Vec::with_capacity(count);
+        for _ in 0..count {
+            // Prefer a defender or holding midfielder within ten metres
+            // of the deepest available player. Pace and marking break
+            // close decisions in favour of the better recovery runner.
+            if let Some(p) = Self::take_best(pool, |p| {
+                let position = p.tactical_position.current_position;
+                let bonus = if position.is_defender() || position.is_defensive_midfielder() {
+                    80.0
+                } else {
+                    0.0
+                };
+                (p.position.x - g.goal_x).abs()
+                    + bonus
+                    + p.skills.physical.pace
+                    + p.skills.technical.marking
+            }) {
+                line = line.max((p.position.x - g.goal_x).abs());
+                cover.push(p.id);
+            }
+        }
+        // The outlet holds a stride off the last outfielder, up to halfway.
+        let outlet = (line - 12.0).clamp(160.0, OUTLET_MAX_DEPTH);
+        let marks = [
+            g.at(outlet + 12.0, 8.0),
+            g.at((outlet + 44.0).max(256.0), -36.0),
+        ];
+        for (player_id, position) in cover.into_iter().zip(marks) {
+            out.push(CornerStation {
+                player_id,
+                position,
+                role: CornerRole::CounterCover,
+            });
+        }
+        outlet
     }
 
     // ── selection ─────────────────────────────────────────────────────
@@ -831,11 +826,83 @@ mod tests {
             (4..=6).contains(&in_box),
             "attacking box load should be a corner, not an evacuation: {in_box}"
         );
-        // Taker + the stations above must still leave men back.
-        assert!(
-            attacking.len() <= 7,
-            "too much of the side committed: {}",
-            attacking.len()
+        assert_eq!(attacking.len(), 9);
+        let mut cover: Vec<_> = attacking
+            .iter()
+            .filter(|s| s.role == CornerRole::CounterCover)
+            .map(|s| s.player_id)
+            .collect();
+        cover.sort_unstable();
+        assert_eq!(cover, [201, 204], "the full-backs stay with the outlet");
+    }
+
+    #[test]
+    fn both_cover_stations_are_goal_side_of_the_outlet_at_all_four_flags() {
+        for (goal, side, taker) in [
+            (0.0, PlayerSide::Right, 210),
+            (WIDTH, PlayerSide::Left, 110),
+        ] {
+            for flag in [2.0, HEIGHT - 2.0] {
+                let mut players = CornerFixture::squads();
+                for p in &mut players {
+                    if p.side == Some(side) {
+                        // One cover player starts close to the box, the
+                        // other 43 m from goal as in Spartak–Baltika.
+                        let depth = match p.id % 100 {
+                            0 => 788.0,
+                            1 => 356.0,
+                            _ => 152.0,
+                        };
+                        p.position.x = (goal - depth).abs();
+                    }
+                }
+                let stations = CornerShape::plan(
+                    &players,
+                    side,
+                    taker,
+                    goal,
+                    Vector3::new((goal - 2.0).abs(), flag, 0.0),
+                    WIDTH,
+                    HEIGHT,
+                );
+                let outlet = (goal - OutletStation::x(&stations)).abs();
+                assert_eq!(outlet, 344.0);
+                let cover: Vec<_> = stations
+                    .iter()
+                    .filter(|s| s.role == CornerRole::CounterCover)
+                    .collect();
+                assert_eq!(cover.len(), 2);
+                let marker = cover[0].position;
+                let spare = cover[1].position;
+                assert!((goal - marker.x).abs() > outlet);
+                assert!((goal - spare.x).abs() > (goal - marker.x).abs());
+                assert_eq!(marker.y < HEIGHT * 0.5, flag < HEIGHT * 0.5);
+                assert_eq!(spare.y < HEIGHT * 0.5, flag > HEIGHT * 0.5);
+            }
+        }
+    }
+
+    #[test]
+    fn a_reduced_attack_keeps_cover_without_using_sent_off_players() {
+        let mut players = CornerFixture::squads();
+        for p in players.iter_mut().filter(|p| p.id == 201 || p.id == 204) {
+            p.off_pitch = true;
+        }
+        let stations = CornerFixture::plan(&players, 2.0);
+        assert!(!stations.iter().any(|s| matches!(s.player_id, 201 | 204)));
+        assert_eq!(
+            stations
+                .iter()
+                .filter(|s| s.role == CornerRole::CounterCover)
+                .count(),
+            2
+        );
+        assert_eq!(
+            stations
+                .iter()
+                .filter(|s| s.role == CornerRole::BoxRunner)
+                .count(),
+            2
         );
     }
 
@@ -857,10 +924,8 @@ mod tests {
     }
 
     #[test]
-    fn the_outlet_holds_the_last_line_rather_than_the_halfway_line() {
-        // Attacking side leaving its cover deep in its own half: the man
-        // left up must drop with it or he is offside the instant the
-        // clearance is played.
+    fn the_outlet_holds_the_last_line_up_to_halfway() {
+        // The attacking side has pushed its cover into the opposing half.
         let mut players = CornerFixture::squads();
         for p in players
             .iter_mut()

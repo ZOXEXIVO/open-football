@@ -460,12 +460,9 @@ The formation SHALL decide only where each player stands within the plan. Width 
 - **THEN** each shape's goals per match on the coaches' plans differ from its neutral figure by less than two standard errors of the difference, and the gap between the highest- and lowest-scoring shapes is no wider on the coaches' plans than on the neutral plan
 
 ### Requirement: The stance follows the match from the moment the score changes
-The coach SHALL keep one continuous reading of how much the side should commit. That reading SHALL weigh what a goal for and a goal against are worth to the side between now and the final whistle, from:
-- the score and the time left;
-- both sides' chances of scoring, from their relative strength, the venue and the players each has on the pitch;
-- the occasion: league points, a knockout tie decided on the day, or a friendly.
+The coach SHALL keep one continuous reading of how much the side should commit. It SHALL weigh the value of scoring and conceding given the score, remaining playing time, relative strength, venue, players on the pitch, temperament and competition stakes. The coach, bench and players SHALL see the same leg, original first-leg score by team, current score, aggregate and deciding rules. The reading SHALL distinguish league points, friendlies, first legs, returns and single-match deciders. It SHALL respond as soon as the score changes without a fixed minute or margin threshold.
 
-The coach's temperament SHALL bend the reading. The reading SHALL see the real score from the moment a goal is scored. It SHALL NOT branch on the size of a lead, and it SHALL NOT wait for a minute of the match.
+The time left SHALL reflect the current period, elapsed time within it, remaining scheduled periods and known added time. Conditional extra time SHALL affect the value of finishing level. Once extra time begins the assessment SHALL use the actual time left in those periods.
 
 #### Scenario: Behind commits more than level
 - **WHEN** the same side is level at one minute of a match and one goal behind at the same minute of another
@@ -478,7 +475,7 @@ The coach's temperament SHALL bend the reading. The reading SHALL see the real s
 
 #### Scenario: The score is read at once
 - **WHEN** a side goes a goal behind in the 15th minute
-- **THEN** its commitment changes within the next reading of the match, not after the hour
+- **THEN** its commitment changes by the next reading of the match
 
 #### Scenario: The favourite pushes for the win and the underdog takes the point
 - **WHEN** a clear favourite and a clear underdog are level in the 80th minute of a league match
@@ -501,6 +498,14 @@ The coach's temperament SHALL bend the reading. The reading SHALL see the real s
 #### Scenario: A lead does not keep the ball to itself
 - **WHEN** the same batch is played
 - **THEN** a side leading by one goal holds no more than 2 percentage points more possession than it does when level, and no more than 10 points less
+
+#### Scenario: Losing on the night but ahead overall
+- **WHEN** a team that won the first leg 3–0 trails 0–1 late in the return
+- **THEN** its shape, risk taking and substitution decisions assess a two-goal advantage while the opponent assesses a two-goal deficit
+
+#### Scenario: Extra time has its own clock
+- **WHEN** normal time included six minutes of stoppage and five minutes of the first 15-minute extra period have elapsed
+- **THEN** both coaches and benches see 25 scheduled minutes remaining before further added time
 
 ### Requirement: The stance moves only levers a side really uses
 The coach's reading of how much to commit SHALL change how the side plays only through:
@@ -669,3 +674,19 @@ At half-time the coach SHALL give the side's team talk. The talk SHALL be given 
 #### Scenario: The talk is recorded
 - **WHEN** a match reaches half-time
 - **THEN** the result records each side's half-time talk
+
+### Requirement: Partnerships influence decisions in the roles being played
+Pair familiarity SHALL reflect actual roles, flank, shared minutes in those roles, recent playing history, training together, communication and familiarity with the system. Shared match experience SHALL count only time both players were active. The effects SHALL be graduated, bounded and reachable for actual line-ups. Decisions SHALL reflect changes to active partners or roles from the next assessment while preserving earned history.
+
+#### Scenario: A practised overlap
+- **WHEN** a full-back and winger who regularly combine on the same flank are compared with an equally skilled unfamiliar pair in the same positions and conditions
+- **THEN** their partnership improves the assessment of a first-time combination in live play
+- **AND** a change to the opposite flank removes the same-flank contribution
+
+#### Scenario: A substitute brings his own experience
+- **WHEN** a striker is replaced and the new striker has trained and played with the attacking midfielder
+- **THEN** the next combination uses that pair's experience and the two strikers earn no shared minutes for replacing one another
+
+#### Scenario: Communication in a changed defensive line
+- **WHEN** a reshuffle pairs a defender with an unfamiliar partner in a less familiar system
+- **THEN** coordination in handing over a runner or stepping up reflects their own history, practice and communication, while unrelated partnerships keep their evidence

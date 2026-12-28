@@ -237,31 +237,33 @@ impl SquadDepthChart {
             .copied()
             .filter(|p| !p.positions.is_goalkeeper())
             .collect();
-        let agreed: FxHashMap<_, _> = pool
-            .iter()
-            .filter_map(|player| {
-                let terms = player.contract_loan.as_ref()?.loan_playing_time.as_ref()?;
-                Some((player.id, terms.shirt_in(slots)?))
-            })
-            .collect();
         pool.sort_by_key(|p| p.id);
+        // A player's score in each shirt is independent of who was
+        // assigned in the previous round. Keep the remaining rows in ID
+        // order so an equal score still breaks the same way.
+        let width = outfield.len();
+        let mut scores = Vec::with_capacity(pool.len() * width);
+        for &p in &pool {
+            let agreed = p
+                .contract_loan
+                .as_ref()
+                .and_then(|c| c.loan_playing_time.as_ref())
+                .and_then(|terms| terms.shirt_in(slots));
+            for &shirt in &outfield {
+                let score = if agreed.is_none_or(|promised| promised == shirt)
+                    && RoleFamiliarity::credit_at(familiarity(p, slots[shirt])) > 0.0
+                {
+                    evidence.standing(p, slots[shirt])
+                } else {
+                    Self::CANNOT_PLAY
+                };
+                scores.push(score);
+            }
+        }
+        let mut placed = vec![false; pool.len()];
         while !pool.is_empty() && !outfield.is_empty() {
-            let scores: Vec<f32> = pool
-                .iter()
-                .flat_map(|p| {
-                    outfield.iter().map(|&shirt| {
-                        if agreed.get(&p.id).is_none_or(|promised| *promised == shirt)
-                            && RoleFamiliarity::credit_at(familiarity(p, slots[shirt])) > 0.0
-                        {
-                            evidence.standing(p, slots[shirt])
-                        } else {
-                            Self::CANNOT_PLAY
-                        }
-                    })
-                })
-                .collect();
-            let string = SlotAssignment::solve(&scores, outfield.len(), &vec![false; pool.len()]);
-            let mut placed: Vec<usize> = Vec::with_capacity(outfield.len());
+            placed.fill(false);
+            let string = SlotAssignment::solve(&scores, width, &placed);
             for (i, candidate) in string.into_iter().enumerate() {
                 let Some(candidate) = candidate else {
                     continue;
@@ -271,16 +273,22 @@ impl SquadDepthChart {
                     continue;
                 }
                 shirts[outfield[i]].men.push((pool[candidate].id, score));
-                placed.push(candidate);
+                placed[candidate] = true;
             }
-            if placed.is_empty() {
+            if !placed.contains(&true) {
                 break;
             }
-            placed.sort_unstable_by(|a, b| b.cmp(a));
-            for candidate in placed {
-                pool.swap_remove(candidate);
+            let mut kept = 0;
+            for (row, &assigned) in placed.iter().enumerate() {
+                if !assigned {
+                    pool[kept] = pool[row];
+                    scores.copy_within(row * width..(row + 1) * width, kept * width);
+                    kept += 1;
+                }
             }
-            pool.sort_by_key(|p| p.id);
+            pool.truncate(kept);
+            scores.truncate(kept * width);
+            placed.truncate(kept);
         }
 
         Self::place_unfamiliar(shirts, pool, &outfield, slots, evidence);

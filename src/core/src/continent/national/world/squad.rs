@@ -286,12 +286,13 @@ impl NationalSquadBuilder {
             );
         }
 
+        let nations = [country_id].into_iter().collect();
         match level {
             NationalTeamLevel::Senior => {
-                NationalTeam::apply_callup_statuses_across_world(continents, date)
+                NationalTeam::apply_senior_callups(continents, date, &nations)
             }
             NationalTeamLevel::Under21 => {
-                NationalTeam::apply_u21_callup_statuses_across_world(continents, date)
+                NationalTeam::apply_u21_callups(continents, date, &nations)
             }
         }
     }

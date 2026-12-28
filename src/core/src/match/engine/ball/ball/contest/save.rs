@@ -477,6 +477,7 @@ impl SaveModel {
     /// Ceiling on the angle projection. Physically it runs away as the
     /// keeper closes on the ball, and past a certain point the model stops
     /// describing a save and starts describing a block.
+    #[cfg(test)]
     const MAX_PROJECTION: f32 = 2.0;
 
     // ── The tip over the bar ──────────────────────────────────────────
@@ -628,6 +629,7 @@ impl SaveModel {
     /// this is **bit-identical to the old test for him** — the calibration
     /// it was tuned on is preserved, and only the behaviour that was being
     /// wrongly punished changes.
+    #[cfg(test)]
     pub(crate) fn wedge(
         struck_from: Vector3<f32>,
         ball_speed: f32,
@@ -700,8 +702,7 @@ impl SaveModel {
     /// caught moving at the strike started `late_ticks` late, and his
     /// stretch for it starts late with him.
     pub(crate) fn contact(
-        struck_from: Vector3<f32>,
-        ball_speed: f32,
+        visible_ticks: f32,
         keeper: Vector3<f32>,
         base_reach: f32,
         ball_y_at_his_plane: f32,
@@ -711,9 +712,7 @@ impl SaveModel {
         let ready = if committed {
             0.0
         } else {
-            (Self::flight_ratio(struck_from, ball_speed, keeper)
-                - late_ticks / Self::FULL_STRETCH_TICKS)
-                .max(0.0)
+            (visible_ticks - late_ticks).max(0.0) / Self::FULL_STRETCH_TICKS
         };
         (
             (keeper.y - ball_y_at_his_plane).abs(),
@@ -1150,13 +1149,7 @@ struct SaveReach {
     reach: f32,
     gap: f32,
     #[cfg(feature = "match-logs")]
-    base_reach: f32,
-    #[cfg(feature = "match-logs")]
     lateral_error: f32,
-    #[cfg(feature = "match-logs")]
-    extended: bool,
-    #[cfg(feature = "match-logs")]
-    late: f32,
     #[cfg(feature = "match-logs")]
     depth_band: Option<usize>,
 }
@@ -1620,11 +1613,15 @@ impl Ball {
         // he does not have to stretch.
         let reaction = KeeperShotReaction::reaction_ticks(&profile);
         let late = reaction * KeeperShotReaction::moving_penalty(save.keeper);
-        let seen =
-            KeeperShotReaction::seen_ticks(&save.target, self.position, self.velocity.norm());
+        let seen = KeeperShotReaction::seen_ticks(
+            &save.target,
+            self.position,
+            self.velocity,
+            self.last_shot_struck_tick,
+            context.current_tick(),
+        );
         let (lateral_error, reach) = SaveModel::contact(
-            save.target.seen_from,
-            self.velocity.norm(),
+            seen,
             save.keeper.position,
             base_reach,
             self.position.y,
@@ -1657,13 +1654,7 @@ impl Ball {
             reach,
             gap,
             #[cfg(feature = "match-logs")]
-            base_reach,
-            #[cfg(feature = "match-logs")]
             lateral_error,
-            #[cfg(feature = "match-logs")]
-            extended,
-            #[cfg(feature = "match-logs")]
-            late,
             #[cfg(feature = "match-logs")]
             depth_band: None,
         };
@@ -1729,10 +1720,8 @@ impl Ball {
     /// (`projected_crossing`), so a shot can no longer be "on frame" by one
     /// number and adjudicated by another two metres away.
     ///
-    /// ⚠ The DECISION sites stay on the belief, deliberately:
-    /// `KeeperShotDive::should_launch`, `KeeperShotReaction::crossing_y` and
-    /// `crossing_at` all read `goal_line_y`, because a keeper commits on what
-    /// he has read. Only the question "was he in the way" reads the ball.
+    /// The keeper predicts the crossing at his depth from the flight
+    /// and his initial read. At impact use the actual lateral distance.
     ///
     /// The population save rate this moved was re-derived into `base_reach`
     /// and the close-range band — see their notes.
@@ -2607,15 +2596,7 @@ impl Ball {
         };
         let believed_y =
             target.struck_from.y + (target.goal_line_y - target.struck_from.y) * travelled;
-        let (read_error, _) = SaveModel::contact(
-            target.struck_from,
-            self.velocity.norm(),
-            keeper.position,
-            reach.base_reach,
-            believed_y,
-            reach.extended,
-            reach.late,
-        );
+        let read_error = (keeper.position.y - believed_y).abs();
         KeeperCommitDiag::note_physical(
             self.position.y - keeper.position.y,
             reach.gap > reach.reach,
@@ -2825,7 +2806,7 @@ mod tests {
             let ball_y = goal_y + AIM * (STRIKE_X - depth) / STRIKE_X;
             let struck_from = Vector3::new(STRIKE_X, goal_y, 0.0);
             let (lateral, reach) =
-                SaveModel::contact(struck_from, speed, keeper, 26.0, ball_y, false, 0.0);
+                SaveModel::contact((STRIKE_X - depth) / speed, keeper, 26.0, ball_y, false, 0.0);
             if lateral > reach {
                 return 0.0;
             }
@@ -2876,35 +2857,19 @@ mod tests {
         let goal_y = 270.0;
         let keeper = Vector3::new(0.0, goal_y, 0.0);
         // A ball already on top of him: no flight left to buy anything.
-        let (_, set) = SaveModel::contact(keeper, 2.6, keeper, 26.0, goal_y, false, 0.0);
+        let (_, set) = SaveModel::contact(0.0, keeper, 26.0, goal_y, false, 0.0);
         assert!(
             (set - KeeperSpread::reach(26.0, 0.0)).abs() < 1e-3,
             "with no flight he still fills his own stance, got {set:.3}"
         );
         // …and a shot from 30 m, which is more ramp than there is.
-        let (_, full) = SaveModel::contact(
-            Vector3::new(240.0, goal_y, 0.0),
-            2.6,
-            keeper,
-            26.0,
-            goal_y,
-            false,
-            0.0,
-        );
+        let (_, full) = SaveModel::contact(240.0 / 2.6, keeper, 26.0, goal_y, false, 0.0);
         assert!(
             (full - 26.0).abs() < 1e-3,
             "a full flight is priced at his whole reach, got {full:.3}"
         );
         // A keeper who went on a guess buys nothing with the same flight.
-        let (_, guessed) = SaveModel::contact(
-            Vector3::new(240.0, goal_y, 0.0),
-            2.6,
-            keeper,
-            26.0,
-            goal_y,
-            true,
-            0.0,
-        );
+        let (_, guessed) = SaveModel::contact(240.0 / 2.6, keeper, 26.0, goal_y, true, 0.0);
         assert!(
             (guessed - KeeperSpread::reach(26.0, 0.0)).abs() < 1e-3,
             "a committed dive covers his stance and no more, got {guessed:.3}"
@@ -2979,8 +2944,7 @@ mod tests {
         let chance = |strike_x: f32| {
             let struck_from = Vector3::new(strike_x, goal_y, 0.0);
             let (lateral, reach) = SaveModel::contact(
-                struck_from,
-                SaveModel::ORDINARY_STRIKE,
+                strike_x / SaveModel::ORDINARY_STRIKE,
                 keeper,
                 26.0,
                 goal_y + 8.0,

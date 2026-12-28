@@ -1,7 +1,7 @@
 use crate::country::country::Country;
 use crate::country::result::transfers::{DeferredTransferOps, TransferTick};
 use crate::league::result::WorldSnapshot;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use chrono::NaiveDate;
 
 /// The country-local transfer market pass and the cross-country operations
@@ -17,9 +17,8 @@ impl CountryTransferMarketTick {
         if country.clubs.is_empty() {
             return DeferredTransferOps::empty(country.id);
         }
-        let country_name = country.name.clone();
-        let stage = PerformanceProfiler::stage_scope("country_transfer_market", 2)
-            .labelled(|| country_name);
+        let stage = SimulationProfiler::stage_scope("Run country transfer market", 2)
+            .labelled(|| country.name.clone());
         let ops = TransferTick::simulate_transfer_market_local(
             country,
             current_date,

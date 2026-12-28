@@ -162,6 +162,29 @@ impl CaptaincyAssigner {
             None => None,
         };
 
+        if new_captain != team.captain_id || team.captain_id.is_none() {
+            use crate::club::player::model::duties::Duty;
+            for player in &mut team.players.players {
+                player.duty_action(
+                    team.club_id,
+                    date,
+                    Duty::ConsiderCaptain,
+                    ranked.iter().any(|c| c.id == player.id),
+                );
+                player.duty_action(
+                    team.club_id,
+                    date,
+                    Duty::Captain,
+                    new_captain == Some(player.id),
+                );
+                player.duty_action(
+                    team.club_id,
+                    date,
+                    Duty::ViceCaptain,
+                    new_vice == Some(player.id),
+                );
+            }
+        }
         Self::set_official_captain(team, new_captain, new_vice, date);
     }
 

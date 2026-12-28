@@ -60,15 +60,19 @@ If weekend and midweek rounds together still cannot fit the season window, the r
 - **THEN** that club has no league fixture on any day of the window, and it plays its league round on the weekends either side of the window with those players available
 
 ### Requirement: Knockout cup pairing and round shaping
-A knockout cup round SHALL pair seeded entrants strongest-vs-weakest, awarding byes to the top seeds when the entrant count is not a power of two, so the field reduces to the next lower power of two each round.
+Each cup round SHALL use its edition's draw, seeding, regional restrictions, byes and venue rules. An open draw SHALL permit two favourites to meet and either side to host. A seeded round MAY protect top seeds and award them byes. Each entrant SHALL appear exactly once as a participant or bye. Draws SHALL reproduce from the same seed and entrant set. The competition's tie rules SHALL decide every played tie.
 
 #### Scenario: Cup round with a non-power-of-two entrant count
-- **WHEN** a knockout round begins with a number of teams that is not a power of two
-- **THEN** only enough ties are played to reduce the field to the next lower power of two, and the surplus top seeds receive byes into the next round
+- **WHEN** eleven sides enter a seeded knockout round with top-seed byes
+- **THEN** three ties and five byes leave eight sides and the five highest seeds advance automatically
+
+#### Scenario: Open draw with regional restrictions
+- **WHEN** the same set of clubs is supplied in reverse order with the same draw seed
+- **THEN** the same eligible pairings, byes and hosts are drawn and every required region restriction is honoured
 
 #### Scenario: Cup tie decided by penalties
-- **WHEN** a knockout tie ends level after regulation and extra time
-- **THEN** the tie's winner is resolved from the penalty shootout tally rather than the regulation/extra-time score
+- **WHEN** a neutral final remains level after the prescribed extra time
+- **THEN** the shootout winner takes the cup and neither team receives administrative home advantage
 
 ### Requirement: Cup fixtures avoid league fixture days
 Domestic cup ties SHALL be scheduled on midweek dates (snapped to the next Wednesday) with an evening kickoff, so a club is never scheduled for both a league fixture and a cup fixture on the same day. No domestic cup tie and no grouped-competition playoff game SHALL be dated inside an international window. When a cup round's midweek date or a playoff game's date falls inside a window, it SHALL move to the first Wednesday after the window closes. A cup tie that is later moved around a continental commitment or a league fixture SHALL still never share a day with either team's league fixture, and SHALL never move into an international window.
@@ -168,3 +172,14 @@ When a club's first team has a continental fixture, any of that team's unplayed 
 #### Scenario: The nearest rested day is a window's closing Tuesday
 - **WHEN** the nearest day that would rest both sides falls inside an international window
 - **THEN** the fixture moves to the nearest rested day outside every window instead
+
+### Requirement: Playoffs decide the places reserved for them
+The calendar SHALL schedule title, promotion, relegation and interdivision playoffs from eligible finishing positions, including single-table, split and regional competitions. Playoffs SHALL honour the configured single match, series or two-leg format, fixture rest and international windows. A subsequent round SHALL wait for its entrants.
+
+#### Scenario: One division feeds the next
+- **WHEN** the Championship has two automatic places and a third via its edition’s playoff
+- **THEN** the two automatic clubs bypass the bracket and the last place goes to the playoff winner even if the third-placed side loses
+
+#### Scenario: A domestic decider clashes with a continental tie
+- **WHEN** one participant has a continental commitment on the intended date
+- **THEN** the decider takes a permitted date for both clubs before the dependent round or the conflict is reported as unschedulable

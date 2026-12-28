@@ -1,7 +1,7 @@
 use crate::context::SimulationContext;
 use crate::continent::{ContinentAwardOutcome, ContinentResult};
 use crate::transfers::pipeline::approach::ApproachPass;
-use crate::utils::{DateUtils, PerformanceProfiler};
+use crate::utils::{DateUtils, SimulationProfiler};
 use crate::world::SimulatorData;
 use crate::world::tick::phase::MatchdayOutcome;
 use crate::world::tick::{SimulationResult, WorldMatchdayResult};
@@ -42,7 +42,7 @@ impl PeriodicPasses {
         Self::free_agent_development(data);
         Self::season_snapshot(data, &matchday, today);
 
-        let _phase = PerformanceProfiler::phase_scope("C7_drain", 0);
+        let _phase = SimulationProfiler::phase_scope("Apply results and transfers", 0);
         matchday.drain_into(data, result);
 
         // Freeing a whole world of summaries is serial work nothing waits
@@ -63,7 +63,7 @@ impl PeriodicPasses {
     /// every continent. Small N — three nominees and a winner per
     /// continent per year.
     fn continent_periodic(data: &mut SimulatorData, today: chrono::NaiveDate) {
-        let phase = PerformanceProfiler::phase_scope("C1_continent_periodic", 0);
+        let phase = SimulationProfiler::phase_scope("Run periodic continent updates", 0);
         let award_outcomes: Vec<ContinentAwardOutcome> = data
             .continents
             .par_iter_mut()
@@ -83,7 +83,7 @@ impl PeriodicPasses {
             .collect();
         drop(phase);
 
-        let _phase = PerformanceProfiler::phase_scope("C2_award_apply", 0);
+        let _phase = SimulationProfiler::phase_scope("Apply continent awards", 0);
         for outcome in award_outcomes {
             ContinentResult::apply_continental_award_outcome(data, outcome, today);
         }
@@ -97,7 +97,7 @@ impl PeriodicPasses {
         matchday: &WorldMatchdayResult<'_>,
         today: chrono::NaiveDate,
     ) {
-        let _phase = PerformanceProfiler::phase_scope("C4_free_agent_bumps", 0);
+        let _phase = SimulationProfiler::phase_scope("Update free agent interest", 0);
         let bumps = matchday.collect_free_agent_bumps();
         ApproachPass::apply_free_agent_market_bumps_batch(data, &bumps, today);
     }
@@ -106,15 +106,18 @@ impl PeriodicPasses {
     /// With no club there is no session and no match, so nothing grows
     /// but a body still maturing.
     fn free_agent_development(data: &mut SimulatorData) {
-        let _phase = PerformanceProfiler::phase_scope("C5_free_agent_development", 0);
-        if !SimulationContext::new(data.date).is_week_beginning() {
-            return;
-        }
+        let _phase = SimulationProfiler::phase_scope("Develop free agents", 0);
+        let weekly = SimulationContext::new(data.date).is_week_beginning();
         let today = data.date.date();
         data.free_agents
             .par_iter_mut()
             .filter(|p| !p.retired)
-            .for_each(|p| p.process_development(today));
+            .for_each(|p| {
+                p.recover_unattached(today);
+                if weekly {
+                    p.process_development(today);
+                }
+            });
     }
 
     /// Season-start career-history snapshot, fanned out across countries
@@ -127,7 +130,7 @@ impl PeriodicPasses {
         matchday: &WorldMatchdayResult<'_>,
         today: chrono::NaiveDate,
     ) {
-        let _phase = PerformanceProfiler::phase_scope("C6_season_snapshot", 0);
+        let _phase = SimulationProfiler::phase_scope("Save season histories", 0);
         let new_season: FxHashSet<u32> = matchday
             .collect_new_season_country_ids()
             .into_iter()

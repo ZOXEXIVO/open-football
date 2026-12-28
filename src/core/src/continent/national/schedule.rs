@@ -121,6 +121,7 @@ mod tests {
     /// The shipped qualifying calendar: four double-header windows.
     fn eight_dates() -> ScheduleConfig {
         ScheduleConfig {
+            clear_days: 2,
             qualifying_dates: vec![
                 qd(9, 6, 0),
                 qd(9, 9, 0),
@@ -255,6 +256,7 @@ mod tests {
     #[test]
     fn an_empty_calendar_schedules_nothing() {
         let config = ScheduleConfig {
+            clear_days: 2,
             qualifying_dates: Vec::new(),
             tournament_group_dates: Vec::new(),
             tournament_knockout_dates: Vec::new(),

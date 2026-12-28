@@ -145,6 +145,47 @@ fn fixture() -> Rehearsal {
 }
 
 #[test]
+fn a_two_metre_per_second_jog_keeps_quick_feet_and_the_recorded_distance() {
+    for (fps, speed) in [(30., 1.), (60., 1.), (120., 1.), (60., 0.5), (60., 2.)] {
+        let mut game = fixture();
+        let mut runner = Track::default();
+        runner.merge(
+            (0..=200)
+                .map(|i| Sample {
+                    t: i * 30,
+                    x: 240. + i as f32 * 0.48,
+                    y: 272.5,
+                    z: 0.,
+                })
+                .collect(),
+        );
+        game.recording.tracks.players.insert(1, runner);
+        game.at_fps(fps);
+        game.at_speed(speed);
+        game.seek(0.);
+        while game.now() < 2000. - 1e-6 {
+            game.tick();
+        }
+        let start = game.position(1);
+        let mut phase = game.actor(1).unwrap().phase;
+        let mut steps = 0.;
+        while game.now() < 5000. - 1e-6 {
+            game.tick();
+            let next = game.actor(1).unwrap().phase;
+            steps += folded(next - phase) / PI;
+            phase = next;
+        }
+        assert!((game.position(1).distance(start) - 6.).abs() < 0.01);
+        // Normalize for this player's individual stride length.
+        let cadence = steps * Complexion::stride(1) / 3.;
+        assert!(
+            (2.6..2.95).contains(&cadence),
+            "{fps} Hz {speed}x: {cadence}"
+        );
+    }
+}
+
+#[test]
 fn locomotion_fixture_is_reproducible_at_each_cadence() {
     for fps in [30.0, 60.0, 120.0] {
         for speed in [0.25, 0.5, 1.0, 2.0] {

@@ -11,14 +11,15 @@
 
 use super::goal_celebration_tests::squad;
 use crate::r#match::ball::events::{BallEvent, BallEventDispatcher, GoalSide};
+use crate::r#match::engine::ball::ball::PhaseOrigin;
 use crate::r#match::engine::ball::ball::contest::pass_block::PassBlockCommit;
 use crate::r#match::engine::player::events::players::PlayerEventDispatcher;
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::Event;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::{
-    MatchContext, MatchField, MatchPlayerCollection, MatchRng, PlayerSide, ResultMatchPositionData,
-    events::EventCollection,
+    FootballEngine, GoalOrigin, MatchContext, MatchField, MatchPlayerCollection, MatchRng,
+    PassOriginRestart, PlayerSide, ResultMatchPositionData, events::EventCollection,
 };
 use nalgebra::Vector3;
 
@@ -104,13 +105,256 @@ fn into_the_net(
         Event::BallEvent(BallEvent::Goal(goal)) => {
             assert_eq!(goal.side, GoalSide::Away, "the right side's goal");
             Some((
-                goal.goalscorer_player_id,
+                goal.goalscorer_player_id.expect("known scorer"),
                 goal.assist_player_id,
                 goal.auto_goal,
             ))
         }
         _ => None,
     })
+}
+
+#[test]
+fn scoring_delivery_counts_one_attempt_even_after_an_earlier_miss() {
+    for previous_miss in [false, true] {
+        let (mut field, mut context) = kickoff();
+        let scorer = outfielder(&field, PlayerSide::Left, 0);
+        if previous_miss {
+            let tick = context.current_tick() - 150;
+            field
+                .get_player_mut(scorer)
+                .unwrap()
+                .memory
+                .record_shot(tick);
+            field.ball.last_shot_shooter_id = Some(scorer);
+            field.ball.last_shot_struck_tick = tick;
+        }
+        assert_eq!(cross(&mut field, &context), scorer);
+        let (credited, _, own) = into_the_net(&mut field, &context).unwrap();
+        PlayerEventDispatcher::dispatch(
+            PlayerEvent::Goal(credited, own),
+            &mut field,
+            &mut context,
+            &mut ResultMatchPositionData::empty(),
+        );
+        let line = &field.get_player(scorer).unwrap().memory;
+        assert_eq!(line.shots_taken, 1 + u32::from(previous_miss));
+        assert_eq!(line.shots_on_target, 1);
+        assert_eq!(line.xg_total, 0.0);
+    }
+}
+
+#[test]
+fn a_goal_does_not_duplicate_a_shot_or_give_the_defender_an_attempt() {
+    for (on_frame, deflection) in [(true, false), (true, true), (false, true)] {
+        let (mut field, mut context) = kickoff();
+        let shooter = shoot(&mut field, &context, on_frame);
+        let defender = outfielder(&field, PlayerSide::Right, 1);
+        if deflection {
+            touch(&mut field, &context, defender);
+        }
+        let (credited, _, own) = into_the_net(&mut field, &context).unwrap();
+        PlayerEventDispatcher::dispatch(
+            PlayerEvent::Goal(credited, own),
+            &mut field,
+            &mut context,
+            &mut ResultMatchPositionData::empty(),
+        );
+        let line = &field.get_player(shooter).unwrap().memory;
+        assert_eq!(line.shots_taken, 1);
+        assert_eq!(line.shots_on_target, u32::from(on_frame));
+        let other = &field.get_player(defender).unwrap().memory;
+        assert_eq!((other.shots_taken, other.shots_on_target), (0, 0));
+    }
+}
+
+#[test]
+fn a_keeper_touch_cannot_be_a_save_and_a_goal_on_the_same_shot() {
+    for same_tick in [true, false] {
+        let (mut field, mut context) = kickoff();
+        let shooter = shoot(&mut field, &context, true);
+        let gk = keeper(&field, PlayerSide::Right);
+        field.ball.phase_origin = Some(PhaseOrigin::open(
+            PassOriginRestart::Penalty,
+            field.home_team_id,
+            shooter,
+            context.current_tick(),
+        ));
+        context.penalty_misses.push(shooter);
+        field.ball.last_shot_xgot = 0.75;
+        touch(&mut field, &context, gk);
+        field.ball.pending_save_credit = Some((gk, shooter));
+        field.ball.pending_save_on_frame = true;
+        field.ball.pending_save_spot_kick = true;
+        if !same_tick {
+            FootballEngine::<840, 545>::apply_pending_save_credit(&mut field, &mut context);
+            assert_eq!(field.get_player(gk).unwrap().statistics.saves, 1);
+            context.total_match_time += 800;
+        }
+        let (credited, _, own) = into_the_net(&mut field, &context).unwrap();
+        assert_eq!((credited, own), (shooter, false));
+        FootballEngine::<840, 545>::apply_pending_save_credit(&mut field, &mut context);
+        PlayerEventDispatcher::dispatch(
+            PlayerEvent::Goal(credited, own),
+            &mut field,
+            &mut context,
+            &mut ResultMatchPositionData::empty(),
+        );
+        let line = &field.get_player(shooter).unwrap().memory;
+        assert_eq!((line.shots_taken, line.shots_on_target), (1, 1));
+        let stats = &field.get_player(gk).unwrap().statistics;
+        assert_eq!((stats.saves, stats.shots_faced), (0, 1));
+        assert_eq!((stats.xg_faced, stats.xg_prevented), (0.75, -0.75));
+        assert_eq!(context.score.detail()[0].origin, GoalOrigin::Penalty);
+        assert!(context.penalty_saves.is_empty() && context.penalty_misses.is_empty());
+    }
+}
+
+#[test]
+fn a_second_shot_by_the_same_player_preserves_the_save_on_the_first() {
+    let (mut field, mut context) = kickoff();
+    let shooter = shoot(&mut field, &context, true);
+    let gk = keeper(&field, PlayerSide::Right);
+    field.ball.last_shot_xgot = 0.4;
+    touch(&mut field, &context, gk);
+    field.ball.pending_save_credit = Some((gk, shooter));
+    field.ball.pending_save_on_frame = true;
+    FootballEngine::<840, 545>::apply_pending_save_credit(&mut field, &mut context);
+    context.total_match_time += 600;
+    touch(&mut field, &context, shooter);
+    field.ball.last_shot_shooter_id = Some(shooter);
+    field.ball.last_shot_struck_tick = context.current_tick();
+    field.ball.last_shot_on_frame = true;
+    field.ball.last_shot_xgot = 0.8;
+    field
+        .get_player_mut(shooter)
+        .unwrap()
+        .memory
+        .record_shot(context.current_tick());
+    let (credited, _, own) = into_the_net(&mut field, &context).unwrap();
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::Goal(credited, own),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    let line = &field.get_player(shooter).unwrap().memory;
+    assert_eq!((line.shots_taken, line.shots_on_target), (2, 2));
+    let stats = &field.get_player(gk).unwrap().statistics;
+    assert_eq!((stats.saves, stats.shots_faced), (1, 2));
+    assert!((stats.xg_faced - 1.2).abs() < 0.001);
+}
+
+#[test]
+fn the_same_legal_crossing_scores_whatever_the_delivery() {
+    for recent in [false, true] {
+        for delivery in ["shot", "pass", "cross"] {
+            let (mut field, context) = kickoff();
+            if recent {
+                field.ball.last_shot_struck_tick = context.current_tick() - 1;
+            }
+            let kicker = if delivery == "shot" {
+                shoot(&mut field, &context, true)
+            } else {
+                let id = cross(&mut field, &context);
+                field.ball.pending_pass_was_cross = delivery == "cross";
+                id
+            };
+            assert_eq!(
+                into_the_net(&mut field, &context),
+                Some((kicker, None, false))
+            );
+            assert_eq!(field.ball.kickoff_team_side, Some(PlayerSide::Right));
+            assert_eq!(into_the_net(&mut field, &context), None, "already scored");
+        }
+    }
+}
+
+#[test]
+fn the_scoring_team_is_known_even_if_the_scorer_is_missing() {
+    for changed_ends in [false, true] {
+        let (mut field, context) = kickoff();
+        if changed_ends {
+            field.swap_squads();
+        }
+        field.ball.last_touch_player_id = changed_ends.then_some(u32::MAX);
+        field.ball.position = Vector3::new(841.0, 272.5, 0.1);
+        let mut events = EventCollection::with_capacity(2);
+        field.ball.check_goal(&context, &mut events);
+        let mut players = EventCollection::with_capacity(2);
+        for event in events.drain() {
+            if let Event::BallEvent(BallEvent::Goal(goal)) = event {
+                assert_eq!(goal.goalscorer_player_id, None);
+                assert_eq!(goal.assist_player_id, None);
+                BallEventDispatcher::dispatch(
+                    BallEvent::Goal(goal),
+                    &mut field,
+                    &context,
+                    &mut players,
+                );
+            }
+        }
+        assert!(!players.has_events());
+        let score = (context.score.home_team.get(), context.score.away_team.get());
+        assert_eq!(score, if changed_ends { (0, 1) } else { (1, 0) });
+        assert_eq!(field.ball.kickoff_team_side, Some(PlayerSide::Right));
+    }
+}
+
+#[test]
+fn a_partial_crossing_stays_live_and_a_miss_stays_out() {
+    for (x, dx) in [(0.0, -1.0), (840.0, 1.0)] {
+        let (mut field, context) = kickoff();
+        shoot(&mut field, &context, true);
+        let mut events = EventCollection::with_capacity(2);
+        field.ball.position = Vector3::new(x + 0.5 * dx, 272.5, 0.5);
+        let before = field.ball.position;
+        field.ball.check_goal(&context, &mut events);
+        field
+            .ball
+            .check_wide_of_goal(&context, &field.players, &mut events);
+        field.ball.check_boundary_collision(&context);
+        assert_eq!(field.ball.position, before);
+        assert!(!field.ball.goal_scored && field.ball.awaiting_restart.is_none());
+        field.ball.position = Vector3::new(x + dx, 320.0, 0.5);
+        field.ball.check_goal(&context, &mut events);
+        field
+            .ball
+            .check_wide_of_goal(&context, &field.players, &mut events);
+        assert!(field.ball.awaiting_restart.is_some());
+        field.ball.position.y = 272.5;
+        field.ball.check_goal(&context, &mut events);
+        assert!(!field.ball.goal_scored);
+    }
+}
+
+#[test]
+fn untouched_restarts_score_only_when_permitted() {
+    use PassOriginRestart::{Corner, GoalKick, IndirectFreeKick, ThrowIn};
+    for (origin, own_net, expected) in [
+        (Corner, false, None),
+        (ThrowIn, false, Some(GoalKick)),
+        (ThrowIn, true, Some(Corner)),
+        (IndirectFreeKick, false, Some(GoalKick)),
+    ] {
+        let (mut field, context) = kickoff();
+        let side = if own_net {
+            PlayerSide::Right
+        } else {
+            PlayerSide::Left
+        };
+        let taker = outfielder(&field, side, 0);
+        touch(&mut field, &context, taker);
+        field.ball.pass_origin_restart = origin;
+        field.ball.direct_restart = Some((origin, taker));
+        let goal = into_the_net(&mut field, &context);
+        let mut events = EventCollection::with_capacity(4);
+        field
+            .ball
+            .check_wide_of_goal(&context, &field.players, &mut events);
+        assert_eq!(goal.is_some(), expected.is_none());
+        assert_eq!(field.ball.awaiting_restart.map(|r| r.origin), expected);
+    }
 }
 
 #[test]

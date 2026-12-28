@@ -90,11 +90,19 @@ The one exception is a player assigned to another side on the day before: a firs
 - **THEN** he is in the B/"2" side's matchday pool, he is not in the first team's, and he is named in one squad only
 
 ### Requirement: Season-end processing freezes standings and awards
-When a league reaches its configured season-ending date, it SHALL record the champion (top table row), snapshot the season's awards before statistics are archived, freeze a final table (the annual aggregate for split-season leagues, otherwise the raw table), reset season-scoped dynamics, archive season statistics, and clear season-scoped disciplinary state (active suspensions, yellow-card accumulation, pending disciplinary cases).
+A league SHALL freeze the final table after its required fixtures and decisive rulings have settled, using the annual aggregate for split seasons and the regular table otherwise. It SHALL preserve the table for playoff seeding, snapshot awards before statistics roll over, record the champion from the governing table or completed playoff, archive statistics and reset seasonal dynamics once. Each disciplinary competition SHALL reset accumulations and carry outstanding bans and cases only as its rules prescribe. A scheduled end date alone SHALL NOT finalise an incomplete season.
 
 #### Scenario: Standard (non-split) league reaches season end
-- **WHEN** the current date matches the league's configured season-ending day/month
-- **THEN** the champion is recorded from the current top table row, the final table snapshot equals the live table at that moment, and outstanding yellow-card accumulations are cleared going into the new season
+- **WHEN** all fixtures have finished by the configured date and cautions expire
+- **THEN** the top team is champion, the snapshot equals the final table and expiring cautions clear
+
+#### Scenario: Playoff pending
+- **WHEN** the regular-season table is complete but the title playoff remains
+- **THEN** entrants are seeded from the frozen table and the eventual playoff winner alone is crowned
+
+#### Scenario: Next season starts during a ban
+- **WHEN** an outstanding two-match suspension carries and the player begins preseason
+- **THEN** two matches remain to serve even if league reset, preseason and season archiving all run
 
 ### Requirement: A club's week is read across competitions
 For every competitive fixture, the simulation SHALL give selection the club's week: the days since its last

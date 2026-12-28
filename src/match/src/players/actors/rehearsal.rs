@@ -29,6 +29,7 @@ use std::path::PathBuf;
 use std::time::Instant;
 
 mod contact_tests;
+mod duel_tests;
 mod keeper_review;
 mod locomotion_review;
 mod review_capture;

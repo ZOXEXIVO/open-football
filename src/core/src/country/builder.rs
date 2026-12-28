@@ -186,6 +186,7 @@ impl CountryBuilder {
             playoffs: self.playoffs.unwrap_or_default(),
             clubs: self.clubs.ok_or("clubs is required")?,
             reputation: self.reputation.unwrap_or(500), // Default reputation
+            reputation_review: Default::default(),
             settings: self.settings.unwrap_or_default(),
             generator_data,
             national_team,

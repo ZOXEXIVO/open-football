@@ -264,3 +264,75 @@ fn a_substitute_joins_the_partnerships_on_entry_by_his_record() {
         assert!(new.unwrap() < known.unwrap(), "with {mate}");
     }
 }
+
+#[test]
+fn chemistry_rewards_the_roles_and_flank_actually_rehearsed() {
+    use crate::r#match::engine::player::PartnerHistory;
+    use PlayerPositionType::*;
+    let (field, _) = kickoff();
+    for (first, second) in [
+        (DefenderLeft, MidfielderLeft),
+        (AttackingMidfielderCenter, Striker),
+        (DefenderCenterLeft, DefenderCenterRight),
+    ] {
+        let mut players = field.players.iter().filter(|p| p.team_id == HOME).cloned();
+        let (mut a, mut b) = (players.next().unwrap(), players.next().unwrap());
+        a.take_position(first);
+        b.take_position(second);
+        let read = |a: &MatchPlayer, b: &MatchPlayer, system| {
+            let mut map = ChemistryMap::default();
+            map.rebuild(&[a, b], |_| system);
+            map.get(a.id, b.id).unwrap()
+        };
+        let base = read(&a, &b, 1.0);
+        a.partners.push(PartnerHistory {
+            id: b.id,
+            shared: vec![(first, second, 540)],
+            sessions: 12,
+            communication: 1.0,
+        });
+        let settled = read(&a, &b, 1.0);
+        assert!(settled > base && settled > 0.65 && settled <= 1.0);
+        assert!(read(&a, &b, 0.0) < settled);
+        b.take_position(MidfielderRight);
+        assert!(read(&a, &b, 1.0) < settled);
+    }
+}
+
+#[test]
+fn restart_sheet_selects_by_foot_range_and_available_deputies() {
+    use crate::r#match::engine::officiating::restart_plan::{RestartDuty, RestartPlan};
+    use RestartDuty::*;
+    let (field, _) = kickoff();
+    let mut list: Vec<_> = field
+        .players
+        .iter()
+        .filter(|p| p.team_id == HOME && !p.tactical_position.current_position.is_goalkeeper())
+        .take(2)
+        .cloned()
+        .collect();
+    let side = list[0].side.unwrap();
+    let [a, b] = [list[0].id, list[1].id];
+    list[1].skills = list[0].skills;
+    list[0].restarts.right = 100;
+    list[1].restarts.left = 100;
+    list[0].skills.technical.penalty_taking = 20.0;
+    list[1].skills.technical.penalty_taking = 1.0;
+    list[0].skills.technical.finishing = 20.0;
+    list[1].skills.technical.finishing = 1.0;
+    list[0].skills.technical.long_shots = 1.0;
+    list[1].skills.technical.long_shots = 20.0;
+    RestartPlan::rank(&mut list, &mut []);
+    let choose =
+        |players: &[MatchPlayer], duty| RestartPlan::choose(players, side, duty).unwrap().id;
+    assert_eq!(choose(&list, LeftCorner), a);
+    assert_eq!(choose(&list, RightCorner), b);
+    assert_eq!(choose(&list, Close), a);
+    assert_eq!(choose(&list, Long), b);
+    assert_eq!(choose(&list, Penalty), a);
+    list[0].off_pitch = true;
+    assert_eq!(choose(&list, Penalty), b);
+    assert_eq!(choose(&list, LeftCorner), b);
+    list[1].restarts.attack = 2;
+    assert!(list[1].restarts.short_weight() > 1.0);
+}

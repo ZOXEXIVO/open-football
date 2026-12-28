@@ -12,7 +12,7 @@ use crate::r#match::engine::teamplay::coach::metrics::{
 };
 use crate::r#match::engine::teamplay::coach::plan::{GamePlan, SquadFit};
 use crate::r#match::engine::teamplay::coach::record::{ChangeMoment, CoachRecord, PlanChange};
-use crate::r#match::engine::teamplay::coach::stance::{Outlook, Situation, Stance};
+use crate::r#match::engine::teamplay::coach::stance::{Occasion, Outlook, Situation, Stance};
 
 /// A formation the side could switch to: how much it commits and how used
 /// the side is to it.
@@ -157,10 +157,29 @@ impl MatchCoach {
         fit: &SquadFit,
         pinned: Option<GamePlan>,
     ) {
+        self.opening_plan(card, outlook, fit, pinned, 0);
+    }
+
+    pub(crate) fn begin_extra_time(&mut self) {
+        self.outlook.occasion = Occasion::Penalties;
+        self.situation.minutes_left = 30.0;
+    }
+
+    pub(crate) fn opening_plan(
+        &mut self,
+        card: CoachCard,
+        outlook: Outlook,
+        fit: &SquadFit,
+        pinned: Option<GamePlan>,
+        difference: i32,
+    ) {
         self.card = card;
         self.outlook = outlook;
         self.fit = *fit;
-        self.situation = Situation::default();
+        self.situation = Situation {
+            difference,
+            ..Situation::default()
+        };
         self.kickoff_stance = self.reading();
         self.stance.kick_off(self.kickoff_stance);
         self.plan =

@@ -40,6 +40,13 @@ After any discontinuity, a player SHALL be drawn in the stride that the recordin
 ### Requirement: Goalkeeper animation reflects saves, dives and the ball
 The goalkeeper SHALL load through the last supported step, push off, extend toward the recorded interception, absorb the landing and recover into the next action. His hips, trunk, head, legs and gloves SHALL move in sequence, with the recorded takeoff, contact and landing as fixed points. Contact or a change in the ball's flight SHALL NOT turn the airborne body toward the outgoing ball.
 
+The keeper's head SHALL track the incoming ball relative to his turning shoulders, then follow the gloves through contact and a gather. The neck turn SHALL be bounded by elapsed match time. A deflection may briefly leave his sight. A seek, placement or return to view SHALL discard the previous head turn.
+
+#### Scenario: The shoulders turn during a save
+- **WHEN** the low tip, diving catch and standing parry are played to either side at 60 fps
+- **THEN** the neck turns less than 9 degrees per frame from 200 ms before contact to 150 ms after it
+- **AND** during the last 100 ms through contact the head faces within 42 degrees of the ball
+
 #### Scenario: The recorded track shows the keeper leaving the ground
 - **WHEN** the keeper's recorded height rises above the airborne threshold following a normal (non-teleported, non-hop) run-up
 - **THEN** the viewer loads the legs in the lead-up, drives the flight pose along the committed direction, and blends out of the jump pose once the recorded height returns to the ground
@@ -49,10 +56,22 @@ The goalkeeper SHALL load through the last supported step, push off, extend towa
 - **THEN** the gloves close around it and the elbows and shoulders give briefly after contact as he draws it in
 - **AND** he protects it through landing and recovery until release
 
+#### Scenario: A recorded two-handed catch absorbs the shot
+- **WHEN** the ball reaches both gloves and the keeper secures it
+- **THEN** the hands yield immediately and slow as they draw the ball into the chest
+- **AND** the fingers close over the first 95 ms of a catch, while a scoop already supports the ball with closed hands at the start of the hold
+
+#### Scenario: The recorded ball returns to the keeper's centre while he is on his side
+- **WHEN** the keeper catches a shot in flight and retains possession as he lands, kneels and stands
+- **THEN** the ball is at its recorded position at contact and thereafter travels between the gloves toward the keeper's chest
+- **AND** both supporting glove surfaces stay within 5 cm of the ball surface throughout the two-handed hold
+- **AND** the ball stays outside his face and torso, never sinks below the turf and does not jump forward when he stands
+
 #### Scenario: A jump to claim a cross
 - **WHEN** the keeper jumps for a high delivery
 - **THEN** the supporting leg extends, the free knee drives up, the trunk stays upright and the hands reach above the head as the ball arrives
 - **AND** his feet come down under him and the knees and hips yield on landing, including after a missed claim
+- **AND** when he secures the cross, the elbows bend continuously as the hands lower the ball in front of his face
 
 #### Scenario: Diving left or right
 - **WHEN** he pushes across goal for a shot
@@ -62,15 +81,26 @@ The goalkeeper SHALL load through the last supported step, push off, extend towa
 #### Scenario: Saving at ground level
 - **WHEN** the keeper smothers at a player's feet
 - **THEN** his hips lower, his hands lead toward the grass and his body closes behind them, without the overhead reach or vertical spring of a high claim
+- **AND** the knees fold as he goes down and both gloves gather the ball above the turf before he rises
 
 #### Scenario: He scoops up a rolling ball
 - **WHEN** he slows to gather a ball he may handle without going to ground
 - **THEN** he shortens his last steps, bends the knees and hips, brings both palms down behind the ball and draws it in as he straightens
 - **AND** he does not stand upright reaching through his legs or lift the ball before the recorded gather
 
+#### Scenario: The ball bounces into a standing scoop
+- **WHEN** the keeper gathers a bouncing ball with both hands and straightens
+- **THEN** the ball stays in front of his torso and clear of his face as his elbows fold
+- **AND** both gloves remain within 5 cm of the ball surface throughout the gather
+
 #### Scenario: He sets and stays on his feet
 - **WHEN** he makes a readiness hop or saves a reachable shot standing
 - **THEN** the hop stays compact, the standing save uses a supported reach and neither produces a full dive or a fall
+
+#### Scenario: A close shot requires a standing lunge
+- **WHEN** the keeper has little time to meet a shot to either side from a set position
+- **THEN** he prepares his hands before contact, loads the knee on the reaching side and braces with the other leg
+- **AND** the lower the shot, the further he lowers his hips while keeping a supporting foot on the turf
 
 ### Requirement: Goals trigger a shared, time-limited team reaction
 When a goal is registered in the fixture's goal list and the playhead has passed its recorded time, the viewer SHALL apply an elated reaction to every player on the scoring side and a dejected reaction to every player on the conceding side, holding at full strength for a fixed duration and then fading out.
@@ -237,6 +267,11 @@ At ordinary playback speeds, a player's pace, travel direction, and body lean SH
 - **THEN** his stride and lean remain steady across sample boundaries without repeated braking, acceleration, or alternating turns
 - **AND** his root position continues to match the viewer's recorded-position interpolation at each playhead time
 
+#### Scenario: A steady forward jog at two metres per second
+- **WHEN** an outfielder jogs at 2 m/s for three seconds of recorded play after settling into stride
+- **THEN** he covers six metres at a cadence of 2.6 to 2.95 steps per second after accounting for individual stride length
+- **AND** changing playback speed changes the time taken to show those steps without moving their recorded endpoints
+
 #### Scenario: A standing player jitters within the standing tolerance
 - **WHEN** recorded positions move back and forth within the standing-motion tolerance without sustained travel
 - **THEN** the player remains standing with planted feet and does not repeatedly start stepping or turn to face each displacement
@@ -347,6 +382,11 @@ The keeper SHALL show the engine's turn and travel through weight transfer, foot
 - **WHEN** he moves across the goal to close an angle and then gives ground while play remains in front
 - **THEN** the leading foot opens the shuffle, the other foot recovers under him, and he can backpedal or cross-step while watching play
 
+#### Scenario: A split step leads into a dive
+- **WHEN** a keeper moving at pace hops, lands and pushes off for a recorded dive
+- **THEN** his hands stay ready throughout the hop and plant without a running arm swing between them
+- **AND** the recorded side determines the leading arm even before the keeper starts moving sideways
+
 ### Requirement: Keeper hands follow the football action
 
 The keeper SHALL keep his arms relaxed at rest, ready in front of his body under threat and free to balance during movement. His shoulders, elbows, wrists and fingers SHALL work within their joint ranges. A ball action or support on the ground SHALL take priority over idle movement and goal reactions. The viewer SHALL NOT cycle the keeper through unsolicited pointing, waving, urging, hands on hips or exaggerated arm and head gestures.
@@ -372,6 +412,7 @@ The keeper SHALL keep his arms relaxed at rest, ready in front of his body under
 #### Scenario: He distributes from his hands
 - **WHEN** he throws the ball or drops it for a kick
 - **THEN** the gloves support the ball until the recorded release, then separate into the appropriate follow-through without a second grab
+- **AND** for a throw he shifts his weight, clears the ball past his chest and transfers it to one palm before the ball resumes its free path at release
 
 #### Scenario: Conceding during a dive
 - **WHEN** the ball enters the net while he is falling
@@ -385,6 +426,18 @@ At 30, 60 and 120 rendered frames per second and 0.25×, 0.5×, 1× and 2× play
 - **WHEN** the same save is played continuously, paused, buffered or sought into during flight and recovery
 - **THEN** the pose freezes whenever the playhead stops, and the same phase, contact side and hold are restored at the destination without replaying the push or impact
 - **AND** fast playback retains the stride limit and skips elapsed poses without delaying the ball action
+
+#### Scenario: Boots leave the turf at takeoff
+- **WHEN** the cross, punch, diving catch and low tip fixtures play at 60 fps from 100 ms before takeoff through the next ten frames
+- **THEN** neither sole moves 25 cm or more between successive frames as the keeper releases the planted foot
+
+#### Scenario: Arms pass through a high or low reach
+- **WHEN** the high claim, punch, low pickup and running gather fixtures play at 60 fps from 150 ms before contact to 400 ms after it
+- **THEN** each shoulder and elbow turns less than 45 degrees between successive frames
+
+#### Scenario: Changing frame rate while the keeper reaches
+- **WHEN** a diving catch, smother, standing parry or low tip is replayed at the specified rates
+- **THEN** at matching times outside stride-limited frames, each shoulder, elbow and wrist is within 10 degrees of its rotation at 60 fps and 1× speed
 
 ### Requirement: Running hands and arms move with the whole stride
 
@@ -409,10 +462,30 @@ During forward walking and running without a ball action, each advancing thigh S
 
 The player's supporting leg, trunk, gaze and arms SHALL show the effort and direction of the current ball action. A contact, landing or two-handed hold SHALL take priority over running and incidental gestures. The player SHALL return to the movement indicated by the replay without changing the recorded path or the timing or result of any touch.
 
+#### Scenario: A free runner signals for a pass
+- **WHEN** an unmarked outfielder runs into space in support of a teammate in possession
+- **THEN** he can check his marker, look towards the ball and briefly raise the arm nearest the passer while the opposite arm keeps swinging
+- **AND** he returns to his stride and tracks the incoming pass in time for the reception
+
+#### Scenario: A player lines up a restart
+- **WHEN** a stationary outfielder stands over a still ball and its departure is recorded in the same continuous clip
+- **THEN** he turns into the line of the kick, loads the supporting leg and draws the striking foot back before the swing
+- **AND** a rolling ball, a placement or a departure in another clip gives no such preparation
+
 #### Scenario: A player takes a pass into a dribble
 - **WHEN** a running player cushions an incoming ball and carries it away
 - **THEN** the receiving leg yields, the free arm opens to balance the first touch and the player takes compact steps over the ball with the arms held wider than in an unobstructed run
 - **AND** no extra touch is drawn between recorded contacts
+
+#### Scenario: A defender closes down the ball carrier
+- **WHEN** the recording shows an opponent pressing from either side while the ball remains under close control
+- **THEN** the carrier shields with his body and touches with the foot away from the marker
+- **AND** the marker can jockey without a tackle event, and both players ease out of the contest as they separate
+
+#### Scenario: The defender puts a foot in
+- **WHEN** a nearby defender has a recorded tackle attempt in the current clip
+- **THEN** he loads the supporting leg, extends the other foot once at the attempt and recovers with the same foot even if the ball changes sides
+- **AND** proximity or a prolonged tackling state alone produces no lunge or change of possession
 
 #### Scenario: A short pass and a powerful shot
 - **WHEN** the same player plays a low-power pass and a high-power strike with the same foot
@@ -424,6 +497,24 @@ The player's supporting leg, trunk, gaze and arms SHALL show the effort and dire
 - **THEN** the header uses raised arms for balance, a trunk and head drive through contact and bent knees on landing
 - **AND** the throw-in brings both hands behind and over the head together through release before lowering them into the next pose
 
+### Requirement: A cushioned header follows the recorded turn of the ball
+
+The viewer SHALL recognize a soft knock-down when a fast descending cross turns back at heading height and drops away slowly. It SHALL use consecutive 30 ms samples including the last full interval before the touch, since a sample spanning the impact can hide the incoming pace. Only an eligible player less than 0.75 m away across the grass at contact may be assigned this inferred header.
+
+#### Scenario: A corner is headed down before a shot
+- **WHEN** the recorded corner turns back at 2.4 m with the receiver in reach but no lift in the player's position track
+- **THEN** at 30, 60 and 120 fps the viewer shows one jump with the forehead within 3 cm of the ball surface at contact
+- **AND** the player lands before the following shot, which is played with the foot
+
+#### Scenario: The viewer seeks to the knock-down
+- **WHEN** the playhead jumps directly to the instant of the cushioned header and pauses
+- **THEN** the forehead meets the ball on the first frame and the contact stays in place while paused
+
+#### Scenario: The flight gives insufficient evidence for a header
+- **WHEN** the cross only slows along its line, continues an uninterrupted drop, strikes the goal frame or lacks consecutive samples around the turn
+- **THEN** the viewer infers no cushioned header
+- **AND** even a matching turn produces no jump or strike if no player is within heading reach
+
 ### Requirement: Goalkeepers distinguish body blocks and loose-ball responses
 
 The active keeper SHALL vary the pose according to the recorded action, side, height, contact result and possession. A body block SHALL keep the gloves clear of the impact. A deflection or spill SHALL have one distinct response and SHALL NOT imply a catch. A later action SHALL take over at its own recorded time. The existing takeoff, landing, reach limits and 5 cm glove contact tolerance SHALL continue to apply.
@@ -433,10 +524,21 @@ The active keeper SHALL vary the pose according to the recorded action, side, he
 - **THEN** the low block drops the hips, bends the trailing knee inward behind the planted leg and spreads the hands, while the higher block braces the trunk and draws the elbows in
 - **AND** neither block adds a dive, glove strike or hand possession
 
+#### Scenario: A missed reach leads into a block and a gather
+- **WHEN** a keeper misses with his hands, blocks the shot with his body and gathers the loose ball soon afterwards
+- **THEN** his legs brace through the miss and reach full support at the block
+- **AND** the brace eases out over at most 290 ms, ending by the next catch or scoop without awarding possession early
+
 #### Scenario: A firm parry and a fingertip tip
 - **WHEN** the keeper parries a shot or tips it at full stretch on either side
 - **THEN** the parry shows an open palm and a short yielding elbow, while the tip keeps a longer arm, extended fingers and a brief wrist deflection
 - **AND** the keeper completes the committed landing without turning toward the rebound or pulling the ball in
+
+#### Scenario: A low deflection coincides with landing
+- **WHEN** the keeper tips or palms a shot away as his lower arm reaches the grass
+- **THEN** the supporting elbow yields and the free arm balances the reach according to the type of save
+- **AND** the landing keeps both wrists and extended palms clear of the turf even when a palm is lower than its wrist
+- **AND** the hips settle without a bounce or a running step, and the ball continues on its recorded path
 
 #### Scenario: A spill with and without a second gather
 - **WHEN** the ball spills from the keeper's reach

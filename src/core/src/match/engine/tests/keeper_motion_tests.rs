@@ -753,6 +753,102 @@ fn the_keeper_closes_a_breakaway_before_the_runner_reaches_the_box() {
     }
 }
 
+// Spartak v Baltika, 30'. From the end of the keeper's retreat at
+// 1,933,050 ms to Ugalde's last touch before shooting, every 150 ms.
+// The last pair in each frame is the recovering centre-back.
+#[test]
+fn keeper_meets_the_diagonal_run_before_the_near_post_shot() {
+    let frames = [
+        (742.8, 382.3, 694.3, 268.3),
+        (748.9, 379.8, 698.9, 273.9),
+        (754.8, 377.1, 703.6, 279.7),
+        (760.0, 373.9, 708.6, 285.2),
+        (765.5, 370.8, 713.9, 290.5),
+        (771.3, 367.8, 719.7, 295.2),
+        (776.8, 364.0, 726.0, 299.2),
+        (781.9, 359.8, 732.8, 302.4),
+        (786.8, 355.2, 739.9, 304.5),
+        (791.3, 350.1, 747.2, 306.2),
+        (795.8, 345.1, 754.6, 307.3),
+        (800.3, 340.1, 762.0, 308.2),
+        (804.4, 334.8, 769.5, 308.7),
+        (808.3, 329.0, 776.9, 308.7),
+        (811.8, 323.1, 784.1, 308.1),
+    ];
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        ctx.total_match_time = 1_933_050;
+        ctx.rng = MatchRng::from_seed(1703);
+        let (keeper, runner) = if side == PlayerSide::Left {
+            (100, 209)
+        } else {
+            (200, 109)
+        };
+        let at = |x, y| match side {
+            PlayerSide::Right => Vector3::new(x, y, 0.),
+            PlayerSide::Left => Vector3::new(840. - x, 545. - y, 0.),
+        };
+        for p in &mut field.players {
+            p.position = if p.id == keeper {
+                at(808.4, 295.9)
+            } else {
+                at(400., 272.)
+            };
+            p.velocity = Vector3::zeros();
+        }
+        field.ball.kickoff_taker = None;
+        field.ball.current_owner = Some(runner);
+        field.ball.controlled_by = Some(runner);
+        field.ball.carry_owner = Some(runner);
+        let mut events = EventCollection::new();
+        let mut tick = GameTickContext::new(&field, &ctx.players);
+        let mut closed = false;
+        let mut launched = false;
+        let mut closest = f32::INFINITY;
+        'run: for pair in frames.windows(2) {
+            let (x, y, dx, dy) = pair[0];
+            let (nx, ny, ndx, ndy) = pair[1];
+            let v = (at(nx, ny) - at(x, y)) / 15.;
+            let dv = (at(ndx, ndy) - at(dx, dy)) / 15.;
+            for step in 0..15 {
+                let p = field.get_player_mut(runner).unwrap();
+                p.position = at(x, y) + v * step as f32;
+                p.velocity = v;
+                field.ball.position = p.position;
+                let d = field.get_player_mut(keeper + 2).unwrap();
+                d.position = at(dx, dy) + dv * step as f32;
+                d.velocity = dv;
+                if ctx.total_match_time % 20 == 10 {
+                    tick.update(&field, &ctx.players);
+                    Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut events);
+                } else {
+                    field.get_player_mut(keeper).unwrap().move_to();
+                }
+                let p = field.get_player(keeper).unwrap();
+                closest = closest.min((field.ball.position - p.position).xy().norm());
+                closed |= p.state == PlayerState::Goalkeeper(GoalkeeperState::OneOnOne);
+                if let Some(action) = p.keeper_motion.unwrap().action {
+                    assert_eq!(action.kind, KeeperActionKind::Smother);
+                    assert_eq!(action.challenge.unwrap().id, runner);
+                    if action.launched {
+                        launched = true;
+                        break 'run;
+                    }
+                }
+                ctx.increment_time();
+            }
+        }
+        assert!(
+            closed && launched,
+            "{side:?}: closed={closed} launched={launched} closest={closest}"
+        );
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct DuelFrame {
     ms: u64,
@@ -1168,6 +1264,15 @@ fn hands_and_body_use_the_pose_at_contact() {
     assert!(!KeeperBody::reaches_shot(p, from(-8.0), next));
     let body = KeeperBody::of(p);
     assert!(body.sweep(from(4.0), from(4.0) + next).is_some());
+
+    // A drive 1.4 metres to the side reaches him just 60 ms after push-off.
+    a.meeting = a.push + 60;
+    let m = p.keeper_motion.as_mut().unwrap();
+    m.now = a.meeting;
+    m.action = Some(a);
+    assert!(!KeeperBody::reaches_shot(p, from(11.2), next));
+    p.keeper_motion.as_mut().unwrap().now = a.push + 160;
+    assert!(KeeperBody::reaches_shot(p, from(11.2), next));
 }
 
 #[test]
@@ -1560,6 +1665,51 @@ fn lowering_the_set_speed_takes_multiple_strides_at_either_end() {
     }
     for id in [100, 200] {
         assert!(field.get_player(id).unwrap().velocity.norm() <= 0.321);
+    }
+}
+
+#[test]
+fn keeper_turns_back_immediately_after_releasing_a_swept_ball() {
+    // At 17:47 against Orenburg the keeper ran past his box and played
+    // out with his feet. He was still drifting upfield at the turnover.
+    for (side, keeper) in [(PlayerSide::Left, 100), (PlayerSide::Right, 200)] {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        ctx.total_match_time = START;
+        let goal = side.own_goal_x(840.0);
+        let dir = side.forward_dir_x();
+        let carrier = keeper + 1;
+        let ball = Vector3::new(goal + dir * 198.0, 315.0, 0.0);
+        field.ball.position = ball;
+        field.ball.current_owner = Some(carrier);
+        field.ball.controlled_by = Some(carrier);
+        field.ball.kickoff_taker = None;
+        field.get_player_mut(carrier).unwrap().position = ball;
+        let p = field.get_player_mut(keeper).unwrap();
+        p.position = Vector3::new(goal + dir * 173.0, 239.0, 0.0);
+        p.velocity = Vector3::new(dir * 0.45, -0.1, 0.0);
+        p.transition_to(
+            PlayerState::Goalkeeper(GoalkeeperState::ReturningToGoal),
+            TransitionSource::Handler,
+        );
+        let mut tick = GameTickContext::new(&field, &ctx.players);
+        let mut events = EventCollection::with_capacity(8);
+        for _ in 0..180 {
+            tick.update(&field, &ctx.players);
+            Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut events);
+            ctx.increment_time();
+        }
+        let p = field.get_player(keeper).unwrap();
+        assert!(
+            (p.position.x - goal).abs() < 140.0,
+            "{side:?}: {:?}",
+            p.position
+        );
+        assert!(p.velocity.x * dir < 0.0);
+        assert_eq!(field.ball.current_owner, Some(carrier));
     }
 }
 

@@ -141,7 +141,14 @@ impl Club {
                 league_pos,
                 total_teams,
             );
-            let revenue = RevenueModel::monthly(&inputs, form_mult);
+            let mut revenue = RevenueModel::monthly(&inputs, form_mult);
+            let paid = self.board.gates.take_paid_attendance();
+            if paid > 0 && inputs.home_matches > 0 {
+                revenue.attendance = (paid / u64::from(inputs.home_matches)) as u32;
+                revenue.matchday = (paid as f64
+                    * RevenueModel::revenue_per_attendee(reputation_score, economy.price_level))
+                    as i64;
+            }
 
             if revenue.broadcast_base > 0 {
                 self.finance.balance.push_income_tv(revenue.broadcast_base);
@@ -170,12 +177,17 @@ impl Club {
         }
     }
 
-    pub(super) fn charge_monthly_costs(&mut self, has_main_team: bool, reputation_score: f32) {
+    pub(super) fn charge_monthly_costs(
+        &mut self,
+        has_main_team: bool,
+        reputation_score: f32,
+        date: NaiveDate,
+    ) {
         // 5. Amortization: each outstanding transfer purchase contributes
         // its monthly slice as a P&L expense. Cash already left the
         // balance at the upfront purchase, so this only hits `outcome` and
         // the categorised `expense_amortization` bucket.
-        self.finance.tick_amortization();
+        self.finance.recognize_month(date);
 
         // 6. Facility maintenance costs
         let facility_cost: i64 = (self.facilities.training.to_rating() as i64

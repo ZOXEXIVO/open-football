@@ -27,6 +27,25 @@ tenure.
 - **WHEN** a contract reaches its expiry day before the tenure requirement is met
 - **THEN** the club's last-chance offer is still evaluated
 
+### Requirement: Renewals and options respect existing commitments
+
+The owner SHALL check the player's eligibility on the decision date before offering a renewal or exercising an option. A proposed term SHALL be limited to three years for a player under 18 and five years otherwise, subject to the applicable employment rules. An option SHALL be checked against the resulting expiry. A pending pre-contract or agreed future purchase SHALL prevent a conflicting option or renewal from taking effect.
+
+#### Scenario: A prospect is still 17
+
+- **WHEN** the club would otherwise offer an eligible 17-year-old a five-year renewal
+- **THEN** it offers at most three years and makes no offer if the applicable rules prohibit those terms
+
+#### Scenario: Exercising an option would exceed the limit
+
+- **WHEN** the player is still under 18 and adding the option to his remaining term would take the expiry beyond three years from today
+- **THEN** the existing expiry remains in force
+
+#### Scenario: An agreement is made while an offer is outstanding
+
+- **WHEN** the player signs a pre-contract with another club before the current club's renewal is accepted
+- **THEN** the outstanding proposal cannot replace the existing deal or override the agreed departure
+
 ### Requirement: Renewal decisions support the player's intended future
 
 Once a proactive renewal is eligible, the owner SHALL consider the player's intended duration of service, successor readiness, loss of bargaining power before the next viable window, cost under the wage budget, the role it can promise and the player's willingness. It SHALL prioritise an affordable retention need over discretionary extensions. A bridge player can earn a short extension through a delayed handover. Extending a player for resale SHALL require contract control and a credible expected benefit after additional wages and costs. The decision to market now or to let a deal expire SHALL suppress incompatible proactive offers while that decision holds. The existing tenure rule, renewal cooldowns, expiry-day evaluation and the player's decision on terms SHALL continue to apply.

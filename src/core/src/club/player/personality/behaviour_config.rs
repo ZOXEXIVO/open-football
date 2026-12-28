@@ -1011,7 +1011,7 @@ impl MoraleEventCatalog {
             PromotionCelebration => self.promotion_celebration,
             RelegationFear => self.relegation_fear,
             Relegated => self.relegated,
-            QualifiedForEurope => self.qualified_for_europe,
+            QualifiedForEurope | QualifiedForLibertadores => self.qualified_for_europe,
             WonStartingPlace => self.won_starting_place,
             LostStartingPlace => self.lost_starting_place,
             CaptaincyAwarded => self.captaincy_awarded,

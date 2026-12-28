@@ -117,13 +117,19 @@ impl FacilityReview {
         // explicit board mandate at solid demand, OR by genuinely strong
         // sustained demand — a wealthy owner alone is *not* enough, so the
         // board doesn't pour concrete on the back of one good month.
-        let wants_stadium = match vision.infrastructure_priority {
-            InfrastructurePriority::Stadium => ctx.attendance_ratio >= 1.1,
-            _ => owner.wealth() >= 70 && ctx.attendance_ratio >= 1.2,
-        };
+        let mandate = vision.infrastructure_priority == InfrastructurePriority::Stadium;
+        let prospects = ctx.races.safety.is_none_or(|line| line.pressure() < 0.9);
+        let wants_stadium =
+            ctx.demand.sustained() && prospects && (mandate || owner.wealth() >= 70);
+        if mandate && !wants_stadium {
+            return vec![BoardDecision::RejectFacilityUpgrade {
+                facility: BoardFacility::Stadium,
+                reason: DecisionReason::LowPriority,
+            }];
+        }
         if wants_stadium {
             let cost = Self::cost_of(ctx, BoardFacility::Stadium);
-            if cost <= capacity {
+            if cost <= capacity && cost <= ctx.balance {
                 out.push(BoardDecision::ApproveFacilityUpgrade {
                     facility: BoardFacility::Stadium,
                     cost,
@@ -249,6 +255,10 @@ mod tests {
     fn high_attendance_wealthy_owner_expands_stadium() {
         let mut ctx = rich_ctx();
         ctx.attendance_ratio = 1.25;
+        ctx.demand.matches = 12;
+        ctx.demand.sellouts = 10;
+        ctx.demand.occupancy = 0.98;
+        ctx.demand.excess = 0.27;
         let vision = ClubVision::default();
         let owner = OwnershipModel {
             base_wealth: 85,

@@ -9,26 +9,23 @@ standings (with associated awards, transfer and newspaper tabs), domestic cups, 
 ## Requirements
 
 ### Requirement: Continental club competition standings page
-The system SHALL provide, for each supported continental club competition (Champions League, Europa League,
-Conference League, Copa Libertadores), a page showing the current group-stage standings and the knockout bracket
-for that competition's active edition.
+The supported Champions League, Europa League, Conference League and Libertadores pages SHALL render the selected edition’s stage, group tables or single league table as appropriate, including club name, played, wins, draws, defeats, goals for and against and points. They SHALL show qualification boundaries, qualifying ties, playoffs, previous rounds, each leg, aggregates, shootouts and the confirmed winner as applicable. Preserve localised routes and unknown-club handling.
 
 #### Scenario: Competition has started
-- **WHEN** a user requests the Champions League (or Europa League, Conference League, Copa Libertadores) page for
-  a language
-- **THEN** the system SHALL return the current competition stage, one table per group with club name, played,
-  won, drawn, lost, goals for, goals against and points, and any knockout ties with two-leg scores and the
-  resolved winner where available
+- **WHEN** a 36-team European edition reaches the playoffs
+- **THEN** the page shows one table with direct, playoff and exit boundaries, followed by the actual bracket and resolved teams
 
 #### Scenario: Competition has not started
-- **WHEN** the relevant continent has no groups formed yet and the competition stage is "not started"
-- **THEN** the system SHALL return the page with empty groups and knockout ties and a "not started" stage label
-  rather than an error
+- **WHEN** no draw has run
+- **THEN** the page labels the competition as not started and renders empty standings and ties without an error
 
 #### Scenario: Unknown club reference
-- **WHEN** a group row or knockout tie references a club id that cannot be resolved
-- **THEN** the system SHALL render that side using an "unknown" placeholder name and an empty slug rather than
-  failing the request
+- **WHEN** a referenced club cannot be resolved
+- **THEN** its placeholder name and empty slug keep the page usable
+
+#### Scenario: Historical or Libertadores groups
+- **WHEN** a four-team group format is active
+- **THEN** each group has its own table and the bracket preserves both legs where played
 
 ### Requirement: National-team competition standings page
 The system SHALL provide a page listing all national-team competitions (global tournaments and continental
@@ -240,3 +237,18 @@ the query string carried over unchanged.
 #### Scenario: Old link to a league that no longer exists
 - **WHEN** the old URL's league slug resolves to no league
 - **THEN** the system SHALL return a not-found error
+
+### Requirement: Qualification and advancement displays match sporting decisions
+National, domestic, cup and playoff pages SHALL report the edition’s actual entrants, qualification cutoffs, competition level, stages, unresolved places, byes, leg scores, shootouts and champion as applicable. Show an interdivision or promotion decider as a contest for a place, distinct from a title final. Domestic zones SHALL reflect effective points, conditional places and closed leagues.
+
+#### Scenario: U21 versus World Cup
+- **WHEN** eight teams enter the U21 knockout and 32 enter the contemporary World Cup knockout
+- **THEN** the first rounds are displayed as quarter-finals and round of 32 respectively
+
+#### Scenario: A playoff for promotion
+- **WHEN** a club wins the last promotion place via a playoff
+- **THEN** the standings and bracket agree on the promoted team without awarding it the league title
+
+#### Scenario: An undecided shootout
+- **WHEN** the deciding result is incomplete
+- **THEN** the bracket shows no winner and history records no trophy until settled

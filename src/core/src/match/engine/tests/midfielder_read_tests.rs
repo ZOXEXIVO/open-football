@@ -1420,6 +1420,53 @@ fn the_passer_reads_the_line_the_ball_and_the_restart() {
 }
 
 #[test]
+fn the_pass_and_the_supporting_run_share_the_halfway_line() {
+    use crate::r#match::passing::ThroughBall;
+    for (team, passer, runner, side) in [
+        (HOME, MCL, MR, PlayerSide::Left),
+        (AWAY, AWAY_MCL, AWAY_MR, PlayerSide::Right),
+    ] {
+        let x = |v| {
+            if side == PlayerSide::Left {
+                v
+            } else {
+                840.0 - v
+            }
+        };
+        let mut pitch = Pitch::new();
+        for player in &mut pitch.field.players {
+            player.position = if player.team_id == team {
+                Vector3::new(x(100.0), 180.0, 0.0)
+            } else {
+                Vector3::new(x(360.0), 100.0, 0.0)
+            };
+        }
+        pitch.stand(passer, x(280.0), 272.5).on_the_ball(passer);
+        pitch.stand(runner, x(390.0), 272.5);
+        let read = |p: &Pitch| p.with_ctx(passer, |ctx| ThroughBall::find(ctx, 1.0));
+        let decision = read(&pitch).expect("a legal break with a clear lane");
+        assert_eq!(decision.target_id, runner);
+        assert!((decision.aim_point.x - 420.0) * side.forward_dir_x() > 0.0);
+        pitch.with_ctx(runner, |ctx| {
+            let line = ctx.player().passing().offside_line(side).unwrap();
+            assert_eq!(OffsideLine::onside_x(side, x(600.0), x(280.0), line), 420.0);
+        });
+        pitch.stand(runner, x(430.0), 272.5);
+        assert!(read(&pitch).is_none(), "the same player went early");
+        for origin in [
+            PassOriginRestart::ThrowIn,
+            PassOriginRestart::Corner,
+            PassOriginRestart::GoalKick,
+        ] {
+            pitch.field.ball.pass_origin_restart = origin;
+            pitch.with_ctx(runner, |ctx| {
+                assert_eq!(ctx.player().passing().offside_line(side), None);
+            });
+        }
+    }
+}
+
+#[test]
 fn a_run_is_held_at_the_offside_line() {
     let mut pitch = Pitch::new();
     pitch.blocks(300.0, 600.0).on_the_ball(DCL).refresh();

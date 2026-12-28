@@ -7,6 +7,24 @@ use std::cmp::Reverse;
 pub struct FixtureRest;
 
 impl FixtureRest {
+    /// A knockout cannot be played through an unresolved rest conflict
+    /// or after its own return leg. Leave it pending if the calendar is full.
+    pub fn knockout_day(
+        nominal: NaiveDate,
+        return_leg: Option<NaiveDate>,
+        home_busy: &[NaiveDate],
+        away_busy: &[NaiveDate],
+    ) -> Option<NaiveDate> {
+        nominal
+            .iter_days()
+            .take_while(|day| {
+                return_leg.is_none_or(|leg| (leg - *day).num_days() >= Self::MIN_REST_DAYS)
+            })
+            .filter(|day| InternationalCalendar::window_on(*day).is_none())
+            .take(Self::SEARCH_DAYS)
+            .find(|day| Self::is_rested(*day, home_busy) && Self::is_rested(*day, away_busy))
+    }
+
     /// Two clear days between matches: a Thursday tie is followed at the
     /// earliest by a Sunday game.
     pub const MIN_REST_DAYS: i64 = 3;
@@ -76,6 +94,19 @@ mod tests {
 
     fn d(m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(2026, m, day).unwrap()
+    }
+
+    #[test]
+    fn a_return_leg_remains_after_the_first_leg_or_reports_a_conflict() {
+        let day = d(8, 12);
+        assert_eq!(
+            FixtureRest::knockout_day(day, Some(d(8, 19)), &[day], &[]),
+            Some(d(8, 15))
+        );
+        assert_eq!(
+            FixtureRest::knockout_day(day, Some(d(8, 19)), &[day], &[d(8, 15)]),
+            None
+        );
     }
 
     // September 2026: Saturdays 12 / 19 / 26, 3 October; the weeks' Tuesdays

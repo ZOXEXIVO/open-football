@@ -1158,23 +1158,30 @@ fn a_delivered_horizon_rolls_the_goal_forward() {
     );
 }
 
-/// The style brief now bites: a board that wants attacking football loses
-/// patience with a manager who parks the bus, and keeps it with one who
-/// does not.
 #[test]
-fn a_style_clash_erodes_alignment_where_a_fit_does_not() {
+fn pressing_is_judged_across_comparable_games_and_never_by_the_shape_alone() {
     let mut ctx = Scenario::strong_ctx(8, 20);
-    ctx.main_tactic = Some(MatchTacticType::T451);
+    ctx.main_tactic = Some(MatchTacticType::T433);
 
     let mut clashing = ClubBoard::new();
     clashing.season_targets = Some(Scenario::targets(8, 13));
-    clashing.vision.playing_style = VisionPlayingStyle::AttackingFootball;
+    clashing.vision.playing_style = VisionPlayingStyle::HighPressing;
 
     let mut fitting = ClubBoard::new();
     fitting.season_targets = Some(Scenario::targets(8, 13));
-    fitting.vision.playing_style = VisionPlayingStyle::AttackingFootball;
+    fitting.vision.playing_style = VisionPlayingStyle::HighPressing;
     let mut fit_ctx = ctx.clone();
-    fit_ctx.main_tactic = Some(MatchTacticType::T343);
+    for _ in 0..4 {
+        clashing.style.record(None, StyleSample::default());
+        fitting.style.record(
+            None,
+            StyleSample {
+                high_regains: 0.25,
+                pressures: 55.0,
+                ..StyleSample::default()
+            },
+        );
+    }
 
     for _ in 0..6 {
         let mut result = BoardResult::new();
@@ -1185,10 +1192,18 @@ fn a_style_clash_erodes_alignment_where_a_fit_does_not() {
 
     assert!(
         clashing.relationship.style_alignment < fitting.relationship.style_alignment,
-        "a 4-5-1 under an attacking brief should cost alignment: {} vs {}",
+        "only sustained high recoveries and pressure should earn alignment: {} vs {}",
         clashing.relationship.style_alignment,
         fitting.relationship.style_alignment
     );
+    let before = fitting.latest_scores.strategy;
+    fit_ctx.main_tactic = Some(MatchTacticType::T451);
+    fitting.evaluate_performance(&fit_ctx, &mut BoardResult::new());
+    assert_eq!(fitting.latest_scores.strategy, before);
+    let before = fitting.relationship.style_alignment;
+    fit_ctx.manager_id = Some(27);
+    fitting.evaluate_performance(&fit_ctx, &mut BoardResult::new());
+    assert_eq!(fitting.relationship.style_alignment, before);
 }
 
 #[test]

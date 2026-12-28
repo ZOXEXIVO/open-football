@@ -8,6 +8,7 @@ mod league;
 mod names;
 pub mod national;
 pub mod players;
+mod profiles;
 pub mod staff;
 
 pub use club::*;

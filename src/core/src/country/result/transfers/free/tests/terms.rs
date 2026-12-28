@@ -127,6 +127,7 @@ impl TermsFixtures {
     /// pressure-widened band would have admitted him almost anywhere.
     fn candidate(player_id: u32, ability: u8, age: u8) -> FreeAgentCandidate<'static> {
         FreeAgentCandidate {
+            approved_destinations: &[],
             search: None,
             live_offers: Default::default(),
             experience: Default::default(),

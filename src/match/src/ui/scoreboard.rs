@@ -13,105 +13,94 @@ use glam::Vec2;
 pub struct Scoreboard;
 
 impl Scoreboard {
-    /// Where it sits. Top left, which is where a televised match puts it, and
-    /// clear of the transport bar along the bottom and the flight controls
-    /// above that.
-    const MARGIN: f32 = 12.0;
-    /// How tall the plate is. Its WIDTH is whatever the two names need — see
-    /// the module note on why nothing here is truncated.
-    const HEIGHT: f32 = 28.0;
-    const CORNER: f32 = 6.0;
-
-    /// The plate itself: white, and see-through enough that the match goes on
-    /// behind it rather than stopping at its edge.
-    const PANEL: Color = Color::srgba(1.0, 1.0, 1.0, 0.88);
-    /// What is printed on it. Near-black rather than black, which is what a
-    /// broadcast caption is set in and what keeps the plate from reading as a
-    /// hole punched in the picture.
+    const MARGIN: f32 = 12.;
+    const HEIGHT: f32 = 30.;
+    const STRIPE: f32 = 5.;
+    const PAD: f32 = 10.;
+    const PANEL: Color = Color::srgba(0.035, 0.075, 0.15, 0.94);
     const INK: Color = Plate::INK;
 
-    const NAME: f32 = 11.0;
-    const DIGITS: f32 = 16.0;
-    /// Room for two figures, because a match can finish 10-0 and a plate that
-    /// reflowed at the tenth goal would move the other club's name across the
-    /// screen.
-    const FIGURES: f32 = 17.0;
-    /// How far a name is kept from the end of the plate and from the figure
-    /// beside it.
-    const BREATH: f32 = 9.0;
-    /// The rule between the two figures, which is what makes them a score
-    /// rather than two numbers that happen to be next to each other.
-    const DASH: (f32, f32) = (8.0, 2.0);
-    const DASH_INK: Color = Color::srgb(0.545, 0.58, 0.62);
-
-    /// The goals either side had scored by `now`.
-    ///
-    /// A linear scan over the goal list, which is two or three entries and a
-    /// dozen at the very worst — the same scan [`Aftermath`] makes of the same
-    /// list, and for the same reason a cursor would be more code than the
-    /// thing it saved.
-    pub(super) fn draw(canvas: &mut Overlay, captions: &Captions, aftermath: &Aftermath) {
-        let name = Letter::new(Self::NAME, Captions::ink(Self::INK));
-        let digit = Letter::new(Self::DIGITS, name.ink);
+    pub(super) fn draw(
+        canvas: &mut Overlay,
+        captions: &Captions,
+        aftermath: &Aftermath,
+        clock_opacity: f32,
+    ) {
+        let name = Letter::new(12., Captions::ink(Color::WHITE));
+        let digit = Letter::new(17., Captions::ink(Self::INK));
         let mut clubs = [0.; 2];
-        let mut chips = [0.; 2];
-        for i in 0..2 {
+        // Reserve two figures per side so a goal never moves a club name.
+        let mut chip = 26_f32;
+        for i in [0, 1] {
             let club = &captions.sides[i].club;
             if !club.is_empty() {
-                clubs[i] = canvas.width(club, name).ceil() + 2. * Self::BREATH;
+                clubs[i] = canvas.width(club, name).ceil() + 2. * Self::PAD;
             }
-            chips[i] = (canvas.width(&captions.score[i], digit).ceil() + 8.).max(Self::FIGURES);
+            chip = chip.max(canvas.width(&captions.score[i], digit).ceil() + 6.);
         }
-        let separator = Self::DASH.0 + 10.;
-        let figures = chips[0] + chips[1] + separator;
-        let space = (canvas.size.x - 2. * Self::MARGIN - figures).max(0.);
-        let share = (space / (clubs[0] + clubs[1]).max(1.)).min(1.);
-        let width = (clubs[0] + clubs[1]) * share + figures;
-        let mut x = Self::MARGIN;
+        let score = 2. * chip + 10.;
+        let room = canvas.size.x - 2. * (Self::MARGIN + Self::STRIPE) - score;
+        let share = (room / (clubs[0] + clubs[1]).max(1.)).clamp(0., 1.);
+        let width = (clubs[0] + clubs[1]) * share + score;
+        let x = Self::MARGIN + Self::STRIPE;
         let y = Self::MARGIN;
+        let middle = x + clubs[0] * share;
         canvas.rect(
             Bounds::new(x, y, width, Self::HEIGHT),
             Captions::ink(Self::PANEL),
-            Self::CORNER,
+            0.,
+        );
+        canvas.rect(
+            Bounds::new(middle, y, score, Self::HEIGHT),
+            [0.97, 0.98, 1., 1.],
+            0.,
+        );
+        canvas.rect(
+            Bounds::new(middle + chip + 1., y + Self::HEIGHT * 0.5 - 1., 8., 2.),
+            [0.29, 0.36, 0.45, 1.],
+            1.,
         );
         for (i, side) in captions.sides.iter().enumerate() {
-            let w = clubs[i] * share;
-            let inset = Self::BREATH * share;
-            let left = if i == 0 { x } else { x + chips[i] };
-            canvas.fit(
-                Bounds::new(left + inset, y, w - 2. * inset, Self::HEIGHT),
-                &side.club,
-                name,
-            );
-            if i == 0 {
-                x += w;
-            }
-            let chip = Bounds::new(x, y + 2., chips[i], Self::HEIGHT - 4.);
-            let weight = aftermath.elation(i == 0);
+            let stripe = if i == 0 { Self::MARGIN } else { x + width };
             canvas.rect(
-                chip,
-                Captions::ink(side.shirt.with_alpha(weight.clamp(0., 1.))),
-                4.,
+                Bounds::new(stripe, y, Self::STRIPE, Self::HEIGHT),
+                Captions::ink(side.shirt),
+                0.,
             );
+            let left = if i == 0 { x } else { middle + score };
+            let area = Bounds::new(left, y, clubs[i] * share, Self::HEIGHT);
+            canvas.fit(area.inset(Self::PAD * share), &side.club, name);
+
+            let number = if i == 0 {
+                middle
+            } else {
+                middle + score - chip
+            };
+            let area = Bounds::new(number, y, chip, Self::HEIGHT);
+            let weight = aftermath.elation(i == 0);
+            canvas.rect(area, Captions::ink(side.shirt.with_alpha(weight)), 0.);
             let ink = Captions::ink(Self::mix(Self::INK, side.ink, weight));
-            canvas.label(chip, &captions.score[i], Letter { ink, ..digit });
-            if i == 0 {
-                x += chips[0];
-                canvas.rect(
-                    Bounds::new(
-                        x + 5.,
-                        y + (Self::HEIGHT - Self::DASH.1) * 0.5,
-                        Self::DASH.0,
-                        Self::DASH.1,
-                    ),
-                    Captions::ink(Self::DASH_INK),
-                    1.,
-                );
-                x += separator;
-            }
+            canvas.label(area, &captions.score[i], Letter { ink, ..digit });
+        }
+
+        // Move the running clock here as the playback controls fade.
+        // On a phone put it below the names so both clubs still fit.
+        if !captions.clock.is_empty() {
+            canvas.layer(clock_opacity, |canvas| {
+                let w = 88_f32.min((canvas.size.x - 2. * Self::MARGIN).max(1.));
+                let right = x + width + Self::STRIPE + 2.;
+                let area = if right + w + Self::MARGIN <= canvas.size.x {
+                    Bounds::new(right, y, w, Self::HEIGHT)
+                } else {
+                    Bounds::new(Self::MARGIN, y + Self::HEIGHT + 2., w, 23.)
+                };
+                canvas.rect(area, Captions::ink(Self::PANEL), 2.);
+                canvas.fit(area.inset(6.), &captions.clock, Letter::new(13., name.ink));
+            });
         }
     }
 
+    /// The goals each side had scored at the playhead.
     pub(super) fn tally(config: &ViewerConfig, now: f64) -> (u32, u32) {
         let mut score = (0, 0);
         for goal in &config.goals {
@@ -164,15 +153,8 @@ impl Scoreboard {
 /// The frozen stadium stays visible through it, which is what makes this read
 /// as a caption over the match rather than as a page that has replaced it.
 ///
-/// # The same plate the corner wears
-///
-/// White and see-through, with the names in near-black and each side's figure
-/// on a chip of its own kit — which is [`Scoreboard`]'s own arrangement at
-/// four times the size. That is the point: a viewer who has watched the corner
-/// all match already knows how to read this, and two pieces of furniture that
-/// said the same thing two different ways would be two things to learn rather
-/// than one. The kit is on the chip and nowhere else, so a club that plays in
-/// white gets an edge rather than a hole — see [`Self::PLATE_EDGE`].
+/// The full-time card uses the same home/away order and kit colours as
+/// the live score. Each chip has an edge for clubs that play in white.
 ///
 /// Keep the transport above the card so viewers can seek back into play.
 #[derive(Default)]
@@ -545,7 +527,7 @@ mod tests {
             let size = Vec2::new(w as f32, h as f32);
             canvas.begin(size, w, h);
             view.hold(0., &mut replay, true, &squad);
-            cards.over(&mut canvas, &config, &view, &squad, &replay);
+            cards.over(&mut canvas, &config, &view, &squad, &replay, 0.);
             assert!(canvas.boxes().count() > 500);
             assert!(canvas.boxes().all(|b| b.x >= 0.
                 && b.y >= 0.
@@ -565,7 +547,7 @@ mod tests {
             assert!(cards.sides[1].scorers[0].ends_with("(OG)"));
             canvas.begin(size, w, h);
             cards.under(&mut canvas, &config, &view, &squad, &mut replay, false);
-            cards.over(&mut canvas, &config, &view, &squad, &replay);
+            cards.over(&mut canvas, &config, &view, &squad, &replay, 0.);
             assert!(canvas.boxes().all(|b| b.x >= 0.
                 && b.y >= 0.
                 && b.x + b.w <= size.x + 0.01
@@ -575,7 +557,7 @@ mod tests {
             assert!(!cards.card.showing());
             assert_eq!(cards.score, ["0", "0"]);
             canvas.begin(size, w, h);
-            cards.over(&mut canvas, &config, &view, &squad, &replay);
+            cards.over(&mut canvas, &config, &view, &squad, &replay, 1.);
             assert!(canvas.boxes().all(|b| b.x >= 0. && b.x + b.w <= size.x));
             replay.playback.end_frame();
             replay.playback.playing = false;

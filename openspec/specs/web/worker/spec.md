@@ -29,11 +29,23 @@ The system SHALL report an explicit failure to the caller when there is no local
 - **THEN** dispatch returns the original batch back to the caller unprocessed so the caller can run it through its own fallback path
 
 ### Requirement: Failed remote work is retried and never lost
-The system SHALL guarantee that every match in a submitted batch eventually appears exactly once in the result set, even if one or more remote workers fail mid-batch.
+The coordinator SHALL return each submitted match exactly once despite worker failures. Before accepting a
+remote chunk it SHALL verify the count, order, match kind, fixture context and both teams in the lineups
+and score. League replies SHALL include match details and match the fixture and league IDs. Squad replies
+SHALL match the submitted indices. Deciding fixtures SHALL identify the advancing side.
 
 #### Scenario: A remote worker fails on its assigned chunk
 - **WHEN** a chunk of matches sent to a worker fails (connection error, error response, a timed-out reply, or a reply whose shape does not match what was requested)
 - **THEN** that worker is taken out of consideration for further work in the batch, and the chunk it was working on is returned to the front of the shared queue so a healthy worker retries it before any other queued work
+
+#### Scenario: A complete reply belongs to the wrong fixtures
+- **WHEN** a reply has the expected length but swaps two matches, refers to another edition or reverses the playing sides
+- **THEN** the coordinator rejects the whole chunk and retries the original fixtures with their original seeds
+- **AND** no results or replay data from the rejected reply are attached to the batch
+
+#### Scenario: A knockout result has no decision
+- **WHEN** a worker returns a deciding leg with a tied aggregate and no required shootout result
+- **THEN** the coordinator retries the chunk before publishing a winner
 
 #### Scenario: All capacity fails during a batch
 - **WHEN** every worker that could have processed a given match fails, or the task handling it terminates unexpectedly
@@ -74,6 +86,14 @@ The system SHALL periodically verify that idle, previously-ready workers are sti
 
 ### Requirement: A submitted batch produces exactly one outcome per submitted item, in order
 The system SHALL preserve a one-to-one correspondence between each item submitted in a batch and each outcome returned, matched by the item's position in the batch, regardless of how the batch was internally split or reordered during dispatch.
+
+#### Scenario: A late reply follows a local retry
+- **WHEN** a result has already filled its original position and a duplicate or an out-of-range position arrives
+- **THEN** the first accepted result stays in place and every other outstanding position still needs its own result
+
+#### Scenario: A seeded return leg travels through a worker
+- **WHEN** a worker receives a return leg with a prior score, venue, edition rules, execution seed, set-piece duties and player partnerships
+- **THEN** the fixture retains those inputs and the returned playing intervals, disciplinary events, aggregate, individual shootout kicks and advancing side agree with local execution of the same fixture
 
 #### Scenario: Mixed batch of match kinds
 - **WHEN** a batch contains a mix of match kinds (e.g. scheduled league/cup fixtures and standalone squad-vs-squad fixtures)

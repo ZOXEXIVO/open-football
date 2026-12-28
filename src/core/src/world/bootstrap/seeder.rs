@@ -100,7 +100,8 @@ impl SimulatorData {
                     }
                     let team_ids = WorldSeeder::team_ids_for_league(clubs, league.id);
                     if !team_ids.is_empty() {
-                        league.table = LeagueTable::new(&team_ids);
+                        league.table =
+                            LeagueTable::with_policy(&team_ids, league.table.tie_break.clone());
                     }
                 }
             });

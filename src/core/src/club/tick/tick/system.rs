@@ -50,6 +50,7 @@ pub trait ClubSystem: SystemMeta + Send + Sync {
 /// system that needs mutable club state receives it separately, so a context
 /// never becomes a second mutable view of the world.
 pub struct ClubTickContext<'gc> {
+    trace: bool,
     global: GlobalContext<'gc>,
     club_global: GlobalContext<'gc>,
     calendar: TickCalendar,
@@ -66,6 +67,7 @@ impl<'gc> ClubTickContext<'gc> {
         table: LeagueStanding,
     ) -> Self {
         Self {
+            trace: true,
             global,
             club_global,
             calendar,
@@ -123,6 +125,10 @@ impl<'gc> ClubTickContext<'gc> {
 }
 
 impl TickContext for ClubTickContext<'_> {
+    fn trace_systems(&self) -> bool {
+        self.trace
+    }
+
     fn calendar(&self) -> TickCalendar {
         self.calendar
     }
@@ -159,6 +165,8 @@ impl Club {
 
             if let Some(previous) = preserved {
                 next.promotion_until = previous.promotion_until;
+                next.races = previous.races;
+                next.project_credibility = self.board.project.credibility;
                 next = next
                     .with_league_position(
                         previous.league_position,
@@ -218,7 +226,13 @@ impl Club {
         board.league_tier = league_tier.max(1);
 
         self.add_board_finance_signals(&mut board, ctx, date);
-        self.add_board_league_distances(&mut board, league_pos, league_sz);
+        if let Some(club) = &ctx.club {
+            board.races = club.races;
+            board.matches_played = league_played;
+            board.distance_to_relegation = club.races.survival_distance.unwrap_or(i16::MAX);
+            board.distance_to_europe_or_playoff =
+                club.races.qualification_distance.unwrap_or(i16::MAX);
+        }
         self.add_board_supporter_mood(&mut board, league_pos, league_sz);
         board
     }
@@ -248,34 +262,19 @@ impl Club {
 
         // Derived finance signals for the board's component scoring.
         board.profit_loss_12m = board.trailing_annual_income - board.trailing_annual_outcome;
-        let debt = (-board.balance).max(0) as f64;
+        let debt = (-board.balance).max(0) as f64 + self.finance.outstanding_transfer_debt() as f64;
         let revenue = board.trailing_annual_income.max(1) as f64;
         board.debt_ratio = (debt / revenue) as f32;
     }
 
-    fn add_board_league_distances(&self, board: &mut BoardContext, league_pos: u8, league_sz: u8) {
-        // League-position-relative distances (top-tier conventions: bottom
-        // 3 relegate, top ~5 reach Europe / a playoff spot).
-        if league_sz > 0 && league_pos > 0 {
-            let relegation_edge = league_sz.saturating_sub(3);
-            board.distance_to_relegation = relegation_edge as i16 - league_pos as i16 + 1;
-            let europe_edge: u8 = 5.min(league_sz);
-            board.distance_to_europe_or_playoff = league_pos as i16 - europe_edge as i16;
-        }
-    }
-
     fn add_board_supporter_mood(&self, board: &mut BoardContext, league_pos: u8, league_sz: u8) {
-        // Attendance demand + supporter mood from recent form and standing.
+        // Sporting mood can change quickly. Gate demand is observed separately.
         let win_ratio = self
             .teams
             .main()
             .map(|team| team.match_history.recent_wins_ratio(5))
             .unwrap_or(0.5);
-        board.attendance_ratio = self.facilities.dynamic_attendance_multiplier(
-            win_ratio,
-            league_pos as u16,
-            league_sz as u16,
-        );
+        board.attendance_ratio = board.demand.occupancy + board.demand.excess;
         let standing = if league_sz > 0 && league_pos > 0 {
             1.0 - (league_pos as f32 / league_sz as f32)
         } else {
@@ -290,13 +289,18 @@ pub struct ClubTick;
 
 impl ClubTick {
     pub fn run(club: &mut Club, ctx: GlobalContext<'_>) -> ClubResult {
-        Self::run_with_trace(club, ctx).0
+        Self::execute(club, ctx, false).0
     }
 
     /// Same tick, with the diagnostic trace returned to the caller. Game
     /// logic uses [`Self::run`]; tests and diagnostics use this.
     pub fn run_with_trace(club: &mut Club, ctx: GlobalContext<'_>) -> (ClubResult, SystemTrace) {
-        let tick = ClubTickContext::prepare(club, ctx);
+        Self::execute(club, ctx, true)
+    }
+
+    fn execute(club: &mut Club, ctx: GlobalContext<'_>, trace: bool) -> (ClubResult, SystemTrace) {
+        let mut tick = ClubTickContext::prepare(club, ctx);
+        tick.trace = trace;
         let mut result = ClubTickResult::new(club.id);
         let trace = ClubSchedule::standard().run(club, &tick, &mut result);
         (result.finish(club), trace)
@@ -603,20 +607,9 @@ impl ClubSystem for SeasonResetSystem {
         club.board.budget_moves.on_new_season();
         club.recompute_budgets();
 
-        Self::reset_players_for_pre_season(club);
+        // Preseason is a finance boundary. Players retain all work, medical
+        // restrictions, suspensions and existing international commitments.
         SystemOutcome::new(0, 1)
-    }
-}
-
-impl SeasonResetSystem {
-    /// A new season opens. Every player reports to pre-season; what that does
-    /// to him is his own business.
-    fn reset_players_for_pre_season(club: &mut Club) {
-        for team in club.teams.teams.iter_mut() {
-            for player in team.players.players.iter_mut() {
-                player.on_pre_season();
-            }
-        }
     }
 }
 

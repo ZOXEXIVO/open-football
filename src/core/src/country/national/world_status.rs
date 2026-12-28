@@ -5,6 +5,7 @@
 //! can't reach them without breaking borrows.
 
 use super::NationalTeam;
+use crate::NationalSelectionPolicy;
 use crate::club::player::mind::objective::Measure;
 use crate::club::player::mind::observation::CareerComparison;
 use crate::club::player::mind::{ActorRef, EpisodeKind};
@@ -17,7 +18,7 @@ use crate::{
 use chrono::NaiveDate;
 use rayon::iter::ParallelIterator;
 use rayon::prelude::IntoParallelRefMutIterator;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 impl NationalTeam {
     /// Every squad member's id across the world, read through `squad`.
@@ -39,7 +40,7 @@ impl NationalTeam {
     /// Run `visit` for every club player in the world, in parallel by
     /// country. `club_id` travels with the player because the memory
     /// episode needs somewhere to file the moment.
-    fn for_each_world_player(
+    pub(crate) fn for_each_world_player(
         continents: &mut [Continent],
         visit: impl Fn(&mut Player, u32) + Sync + Send,
     ) {
@@ -64,11 +65,39 @@ impl NationalTeam {
     /// pride. Keeping events here (not in the per-country call-up)
     /// means each player only sees one event per cycle even if their
     /// nation has already been processed before their club's continent.
+    #[cfg(test)]
     pub(crate) fn apply_callup_statuses_across_world(
         continents: &mut [Continent],
         date: NaiveDate,
     ) {
+        let ids = continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .map(|c| c.id)
+            .collect();
+        Self::apply_senior_callups(continents, date, &ids);
+    }
+
+    pub(crate) fn apply_senior_callups(
+        continents: &mut [Continent],
+        date: NaiveDate,
+        nations: &FxHashSet<u32>,
+    ) {
         let called_up = Self::squad_ids(continents, |country| &country.national_team.squad);
+        let mut counts = FxHashMap::default();
+        for player in continents
+            .iter()
+            .flat_map(|c| &c.countries)
+            .flat_map(|c| &c.clubs)
+            .flat_map(|c| c.teams.iter())
+            .flat_map(|t| t.players.iter())
+        {
+            if called_up.contains(&player.id) {
+                *counts
+                    .entry((player.country_id, player.position().position_group()))
+                    .or_insert(0_u8) += 1;
+            }
+        }
         let selected: FxHashSet<_> = continents
             .iter()
             .flat_map(|c| &c.countries)
@@ -77,8 +106,28 @@ impl NationalTeam {
             .collect();
 
         Self::for_each_world_player(continents, |player, club_id| {
+            if !nations.contains(&player.country_id) {
+                return;
+            }
             let is_called_up = called_up.contains(&player.id);
             let was_in = player.statuses.has(PlayerStatusType::Int);
+            let eligible = !player.retired
+                && !player.international_retired
+                && !player.player_attributes.is_injured
+                && player.player_attributes.condition
+                    >= NationalSelectionPolicy::senior().min_condition()
+                && selected.contains(&player.country_id);
+            if is_called_up || eligible {
+                let peers = counts
+                    .get(&(player.country_id, player.position().position_group()))
+                    .copied()
+                    .unwrap_or_default();
+                player.mind.career.international.selection_decision(
+                    date,
+                    is_called_up,
+                    peers.saturating_sub(u8::from(is_called_up)),
+                );
+            }
 
             if is_called_up {
                 player.statuses.add(date, PlayerStatusType::Int);
@@ -90,8 +139,7 @@ impl NationalTeam {
                     player.statuses.remove(PlayerStatusType::Int);
                 }
                 let dropped = player.player_attributes.international_apps > 0
-                    && !player.player_attributes.is_injured
-                    && selected.contains(&player.country_id)
+                    && eligible
                     && player.mind.career.international.overlooked(date);
                 if was_in || dropped {
                     Self::record_drop(player, date, club_id);
@@ -199,13 +247,17 @@ impl NationalTeam {
     /// flag — important because senior and U21 windows overlap. Happiness
     /// events are intentionally omitted for the first pass (the senior
     /// pass owns the national-team morale events).
-    pub(crate) fn apply_u21_callup_statuses_across_world(
+    pub(crate) fn apply_u21_callups(
         continents: &mut [Continent],
         date: NaiveDate,
+        nations: &FxHashSet<u32>,
     ) {
         let called_up = Self::squad_ids(continents, |country| &country.u21_national_team.squad);
 
         Self::for_each_world_player(continents, |player, _| {
+            if !nations.contains(&player.country_id) {
+                return;
+            }
             let is_called_up = called_up.contains(&player.id);
             let was_in = player.statuses.has(PlayerStatusType::IntU21);
             if is_called_up && !was_in {
@@ -219,6 +271,7 @@ impl NationalTeam {
     /// World-wide release of `PlayerStatusType::IntU21` for U21-selected
     /// players. Removes only the U21 status — a player who is also a
     /// senior international keeps their `Int` flag untouched.
+    #[cfg(test)]
     pub(crate) fn release_u21_callup_statuses_across_world(continents: &mut [Continent]) {
         let released_ids = Self::squad_ids(continents, |country| &country.u21_national_team.squad);
 
@@ -230,6 +283,7 @@ impl NationalTeam {
     }
 
     /// World-wide variant of `release_callup_statuses_across_continent`.
+    #[cfg(test)]
     pub(crate) fn release_callup_statuses_across_world(continents: &mut [Continent]) {
         let released_ids = Self::squad_ids(continents, |country| &country.national_team.squad);
 

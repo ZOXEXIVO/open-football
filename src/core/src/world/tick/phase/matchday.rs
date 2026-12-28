@@ -10,7 +10,7 @@ use crate::transfers::market::knowledge::PlacementReachIndex;
 use crate::transfers::pipeline::PlayerSummary;
 use crate::transfers::scouting::ScoutingPass;
 use crate::transfers::view::world::{WorldPool, WorldPoolIndex};
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::world::tick::CountryPhase;
 use crate::world::tick::CountryWorkers;
@@ -88,36 +88,40 @@ impl MatchdayPhase {
     pub fn run<'gc>(data: &mut SimulatorData, ctx: &GlobalContext<'gc>) -> MatchdayOutcome<'gc> {
         let panicks_before = ContinentPanicMetrics::total();
 
-        let phase = PerformanceProfiler::phase_scope("A0_world_snapshots", 0);
+        let phase = SimulationProfiler::phase_scope("Build world snapshots", 0);
         let today = data.date.date();
         let window_open_somewhere = data.is_transfer_window_open_anywhere(today);
-        PerformanceProfiler::phase("A0_seller_fees", 1, || {
+        SimulationProfiler::phase("Decide seller fees", 1, || {
             NegotiationPass::decide_seller_fees(data, today)
         });
         if CareerComparison::enabled() {
-            PerformanceProfiler::phase("A0_loan_market", 1, || data.snapshot_loan_market(today));
+            SimulationProfiler::phase("Snapshot the loan market", 1, || {
+                data.snapshot_loan_market(today)
+            });
         }
-        PerformanceProfiler::phase("A0_job_board", 1, || JobBoard::stage(data, today));
-        PerformanceProfiler::phase("A0_scout_tips", 1, || data.share_scout_tips(today));
-        let world_pool = PerformanceProfiler::phase("A0_player_pool", 1, || {
+        SimulationProfiler::phase("Update the job board", 1, || JobBoard::stage(data, today));
+        SimulationProfiler::phase("Share scouting tips", 1, || data.share_scout_tips(today));
+        let world_pool = SimulationProfiler::phase("Build the world player pool", 1, || {
             Self::world_player_pool(data, today, window_open_somewhere)
         });
-        let world_index = PerformanceProfiler::phase("A0_market_index", 1, || {
+        let world_index = SimulationProfiler::phase("Build the market index", 1, || {
             WorldPoolIndex::build(&world_pool).with_market(data)
         });
         if let Some(market) = WorldPool::new(&world_pool, &world_index).development {
-            PerformanceProfiler::phase("A0_loan_incentives", 1, || {
+            SimulationProfiler::phase("Reconcile loan incentives", 1, || {
                 market.reconcile_incentives(data)
             });
             // Scout appointments and agreed loan searches continue even
             // when the last permanent transfer window has closed.
             LoanPipeline::review_placements(data, market, today);
         }
-        let free_agents = PerformanceProfiler::phase("A0_free_agents", 1, || {
+        let free_agents = SimulationProfiler::phase("Snapshot free agents", 1, || {
             GlobalFreeAgentPool::snapshot(data, today)
         });
         let placement_reach = if window_open_somewhere {
-            PerformanceProfiler::phase("A0_placement_reach", 1, || data.collect_placement_reach())
+            SimulationProfiler::phase("Collect loan placement options", 1, || {
+                data.collect_placement_reach()
+            })
         } else {
             PlacementReachIndex::default()
         };
@@ -127,7 +131,7 @@ impl MatchdayPhase {
         // and never change; only the facts around them do, so this is the
         // whole of the refresh and it runs twice a year.
         if SimulatorData::is_nationality_reseed_day(today) {
-            PerformanceProfiler::phase("A0_market_map", 1, || data.rebuild_market_map());
+            SimulationProfiler::phase("Rebuild the market map", 1, || data.rebuild_market_map());
         }
         drop(phase);
 
@@ -147,7 +151,7 @@ impl MatchdayPhase {
             placement_reach: &placement_reach,
         };
 
-        let phase = PerformanceProfiler::phase_scope("A1_build", 0);
+        let phase = SimulationProfiler::phase_scope("Prepare matchday", 0);
         let builds: Vec<Option<ContinentBuildOutput<'gc>>> = data
             .continents
             .par_iter_mut()
@@ -166,10 +170,10 @@ impl MatchdayPhase {
         PhaseObserver::notify("matchday_build", data);
         let mut matchday = WorldMatchdayResult::from_builds(builds);
 
-        let phase = PerformanceProfiler::phase_scope("A2_process", 0);
+        let phase = SimulationProfiler::phase_scope("Process matchday", 0);
         matchday.process(&mut data.continents, world);
         drop(phase);
-        PerformanceProfiler::phase("A3_release_indexes", 0, || {
+        SimulationProfiler::phase("Release matchday indexes", 0, || {
             drop((placement_reach, world_index))
         });
 

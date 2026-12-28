@@ -98,6 +98,16 @@ impl<'a> Demonstration<'a> {
 
 pub(super) struct SharedPractice;
 impl SharedPractice {
+    fn group_coach(result: &PlayerTrainingResult) -> Option<u32> {
+        if result
+            .agreed_coaching
+            .is_some_and(|(_, delivered)| delivered)
+        {
+            return None;
+        }
+        Some(result.report.as_ref()?.coach)
+    }
+
     pub(super) fn observe(
         team: &Team,
         session: &TrainingSession,
@@ -114,15 +124,22 @@ impl SharedPractice {
         let examples: Vec<_> = participants
             .iter()
             .zip(results.iter())
-            .filter_map(|(p, r)| Demonstration::observed(p, r, craft, day))
+            .filter_map(|(p, r)| {
+                let coach = Self::group_coach(r)?;
+                Some((coach, Demonstration::observed(p, r, craft, day)?))
+            })
             .collect();
         if examples.is_empty() {
             return;
         }
         for (learner, result) in participants.iter().zip(results) {
+            let Some(coach) = Self::group_coach(result) else {
+                continue;
+            };
             result.example = examples
                 .iter()
-                .filter_map(|e| e.impression(learner, team, day))
+                .filter(|(other, _)| *other == coach)
+                .filter_map(|(_, e)| e.impression(learner, team, day))
                 .max_by(|a, b| {
                     (a.help, a.salience, a.standard)
                         .cmp(&(b.help, b.salience, b.standard))

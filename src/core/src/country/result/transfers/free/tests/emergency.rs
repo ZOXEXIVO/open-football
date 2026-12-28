@@ -170,6 +170,7 @@ impl EmergencyFillFixtures {
     ) -> FreeAgentCandidate<'static> {
         let code = if same_country { "en" } else { "ar" };
         FreeAgentCandidate {
+            approved_destinations: &[],
             search: None,
             live_offers: Default::default(),
             experience: Default::default(),
@@ -1301,6 +1302,7 @@ impl CrossRegionFixtures {
             search: None,
             live_offers: Default::default(),
             experience: Default::default(),
+            approved_destinations: &[],
             arrival: FreeArrivalFixture::observed(player_id, group, ability, age, 0),
             player_id,
             player_name: format!("Cand{player_id}").into(),
@@ -2064,6 +2066,7 @@ impl DepthPipelineFixtures {
     ) -> GlobalFreeAgentSummary {
         let code = if same_country { "en" } else { "ar" };
         GlobalFreeAgentSummary {
+            approved_destinations: Vec::new(),
             search: None,
             live_offers: Vec::new(),
             experience: Default::default(),

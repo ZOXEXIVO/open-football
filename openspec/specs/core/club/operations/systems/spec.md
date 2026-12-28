@@ -24,7 +24,7 @@ single adapter.
 #### Scenario: An operations system is removed or disabled
 
 - **WHEN** an operations system is removed from or disabled in the schedule
-- **THEN** the remaining systems still run in their declared order and the trace reports which systems were skipped
+- **THEN** the remaining systems still run in their declared order and any trace lists only those that ran
 
 ### Requirement: The board's day is a schedule of named systems
 
@@ -48,7 +48,9 @@ these responsibilities SHALL be implemented inline in a single board tick.
 The academy's tick SHALL be composed from distinct systems for the per-prospect
 player pass, pathway review, academy training, intake, minimum-player top-up,
 and club-side promotion and release. The per-prospect pass SHALL reuse the
-shared player schedule with natural development disabled.
+shared player schedule with natural development disabled for that pass. The
+weekly academy training system SHALL apply the due development period before
+recording the prospect's training work.
 
 #### Scenario: An intake morning
 
@@ -178,16 +180,19 @@ and shapes so country, league, web, database and test callers compile unchanged.
 
 ### Requirement: Operations system execution is observable
 
-The schedule SHALL produce a trace of system identity, cadence, execution order,
-elapsed time and decision or state-change counts for the operations systems.
-The trace SHALL be diagnostic only and SHALL NOT affect simulation outcomes.
+When tracing is enabled, the schedule SHALL report the identity, cadence,
+execution order, elapsed time and decision or state-change counts of the
+operations systems that ran. Board, academy and finance schedules SHALL omit
+per-system timing and reports in an ordinary simulation and collect them when
+simulation profiling is enabled. Tracing SHALL NOT affect simulation outcomes.
 
 #### Scenario: A season-start trace lists the due systems
 
-- **WHEN** a season-start tick completes
+- **WHEN** a season-start tick completes with tracing enabled
 - **THEN** the trace lists the season-start systems in the order they ran alongside the daily ones
 
 #### Scenario: Tracing does not change the result
 
 - **WHEN** the same tick is run with tracing enabled and disabled
 - **THEN** the resulting club state is identical
+- **AND** a system that is due still applies its decisions even when no report is collected

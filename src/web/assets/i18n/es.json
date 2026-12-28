@@ -1,4 +1,9 @@
 {
+  "league_phase": "Fase de liga",
+  "goals_for": "A favor",
+  "goals_against": "En contra",
+  "aggregate": "Global",
+  "penalties": "Penaltis",
   "skill_movement_since": "Las flechas indican cambios desde el {date} de al menos 0,10 puntos o un cambio en la nota visible.",
   "skill_increased": "Ha subido",
   "skill_decreased": "Ha bajado",

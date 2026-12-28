@@ -1,5 +1,6 @@
 use super::edition::{TeamPressRun, TransferSplit};
 use super::{WeeklyDugout, WeeklyLoanWatch, WeeklyMarket};
+use crate::club::board::Rivalries;
 use crate::club::news::PlayerStanding;
 use crate::club::news::sightings::WeeklyScoutVisits;
 use crate::club::news::{
@@ -62,7 +63,7 @@ impl ClubPressRun {
         let rivals = if week.iter().any(|results| !results.is_empty())
             || fixtures.iter().any(Option::is_some)
         {
-            Self::rival_team_ids(club, country)
+            Self::rival_team_ids(club, country, week_end)
         } else {
             FxHashSet::default()
         };
@@ -298,10 +299,10 @@ impl ClubPressRun {
 
     /// Rival clubs resolved down to the team ids a match report actually
     /// carries, so a derby is recognised from the opponent alone.
-    fn rival_team_ids(club: &Club, country: &Country) -> FxHashSet<u32> {
+    fn rival_team_ids(club: &Club, country: &Country, date: NaiveDate) -> FxHashSet<u32> {
         let mut ids = FxHashSet::default();
-        for rival_club_id in &club.rivals {
-            if let Some(rival) = country.clubs.iter().find(|c| c.id == *rival_club_id) {
+        for rival in &country.clubs {
+            if club.id != rival.id && Rivalries::between(club, rival, date) >= 0.6 {
                 for team in rival.teams.teams.iter() {
                     ids.insert(team.id);
                 }

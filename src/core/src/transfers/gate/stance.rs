@@ -352,6 +352,7 @@ impl PlayerStanceBuilder {
             language_profile: summary.language_profile,
             buyer_is_favourite: false,
             buyer_sentiment: 0.0,
+            ambitions: Default::default(),
             seller_continent_id: summary.continent_id,
             seller_country_id: summary.country_id,
             seller_region,
@@ -425,6 +426,10 @@ impl OfferViewBuilder {
             .find(|c| c.id == offer.buyer_club_id)
             .and_then(|c| c.teams.main());
         if let Some(team) = team {
+            let coach = team.staffs.head_coach();
+            if let Some(record) = coach.dossiers.get(player).filter(|r| !r.open) {
+                offer.reunion = record.reunion_stance();
+            }
             offer.settling_support =
                 Self::support_at(country, team, player, stance.language_profile, terms, map);
         }
@@ -581,6 +586,7 @@ impl OfferViewBuilder {
             deadline_urgency: 0.0,
             release_clause_triggered: false,
             returning_to_seller: 0.0,
+            reunion: 0.0,
             band_offered: stance.band_at(buyer_reputation),
             buyer_standing: buyer_reputation,
         }

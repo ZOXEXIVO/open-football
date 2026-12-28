@@ -153,6 +153,34 @@ fn own_goal_row(label: &str) -> usize {
 }
 
 #[test]
+fn each_cross_behind_has_exactly_one_exit_attributed_to_its_last_touch() {
+    for defender in [true, false] {
+        let (mut field, context) = kickoff();
+        cross(&mut field, &context, Some(CrossType::WhippedNearPost));
+        if defender {
+            let closer = outfielder(&field, PlayerSide::Right, 0);
+            touch(
+                &mut field,
+                &context,
+                closer,
+                Some(TouchKind::Block),
+                false,
+                0.4,
+            );
+        }
+        behind(&mut field, &context);
+        let t = &field.ball.delivery_tally;
+        assert_eq!(t.corners.iter().sum::<u32>(), u32::from(defender));
+        assert_eq!(t.goal_kicks, u32::from(!defender));
+        assert_eq!(t.throw_ins.iter().flatten().sum::<u32>(), 0);
+        let end = t.end[DeliveryCensus::OPEN_PLAY][CrossType::WhippedNearPost.diag_index()];
+        assert_eq!(end[DeliveryCensus::BEHIND_CORNER], u32::from(defender));
+        assert_eq!(end[DeliveryCensus::BEHIND_GOAL_KICK], u32::from(!defender));
+        assert_eq!(end.iter().sum::<u32>(), 1);
+    }
+}
+
+#[test]
 fn a_cross_blocked_behind_is_booked_as_a_block_and_a_cross_sourced_corner() {
     let (mut field, context) = kickoff();
     cross(&mut field, &context, Some(CrossType::WhippedNearPost));

@@ -1,264 +1,218 @@
 use super::{ContinentResult, ContinentalCompetitionResults};
+use crate::club::team::reputation::{Achievement, AchievementType};
+use crate::competitions::rules::FootballRules;
+use crate::competitions::{ParticipantId, RoundId};
 use crate::continent::Continent;
 use crate::continent::{
-    CompetitionTier, ContinentalCompetitions, ContinentalMatchResult, ContinentalMatchday,
-    ContinentalQualification, EuropeanLeague, EuropeanLeagueProfile,
+    CompetitionStage, CompetitionTier, ContinentalCompetitions, ContinentalMatchResult,
+    ContinentalMatchday, ContinentalQualification, EuropeanLeague, EuropeanLeagueProfile,
 };
-use crate::league::League;
+use crate::continent::{ContinentalAllocation, ContinentalEntry, ContinentalRankings, FieldAccess};
 use crate::league::LeagueResult;
 use crate::league::simulation::matchday::MatchdayCommitments;
 use crate::r#match::{Match, MatchResult};
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::{Club, Country, MatchRuntime, SimulationResult};
-use chrono::{Datelike, NaiveDate};
+use chrono::{Datelike, Duration, NaiveDate};
 use log::debug;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
+use std::sync::Arc;
 
-/// One draw day's qualified fields: which competition is drawing and the
-/// clubs it takes.
-struct DrawPlan {
-    cl_clubs: Vec<u32>,
-    el_clubs: Vec<u32>,
-    conf_clubs: Vec<u32>,
-    copa_clubs: Vec<u32>,
-    which: u8,
-}
+/// A draw is separate from the preceding qualifying fixtures. A successful
+/// main-stage draw commits both the admitted field and the payment trigger.
+struct DrawPlan;
 
 impl DrawPlan {
-    fn for_date(continent: &Continent, date: NaiveDate) -> Option<Self> {
-        let is_europe = continent.is_europe();
-        let is_south_america = continent.is_south_america();
-
-        let countries = ContinentalQualification::ranked_countries(continent);
-        let already_drawn = continent
-            .continental_competitions
-            .drawn_this_season(date.year() as u16);
-
-        match (date.month(), date.day()) {
-            (8, 15) if is_europe => {
-                let cl = ContinentResult::collect_qualified_clubs(
-                    &countries,
-                    &CompetitionTier::ChampionsLeague,
-                    &already_drawn,
-                );
-                if cl.is_empty() {
-                    return None;
-                }
-                Some(DrawPlan {
-                    cl_clubs: cl,
-                    el_clubs: Vec::new(),
-                    conf_clubs: Vec::new(),
-                    copa_clubs: Vec::new(),
-                    which: 0,
-                })
+    fn open(
+        continent: &mut Continent,
+        rules: &FootballRules,
+        date: NaiveDate,
+    ) -> Option<ContinentalAllocation> {
+        let year = date.year() as u16;
+        if let Some(record) = continent.continental_rankings.allocations.last()
+            && record.year == year
+        {
+            if record
+                .fields
+                .iter()
+                .all(|f| f.deferred.is_some() || !f.confirmed.is_empty())
+            {
+                return None;
             }
-            (8, 16) if is_south_america => {
-                let copa = ContinentResult::collect_qualified_clubs(
-                    &countries,
-                    &CompetitionTier::CopaLibertadores,
-                    &already_drawn,
-                );
-                if copa.is_empty() {
-                    return None;
-                }
-                Some(DrawPlan {
-                    cl_clubs: Vec::new(),
-                    el_clubs: Vec::new(),
-                    conf_clubs: Vec::new(),
-                    copa_clubs: copa,
-                    which: 3,
-                })
-            }
-            (8, 20) if is_europe => {
-                let el = ContinentResult::collect_qualified_clubs(
-                    &countries,
-                    &CompetitionTier::EuropaLeague,
-                    &already_drawn,
-                );
-                if el.is_empty() {
-                    return None;
-                }
-                Some(DrawPlan {
-                    cl_clubs: Vec::new(),
-                    el_clubs: el,
-                    conf_clubs: Vec::new(),
-                    copa_clubs: Vec::new(),
-                    which: 1,
-                })
-            }
-            (8, 25) if is_europe => {
-                let conf = ContinentResult::collect_qualified_clubs(
-                    &countries,
-                    &CompetitionTier::ConferenceLeague,
-                    &already_drawn,
-                );
-                if conf.is_empty() {
-                    return None;
-                }
-                Some(DrawPlan {
-                    cl_clubs: Vec::new(),
-                    el_clubs: Vec::new(),
-                    conf_clubs: conf,
-                    copa_clubs: Vec::new(),
-                    which: 2,
-                })
-            }
-            _ => None,
+            return continent.continental_rankings.allocations.pop();
         }
+        let first = ContinentalQualification::tiers(continent)
+            .iter()
+            .map(|tier| FieldAccess::new(tier.clone(), year, rules).draw_on)
+            .min()?;
+        if date < first - Duration::days(42) {
+            return None;
+        }
+        // Wait for this source campaign's certification if a late fixture
+        // or a pending decision still holds the domestic table open.
+        if continent
+            .countries
+            .iter()
+            .flat_map(ContinentalQualification::top_flights)
+            .any(|l| {
+                let Some(first_game) = l.schedule.tours.first().and_then(|t| t.items.first())
+                else {
+                    return false;
+                };
+                let calendar = l.settings.season_calendar();
+                let source = calendar.season_of(first_game.date.date()).opening_year as u16;
+                calendar.playing_window(source).1 < first
+                    && l.last_settlement
+                        .as_ref()
+                        .is_none_or(|s| s.opening_year != source)
+                    && l.final_table.is_none()
+            })
+        {
+            return None;
+        }
+        ContinentResult::update_continental_rankings(continent);
+        continent.continental_rankings.publish_order();
+        ContinentalAllocation::freeze(continent, rules, date)
     }
 
-    fn conduct(&self, continent: &mut Continent, date: NaiveDate) {
-        match self.which {
-            0 => {
-                debug!(
-                    "Champions League draw: {} qualified clubs",
-                    self.cl_clubs.len()
-                );
-                continent
-                    .continental_competitions
-                    .champions_league
-                    .conduct_draw(&self.cl_clubs, &continent.continental_rankings, date);
-            }
-            1 => {
-                debug!(
-                    "Europa League draw: {} qualified clubs",
-                    self.el_clubs.len()
-                );
-                continent
-                    .continental_competitions
-                    .europa_league
-                    .conduct_draw(&self.el_clubs, &continent.continental_rankings, date);
-            }
-            2 => {
-                debug!(
-                    "Conference League draw: {} qualified clubs",
-                    self.conf_clubs.len()
-                );
-                continent
-                    .continental_competitions
-                    .conference_league
-                    .conduct_draw(&self.conf_clubs, &continent.continental_rankings, date);
-            }
-            3 => {
-                debug!(
-                    "Copa Libertadores draw: {} qualified clubs",
-                    self.copa_clubs.len()
-                );
-                continent
-                    .continental_competitions
-                    .copa_libertadores
-                    .conduct_draw(&self.copa_clubs, &continent.continental_rankings, date);
-            }
-            _ => {}
+    fn advance<P: EuropeanLeagueProfile>(
+        field: &mut FieldAccess,
+        league: &mut EuropeanLeague<P>,
+        rankings: &ContinentalRankings,
+        associations: &FxHashMap<u32, u32>,
+        date: NaiveDate,
+    ) -> bool {
+        if field.deferred.is_some() || !field.confirmed.is_empty() {
+            return false;
         }
-    }
-
-    fn distribute_bonuses(&self, result: &ContinentResult, data: &mut SimulatorData) {
-        let clubs_for_bonus: Vec<(Vec<u32>, CompetitionTier)> = match self.which {
-            0 => vec![(self.cl_clubs.clone(), CompetitionTier::ChampionsLeague)],
-            1 => vec![(self.el_clubs.clone(), CompetitionTier::EuropaLeague)],
-            2 => vec![(self.conf_clubs.clone(), CompetitionTier::ConferenceLeague)],
-            3 => vec![(self.copa_clubs.clone(), CompetitionTier::CopaLibertadores)],
-            _ => vec![],
+        let year = field.draw_on.year() as u16;
+        if year > league.season_year {
+            if !league.participating_clubs.is_empty() && league.final_result().is_none() {
+                return false;
+            }
+            league.start_qualifying(year);
+            league.profile_version = field.version;
+            league.rules = field.rules;
+        }
+        if league.season_year != year || !league.participating_clubs.is_empty() {
+            return false;
+        }
+        league
+            .matches
+            .extend(field.progress(date, &league.qualifying_winners));
+        if date < field.draw_on || !field.ready() {
+            return false;
+        }
+        let entrants = field.entrants();
+        let before = league.matches.len();
+        let accepted = if field.league_phase {
+            league.conduct_league_draw(&entrants, associations, rankings, date)
+        } else {
+            league.conduct_draw(&entrants, rankings, date)
         };
-        for (club_ids, tier) in clubs_for_bonus {
-            result.distribute_competition_tier_rewards(&club_ids, tier, data);
+        if !accepted {
+            field.deferred = Some(
+                league
+                    .draw_error
+                    .clone()
+                    .unwrap_or_else(|| format!("Rejected {:?} draw for {year}", field.tier)),
+            );
+            return false;
         }
+        if league.matches.len() == before || league.matches[before..].iter().any(|m| m.date <= date)
+        {
+            league.matches.truncate(before);
+            league.participating_clubs.clear();
+            league.groups.clear();
+            league.current_stage = CompetitionStage::Qualifying;
+            league.draw_error = Some(format!(
+                "{:?} {year} cannot schedule a complete stage after {date}",
+                field.tier
+            ));
+            field.deferred.clone_from(&league.draw_error);
+            return false;
+        }
+        field.confirmed.clone_from(&league.participating_clubs);
+        true
+    }
+
+    fn conduct(
+        edition: &mut ContinentalAllocation,
+        continent: &mut Continent,
+        date: NaiveDate,
+    ) -> Vec<(CompetitionTier, Vec<u32>, bool)> {
+        let mut payments = Vec::new();
+        let cups = &mut continent.continental_competitions;
+        let ranks = &continent.continental_rankings;
+        for index in 0..edition.fields.len() {
+            let (earlier, later) = edition.fields.split_at_mut(index);
+            let field = &mut later[0];
+            if field.deferred.is_some() || !field.confirmed.is_empty() {
+                continue;
+            }
+            if !field.started {
+                let mut exits = &[][..];
+                if let Some(feeder) = &field.feeder {
+                    let Some(source) = earlier.iter().find(|f| &f.tier == feeder) else {
+                        continue;
+                    };
+                    if !source.ready() && source.deferred.is_none() {
+                        continue;
+                    }
+                    exits = &source.eliminated;
+                }
+                field.enter(exits);
+            }
+            let associations = &edition.associations;
+            let accepted = match field.tier {
+                CompetitionTier::ChampionsLeague => {
+                    Self::advance(field, &mut cups.champions_league, ranks, associations, date)
+                }
+                CompetitionTier::EuropaLeague => {
+                    Self::advance(field, &mut cups.europa_league, ranks, associations, date)
+                }
+                CompetitionTier::ConferenceLeague => Self::advance(
+                    field,
+                    &mut cups.conference_league,
+                    ranks,
+                    associations,
+                    date,
+                ),
+                CompetitionTier::CopaLibertadores => Self::advance(
+                    field,
+                    &mut cups.copa_libertadores,
+                    ranks,
+                    associations,
+                    date,
+                ),
+            };
+            if accepted {
+                payments.push((
+                    field.tier.clone(),
+                    field.confirmed.clone(),
+                    field.league_phase,
+                ));
+            }
+        }
+        payments
     }
 }
 
 impl ContinentResult {
-    pub(crate) fn is_competition_draw_period(&self, date: NaiveDate) -> bool {
-        // Champions League draw: August 15 (Europe)
-        (date.month() == 8 && date.day() == 15) ||
-            // Copa Libertadores draw: August 16 (South America)
-            (date.month() == 8 && date.day() == 16) ||
-            // Europa League draw: August 20 (Europe)
-            (date.month() == 8 && date.day() == 20) ||
-            // Conference League draw: August 25 (Europe)
-            (date.month() == 8 && date.day() == 25) ||
-            // Knockout stage draws in December
-            (date.month() == 12 && date.day() == 15)
-    }
-
     pub(crate) fn conduct_competition_draws(&self, data: &mut SimulatorData, date: NaiveDate) {
-        let continent_id = self.get_continent_id();
-
-        // Collect qualified clubs while holding immutable borrow, then drop it.
-        // Draws are continent-scoped: UEFA competitions only run in Europe and
-        // Copa Libertadores only runs in South America, so a shared draw date
-        // never fires the wrong competition on the wrong continent.
-        let Some(plan) = data
-            .continent(continent_id)
-            .and_then(|continent| DrawPlan::for_date(continent, date))
-        else {
+        let rules = Arc::clone(&data.football_rules);
+        let Some(continent) = data.continent_mut(self.get_continent_id()) else {
             return;
         };
-
-        if let Some(continent) = data.continent_mut(continent_id) {
-            plan.conduct(continent, date);
+        let Some(mut allocation) = DrawPlan::open(continent, &rules, date) else {
+            return;
+        };
+        let payments = DrawPlan::conduct(&mut allocation, continent, date);
+        continent.continental_rankings.allocations.push(allocation);
+        for (tier, clubs, league_phase) in payments {
+            self.distribute_competition_tier_rewards(&clubs, tier, league_phase, data);
         }
-
-        // Distribute one-time participation bonus at draw time (not every match day)
-        plan.distribute_bonuses(self, data);
-    }
-
-    /// Check if a country's top league actually played matches (not just an empty table).
-    /// Countries with disabled leagues have clubs but no league activity.
-    fn league_has_played(league: &League) -> bool {
-        league.table.rows.iter().any(|r| r.played > 0)
-    }
-
-    /// The clubs a league table sends to `tier`. A club already drawn into
-    /// another of the season's competitions is passed over and its place
-    /// goes to the next club down, so a side that moved between two August
-    /// draws is never in two competitions.
-    fn collect_qualified_clubs(
-        countries: &[&Country],
-        tier: &CompetitionTier,
-        already_drawn: &FxHashSet<u32>,
-    ) -> Vec<u32> {
-        let cap = ContinentalQualification::field_cap(tier).unwrap_or(usize::MAX);
-        let mut qualified = Vec::new();
-
-        for (rank, country) in countries.iter().enumerate() {
-            let Some(league) = ContinentalQualification::qualifying_league(country) else {
-                continue;
-            };
-            if !Self::league_has_played(league) {
-                continue;
-            }
-            let Some((skip, take)) = ContinentalQualification::band(tier, rank) else {
-                continue;
-            };
-
-            let band = league
-                .table
-                .rows
-                .iter()
-                .skip(skip)
-                .filter(|row| row.team_id != 0)
-                .filter_map(|row| country.clubs.iter().find(|c| c.teams.contains(row.team_id)))
-                .filter(|club| !already_drawn.contains(&club.id))
-                .take(take);
-            for club in band {
-                if !qualified.contains(&club.id) {
-                    qualified.push(club.id);
-                }
-            }
-        }
-
-        qualified.truncate(cap);
-
-        debug!(
-            "{:?} qualification: {} clubs from {} countries",
-            tier,
-            qualified.len(),
-            countries.len()
-        );
-
-        qualified
     }
 
     pub(crate) fn simulate_continental_competitions(
@@ -268,6 +222,7 @@ impl ContinentResult {
     ) -> Option<ContinentalCompetitionResults> {
         let continent_id = self.get_continent_id();
 
+        let rules = data.football_rules.clone();
         let continent = data.continent_mut(continent_id)?;
         let mut results = ContinentalCompetitionResults::new();
 
@@ -282,7 +237,7 @@ impl ContinentResult {
         // then the continent plays all of them in one dispatch: a Thursday
         // with two competitions costs one match's length, not two.
         let competitions = &mut continent.continental_competitions;
-        competitions.register_matchday(&mut continent.countries, date, &commitments);
+        competitions.register_matchday(&mut continent.countries, date, &commitments, &rules);
         let clubs_map = Self::get_clubs_map(&continent.countries);
         let mut days =
             Self::prepare_continental_matchdays(competitions, &clubs_map, date, &commitments);
@@ -291,7 +246,7 @@ impl ContinentResult {
         let mut played = if batch.is_empty() {
             Vec::new()
         } else {
-            PerformanceProfiler::stage("drain_continental_dispatch", 2, || {
+            SimulationProfiler::stage("Dispatch continental fixtures", 2, || {
                 MatchRuntime::engine_pool().play(batch)
             })
         }
@@ -485,12 +440,39 @@ impl ContinentResult {
     ) -> Vec<ContinentalMatchResult> {
         results
             .iter()
-            .map(|r| ContinentalMatchResult {
-                home_team: r.home_team_id,
-                away_team: r.away_team_id,
-                home_score: r.score.home_team.get(),
-                away_score: r.score.away_team.get(),
-                competition: competition.clone(),
+            .filter_map(|r| {
+                let fixture = r.details.as_ref()?.fixture?;
+                let id = fixture.identity?;
+                let (
+                    ParticipantId::Club {
+                        club_id: home_team,
+                        team_id: home_id,
+                    },
+                    ParticipantId::Club {
+                        club_id: away_team,
+                        team_id: away_id,
+                    },
+                ) = (id.home, id.away)
+                else {
+                    return None;
+                };
+                let final_winner = match id.round {
+                    RoundId::Knockout(6) => match r.details.as_ref()?.advancing_team()? {
+                        team if team == home_id => Some(home_team),
+                        team if team == away_id => Some(away_team),
+                        _ => return None,
+                    },
+                    _ => None,
+                };
+                Some(ContinentalMatchResult {
+                    fixture: id,
+                    final_winner,
+                    home_team,
+                    away_team,
+                    home_score: r.score.home_team.get(),
+                    away_score: r.score.away_team.get(),
+                    competition: competition.clone(),
+                })
             })
             .collect()
     }
@@ -503,43 +485,48 @@ impl ContinentResult {
     ) {
         debug!("Processing continental competition results");
 
-        // Process Champions League results
-        if let Some(cl_results) = comp_results.champions_league_results {
-            for match_result in cl_results {
-                self.process_single_match(match_result, data, result);
-            }
-        }
-
-        // Process Europa League results
-        if let Some(el_results) = comp_results.europa_league_results {
-            for match_result in el_results {
-                self.process_single_match(match_result, data, result);
-            }
-        }
-
-        // Process Conference League results
-        if let Some(conf_results) = comp_results.conference_league_results {
-            for match_result in conf_results {
-                self.process_single_match(match_result, data, result);
-            }
-        }
-
-        // Process Copa Libertadores results
-        if let Some(copa_results) = comp_results.copa_libertadores_results {
-            for match_result in copa_results {
-                self.process_single_match(match_result, data, result);
-            }
-        }
-
-        // Process real match results through the stat pipeline (player stats routing)
-        // and store in global match store so match detail pages can find them
+        let mut payments = [
+            comp_results.champions_league_results,
+            comp_results.europa_league_results,
+            comp_results.conference_league_results,
+            comp_results.copa_libertadores_results,
+        ]
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|r| (r.fixture, r))
+        .collect::<FxHashMap<_, _>>();
         let today = data.date.date();
         for mut match_result in comp_results.match_results {
+            let Some(id) = match_result
+                .details
+                .as_ref()
+                .and_then(|r| r.fixture?.identity)
+            else {
+                continue;
+            };
+            let Some(payment) = payments.remove(&id) else {
+                continue;
+            };
+            let Some(continent) = data.continent_mut(self.get_continent_id()) else {
+                break;
+            };
+            if !continent
+                .continental_competitions
+                .settled_fixtures
+                .insert(id)
+            {
+                continue;
+            }
+            if !matches!(id.round, RoundId::Qualifying { .. }) {
+                self.process_single_match(payment, data, result);
+            }
             LeagueResult::process_cup_match(&mut match_result, data);
             data.match_store
                 .push(match_result.copy_without_data_positions(), today);
             result.match_results.push(match_result);
         }
+        self.settle_finals(data);
     }
 
     fn process_single_match(
@@ -577,8 +564,10 @@ impl ContinentResult {
                 (match_result.away_score, match_result.home_score)
             };
 
-            let won = goals_for > goals_against;
-            let drawn = goals_for == goals_against;
+            let won = match_result
+                .final_winner
+                .map_or(goals_for > goals_against, |id| id == club_id);
+            let drawn = match_result.final_winner.is_none() && goals_for == goals_against;
 
             // Update finances with match revenue — categorised as
             // continental prize money so the finance page and audits can
@@ -598,9 +587,6 @@ impl ContinentResult {
 
             // Update club reputation based on result
             self.update_club_reputation(club, match_result, won, drawn);
-
-            // Update player morale and form based on result
-            self.update_players_after_match(club, won, drawn);
 
             debug!("Club {} stats updated: revenue +{}", club_id, match_revenue);
         }
@@ -650,19 +636,9 @@ impl ContinentResult {
             -2
         };
 
-        debug!(
-            "Club {} reputation change: {:+}",
-            club.id, reputation_change
-        );
-    }
-
-    fn update_players_after_match(&self, club: &mut Club, won: bool, _drawn: bool) {
-        let _morale_change = if won { 5 } else { -3 };
-
-        for team in &mut club.teams.teams {
-            for _player in &mut team.players.players {
-                // Morale change (would need morale field in Player)
-            }
+        if let Some(team) = club.teams.main_mut() {
+            team.reputation.world =
+                (i32::from(team.reputation.world) + reputation_change).clamp(0, 10000) as u16;
         }
     }
 
@@ -670,8 +646,10 @@ impl ContinentResult {
         &self,
         participating_clubs: &[u32],
         tier: CompetitionTier,
+        league_phase: bool,
         data: &mut SimulatorData,
     ) {
+        let date = data.date.date();
         let participation_bonus = match tier {
             CompetitionTier::ChampionsLeague => 15_640_000.0,
             CompetitionTier::EuropaLeague => 3_630_000.0,
@@ -684,12 +662,32 @@ impl ContinentResult {
                 club.finance
                     .balance
                     .push_income_continental_prize(participation_bonus as i64);
+                Self::confirm_entry(club, &tier, league_phase, date);
 
                 debug!(
                     "Club {} received participation bonus: {:.2}M",
                     club_id,
                     participation_bonus / 1_000_000.0
                 );
+            }
+        }
+    }
+
+    fn confirm_entry(club: &mut Club, tier: &CompetitionTier, league_phase: bool, date: NaiveDate) {
+        let entry = ContinentalEntry {
+            club: club.id,
+            year: date.year() as u16,
+            tier: tier.clone(),
+            league_phase,
+        };
+        if let Some(team) = club.teams.main_mut() {
+            team.reputation.process_achievement(Achievement::new(
+                AchievementType::ContinentalQualification,
+                date,
+                5,
+            ));
+            for player in team.players.iter_mut() {
+                player.on_confirmed_entry(&entry, date);
             }
         }
     }
@@ -706,47 +704,224 @@ impl ContinentResult {
 #[cfg(test)]
 mod qualification_tests {
     use super::*;
+    use crate::continent::DomesticSource;
+    use crate::continent::{EntryRoute, Nomination};
     use crate::country::country::fixture_calendar_tests::country_with_first_teams;
     use crate::league::LeagueTableRow;
+    use rustc_hash::FxHashSet;
+
+    #[test]
+    fn a_brazilian_group_place_fires_only_the_libertadores_event() {
+        use crate::HappinessEventType;
+        let mut country = country_with_first_teams(1);
+        country.code = "br".into();
+        let club = &mut country.clubs[0];
+        let day = NaiveDate::from_ymd_opt(2026, 8, 16).unwrap();
+        ContinentResult::confirm_entry(club, &CompetitionTier::CopaLibertadores, false, day);
+        let player = club.teams.main().unwrap().players.iter().next().unwrap();
+        let events = &player.happiness.recent_events;
+        assert!(
+            events
+                .iter()
+                .all(|e| e.event_type != HappinessEventType::QualifiedForEurope)
+        );
+        let entry = events
+            .iter()
+            .find(|e| e.event_type == HappinessEventType::QualifiedForLibertadores)
+            .unwrap()
+            .context
+            .as_ref()
+            .unwrap()
+            .continental_entry
+            .as_deref()
+            .unwrap();
+        assert_eq!(entry.tier, CompetitionTier::CopaLibertadores);
+        assert_eq!(
+            (entry.club, entry.year, entry.league_phase),
+            (club.id, 2026, false)
+        );
+    }
+
+    fn legacy_entry(count: u32) -> ContinentalAllocation {
+        let mut field = FieldAccess::new(
+            CompetitionTier::ChampionsLeague,
+            2023,
+            &FootballRules::default(),
+        );
+        field.nominations = (1..=count)
+            .map(|id| Nomination {
+                club: id,
+                route: EntryRoute::League(1),
+            })
+            .collect();
+        ContinentalAllocation {
+            year: 2023,
+            sources: Vec::new(),
+            associations: (1..=count).map(|id| (id, id)).collect(),
+            fields: vec![field],
+        }
+    }
+
+    #[test]
+    fn fifty_two_nominations_need_twenty_qualifying_exits_before_thirty_two_payments() {
+        let mut allocation = legacy_entry(52);
+        let mut europe = Continent::new(1, "Europe".into(), vec![], vec![]);
+        let date = NaiveDate::from_ymd_opt(2023, 8, 2).unwrap();
+        assert!(DrawPlan::conduct(&mut allocation, &mut europe, date).is_empty());
+        let cl = &europe.continental_competitions.champions_league;
+        assert_eq!(cl.matches.len(), 20);
+        assert!(cl.participating_clubs.is_empty());
+        let results: Vec<_> = cl
+            .matches
+            .iter()
+            .map(|m| (m.away_team, m.home_team))
+            .collect();
+        let due = allocation.fields[0].draw_on;
+        europe
+            .continental_competitions
+            .champions_league
+            .qualifying_winners
+            .extend_from_slice(&results[..19]);
+        assert!(DrawPlan::conduct(&mut allocation, &mut europe, due).is_empty());
+        europe
+            .continental_competitions
+            .champions_league
+            .qualifying_winners
+            .push(results[19]);
+        let paid = DrawPlan::conduct(&mut allocation, &mut europe, due + Duration::days(1));
+        assert_eq!(paid.len(), 1);
+        assert_eq!(paid[0].1.len(), 32);
+        assert!(
+            results
+                .iter()
+                .all(|(winner, loser)| paid[0].1.contains(winner) && !paid[0].1.contains(loser))
+        );
+        assert_eq!(
+            europe
+                .continental_competitions
+                .champions_league
+                .matches
+                .len(),
+            116
+        );
+        assert!(
+            DrawPlan::conduct(&mut allocation, &mut europe, due + Duration::days(2)).is_empty()
+        );
+    }
+
+    #[test]
+    fn no_partial_draw_or_payout_when_the_field_is_incomplete() {
+        let mut allocation = legacy_entry(31);
+        let mut europe = Continent::new(1, "Europe".into(), vec![], vec![]);
+        let date = allocation.fields[0].draw_on;
+        assert!(DrawPlan::conduct(&mut allocation, &mut europe, date).is_empty());
+        assert!(allocation.fields[0].deferred.is_some());
+        assert!(
+            europe
+                .continental_competitions
+                .champions_league
+                .participating_clubs
+                .is_empty()
+        );
+        assert!(
+            europe
+                .continental_competitions
+                .champions_league
+                .matches
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn the_cup_winner_keeps_the_higher_route_and_the_next_club_steps_in() {
+        let source = DomesticSource {
+            association: 1,
+            source_year: 2022,
+            league_ids: vec![1],
+            clubs: (1..=10).collect(),
+            cup: Some(3),
+            preliminary: false,
+        };
+        let mut cl = FieldAccess::new(
+            CompetitionTier::ChampionsLeague,
+            2023,
+            &FootballRules::default(),
+        );
+        let mut el = FieldAccess::new(
+            CompetitionTier::EuropaLeague,
+            2023,
+            &FootballRules::default(),
+        );
+        let mut taken = FxHashSet::default();
+        cl.domestic(0, &source, &mut taken);
+        el.domestic(0, &source, &mut taken);
+        assert_eq!(
+            cl.nominations.iter().map(|n| n.club).collect::<Vec<_>>(),
+            [1, 2, 3, 4]
+        );
+        assert_eq!(
+            el.nominations.iter().map(|n| n.club).collect::<Vec<_>>(),
+            [5, 6, 7]
+        );
+    }
+
+    #[test]
+    fn an_empty_opening_table_never_creates_a_champion_or_direct_place() {
+        let country = country_with_first_teams(10);
+        let date = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
+        let source = DomesticSource::freeze(&country, date).unwrap();
+        assert!(source.preliminary && source.cup.is_none());
+        let mut field = FieldAccess::new(
+            CompetitionTier::ChampionsLeague,
+            2026,
+            &FootballRules::default(),
+        );
+        field.domestic(0, &source, &mut FxHashSet::default());
+        assert_eq!(field.nominations.len(), 4);
+        assert!(
+            field
+                .nominations
+                .iter()
+                .all(|n| n.route == EntryRoute::Preliminary)
+        );
+        field.enter(&[]);
+        assert!(field.direct.is_empty() && field.deferred.is_some());
+    }
 
     #[test]
     fn a_club_already_in_europe_passes_its_conference_place_down_the_table() {
         // The continent's top-ranked country: its Conference League place
         // is eighth. Clubs finish in id order, club n*100 in place n.
         let mut country = country_with_first_teams(10);
-        country.leagues.leagues[0].table.rows = (1..=10u32)
-            .map(|n| LeagueTableRow {
-                team_id: n * 10,
-                played: 3,
-                win: 0,
-                draft: 0,
-                lost: 0,
-                goal_scored: 0,
-                goal_concerned: 0,
-                points: (30 - n) as u8,
-                points_deduction: 0,
-            })
-            .collect();
-        let countries = vec![&country];
-
-        let fresh = ContinentResult::collect_qualified_clubs(
-            &countries,
-            &CompetitionTier::ConferenceLeague,
-            &FxHashSet::default(),
+        country.leagues.leagues[0].final_table = Some(
+            (1..=10u32)
+                .map(|n| LeagueTableRow {
+                    team_id: n * 10,
+                    played: 3,
+                    win: 0,
+                    draft: 0,
+                    lost: 0,
+                    goal_scored: 0,
+                    goal_concerned: 0,
+                    points: (30 - n) as u8,
+                    points_deduction: 0,
+                })
+                .collect(),
         );
-        assert_eq!(
-            fresh,
-            vec![800],
-            "eighth place goes to the Conference League"
-        );
-
-        // Club 800 was seventh on Europa League draw day and is already in.
-        let in_europe: FxHashSet<u32> = [800].into_iter().collect();
-        let passed_down = ContinentResult::collect_qualified_clubs(
-            &countries,
-            &CompetitionTier::ConferenceLeague,
-            &in_europe,
-        );
-        assert_eq!(passed_down, vec![900], "the place passes to ninth");
+        let date = NaiveDate::from_ymd_opt(2026, 8, 15).unwrap();
+        let source = DomesticSource::freeze(&country, date).unwrap();
+        // August reset cannot affect this edition's next two draws.
+        country.leagues.leagues[0].final_table = None;
+        country.leagues.leagues[0].table.rows.clear();
+        for (excluded, expected) in [(0, 800), (800, 900)] {
+            let mut field = FieldAccess::new(
+                CompetitionTier::ConferenceLeague,
+                2026,
+                &FootballRules::default(),
+            );
+            let mut claimed: FxHashSet<_> = [excluded].into_iter().collect();
+            field.domestic(0, &source, &mut claimed);
+            assert_eq!(field.nominations[0].club, expected);
+        }
     }
 }

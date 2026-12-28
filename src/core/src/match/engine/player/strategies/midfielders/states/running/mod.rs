@@ -1759,34 +1759,19 @@ impl MidfielderRunningState {
             // bar. Anti-oscillation is a safety net for a player who has
             // stopped deciding; it is not a place to keep a second,
             // worse copy of the shot model.
-            // Last resort: pass to any nearby teammate ahead of the ball (toward opponent goal)
-            let player_pos = ctx.player.position;
-            let goal_pos = ctx.player().opponent_goal_position();
-            let to_goal = (goal_pos - player_pos).normalize();
-            if let Some(target_teammate) = ctx.players().teammates().nearby(200.0).find(|t| {
-                let to_teammate = (t.position - player_pos).normalize();
-                to_teammate.dot(&to_goal) > 0.0 // Teammate is ahead (toward opponent goal)
-            }) {
+            if let Some((id, ahead)) = Self::release_outlet(ctx) {
+                let reason = if ahead {
+                    "MID_RUNNING_ANTI_OSCILLATION_FALLBACK"
+                } else {
+                    "MID_RUNNING_ANTI_OSCILLATION_FALLBACK_ANY"
+                };
                 return Some(StateChangeResult::with_midfielder_state_and_event(
                     MidfielderRead::released(ctx),
                     Event::PlayerEvent(PlayerEvent::PassTo(
                         PassingEventContext::builder()
                             .with_from_player_id(ctx.player.id)
-                            .with_to_player_id(target_teammate.id)
-                            .with_reason("MID_RUNNING_ANTI_OSCILLATION_FALLBACK")
-                            .build(ctx),
-                    )),
-                ));
-            }
-            // Absolute last resort: pass to any nearby teammate (even backward)
-            if let Some(target_teammate) = ctx.players().teammates().nearby(200.0).next() {
-                return Some(StateChangeResult::with_midfielder_state_and_event(
-                    MidfielderRead::released(ctx),
-                    Event::PlayerEvent(PlayerEvent::PassTo(
-                        PassingEventContext::builder()
-                            .with_from_player_id(ctx.player.id)
-                            .with_to_player_id(target_teammate.id)
-                            .with_reason("MID_RUNNING_ANTI_OSCILLATION_FALLBACK_ANY")
+                            .with_to_player_id(id)
+                            .with_reason(reason)
                             .build(ctx),
                     )),
                 ));
@@ -1795,6 +1780,22 @@ impl MidfielderRunningState {
 
         OnBallDiag::record(Exit::NoDecision);
         None
+    }
+
+    /// Once the release clock expires, choose the least exposed nearby
+    /// onside outlet. Prefer progress when two lanes are equally safe.
+    pub(crate) fn release_outlet(ctx: &StateProcessingContext) -> Option<(u32, bool)> {
+        let side = ctx.player.side?;
+        ctx.players()
+            .teammates()
+            .nearby(200.0)
+            .filter(|t| ctx.player().passing().looks_onside(t))
+            .map(|t| {
+                let progress = (t.position.x - ctx.player.position.x) * side.forward_dir_x();
+                (t.id, ctx.player().lane_risk(t.id), progress)
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)))
+            .map(|(id, _, progress)| (id, progress > 0.0))
     }
 
     /// A midfielder can wait for an opening when the way ahead is blocked.

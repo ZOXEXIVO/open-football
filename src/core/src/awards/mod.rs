@@ -9,6 +9,7 @@
 //! the same per-league weekly aggregates, so they are built once and
 //! passed around rather than recomputed per tick.
 
+pub(crate) mod annual;
 pub(crate) mod cache;
 mod monthly;
 mod season;

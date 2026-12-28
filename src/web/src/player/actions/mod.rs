@@ -1674,8 +1674,26 @@ mod tests {
                     .is_empty()
             );
         }
+        assert_eq!(
+            PlayerEditor::loan(&mut sim, 1, TransferFixture::BORROWER, Some(8)),
+            StatusCode::BAD_REQUEST
+        );
+        let refused = sim.player(1).unwrap();
+        assert_eq!(refused.contract.as_ref().unwrap().expiration, original);
+        assert!(refused.contract_loan.is_none());
         for (seasons, expected_year) in [(None, 2027), (Some(0), 2027), (Some(8), 2031)] {
             let mut world = sim.clone();
+            // The five-season ceiling is only reachable with a separate
+            // parent contract covering the whole requested spell.
+            if expected_year == 2031 {
+                world
+                    .player_mut(1)
+                    .unwrap()
+                    .contract
+                    .as_mut()
+                    .unwrap()
+                    .expiration = NaiveDate::from_ymd_opt(2031, 6, 30).unwrap();
+            }
             assert_eq!(
                 PlayerEditor::loan(&mut world, 1, TransferFixture::BORROWER, seasons),
                 StatusCode::OK

@@ -13,6 +13,7 @@ pub enum AssuranceSource {
     #[default]
     Unspecified,
     SquadRole,
+    Agreement(super::duties::Duty),
     PrivateTalk,
     SignedPledge {
         opening: u32,

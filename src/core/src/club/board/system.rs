@@ -72,6 +72,11 @@ impl<'gc> BoardTickContext<'gc> {
 }
 
 impl TickContext for BoardTickContext<'_> {
+    // The simulation consumes the result and discards the system reports.
+    fn trace_systems(&self) -> bool {
+        cfg!(feature = "profile-simulation")
+    }
+
     fn calendar(&self) -> TickCalendar {
         self.calendar
     }
@@ -207,14 +212,26 @@ impl BoardSystem for BoardTargetsBootstrapSystem {
         ctx: &BoardTickContext<'_>,
         _out: &mut BoardResult,
     ) -> SystemOutcome {
-        if board.season_targets.is_some() {
-            return SystemOutcome::unchanged();
-        }
         let Some(board_ctx) = ctx.board() else {
             return SystemOutcome::unchanged();
         };
-        board.calculate_season_targets(board_ctx);
-        SystemOutcome::new(0, 1)
+        let bootstrap = board.season_targets.is_none();
+        if bootstrap {
+            board.calculate_season_targets(board_ctx);
+        }
+        if let Some(targets) = &board.season_targets {
+            board.project.observe(
+                board_ctx,
+                targets,
+                board.vision.youth_focus,
+                board.vision.long_term_goal,
+            );
+        }
+        if bootstrap {
+            SystemOutcome::new(0, 1)
+        } else {
+            SystemOutcome::unchanged()
+        }
     }
 }
 

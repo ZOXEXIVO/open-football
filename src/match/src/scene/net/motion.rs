@@ -1,6 +1,6 @@
 //! Read impacts and sustained pressure from contiguous replay evidence.
 //! The recording owns the ball path. Only the net responds to the shot.
-use super::{Contact, Field, Football, NetPanel, Netting, Vec3};
+use super::{Contact, Field, Football, GoalCrossing, NetPanel, Netting, Vec3};
 use crate::recording::loader::Recording;
 use crate::recording::replay::Track;
 
@@ -141,8 +141,12 @@ impl Motion {
         if let (Some(drawn), Some(&(now, last))) = (drawn, samples.last())
             && last.x * side > 0.
         {
+            let mut crossing = GoalCrossing::default();
             let mut touching = false;
             for (i, &(_, ball)) in samples.iter().enumerate() {
+                if crossing.missed(ball) {
+                    continue;
+                }
                 let centre = Self::centre(ball, ball, side, touching);
                 let contacts = panels
                     .each_ref()
@@ -175,9 +179,8 @@ impl Motion {
         }
     }
 
-    /// The recorder can carry a captured ball past a post as the side
-    /// bags out. Only a continuous, already touching path may follow it.
-    /// No lateral allowance can start a strike or change the score or audio.
+    /// Only an existing contact can stretch the sides past the posts
+    /// or lift the roof above the bar. A miss cannot start a strike.
     fn centre(recorded: Vec3, drawn: Vec3, side: f32, touching: bool) -> Option<Vec3> {
         let depth = recorded.x * side - Field::HALF_LENGTH;
         if depth <= 0. {
@@ -187,8 +190,8 @@ impl Motion {
             (touching
                 && depth < Field::NET_DEPTH + Netting::GIVE_BACK
                 && recorded.z.abs() < Field::PHYSICS_GOAL_HALF_WIDTH + Netting::GIVE_SIDE
-                && recorded.y < Netting::roof_ceiling(depth))
-            .then(|| Football::centre(drawn))
+                && recorded.y < Field::PHYSICS_GOAL_HEIGHT + Netting::GIVE_SIDE)
+                .then(|| Football::centre(drawn))
         })
     }
 }
@@ -242,12 +245,65 @@ mod tests {
     }
 
     #[test]
+    fn a_miss_cannot_enter_through_the_roof_or_side() {
+        for side in [-1., 1.] {
+            let (mut net, _) = Net::new(side);
+            let at = |depth: f32, height, across| {
+                Vec3::new(side * (Field::HALF_LENGTH + depth), height, across)
+            };
+            for path in [
+                [
+                    (0., at(-0.2, 2.8, 0.)),
+                    (30., at(0.4, 2.66, 0.)),
+                    (90., at(1.6, 2.33, 0.)),
+                    (120., at(2.2, 2.12, 0.)),
+                ],
+                [
+                    (0., at(-0.1125, 0., -3.925)),
+                    (30., at(0.4375, 0., -3.825)),
+                    (90., at(1.5125, 0., -3.625)),
+                    (120., at(2.05, 0., -3.525)),
+                ],
+            ] {
+                for i in 1..path.len() {
+                    assert_eq!(net.update(Some(path[i].1), &path[..=i]), [false; 4]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_ball_already_inside_can_lift_the_roof() {
+        for side in [-1., 1.] {
+            let (mut net, _) = Net::new(side);
+            let bar = Field::PHYSICS_GOAL_HEIGHT;
+            let at =
+                |depth: f32, height| Vec3::new(side * (Field::HALF_LENGTH + depth), height, 0.);
+            let high = at(0.9, bar + 0.12);
+            let miss = [(0., at(-0.2, bar + 0.06)), (40., high)];
+            assert_eq!(net.update(Some(high), &miss), [false; 4]);
+            let hit = [
+                (0., at(-0.2, bar - 0.4)),
+                (20., at(0.35, bar - 0.15)),
+                (40., high),
+            ];
+            assert!(net.update(Some(high), &hit)[3]);
+            assert!(net.motion.load[3].is_some());
+            assert_eq!(net.motion.strikes.len(), 1);
+        }
+    }
+
+    #[test]
     fn normal_speed_and_panel_tension_limit_the_impulse() {
         let (mut net, _) = Net::new(1.);
         for (face, dir, point) in [
             (0, Vec3::X, Vec3::new(54.4, 0.42, 0.)),
             (2, Vec3::Z, Vec3::new(53.5, 0.42, 3.625)),
-            (3, Vec3::Y, Vec3::new(53.5, 1.56, 0.)),
+            (
+                3,
+                Vec3::Y,
+                Vec3::new(53.5, Field::PHYSICS_GOAL_HEIGHT - 0.2, 0.),
+            ),
         ] {
             let mut hit = |duration: f64| {
                 net.update(Some(point), &[(0., point - dir * 0.6), (duration, point)]);

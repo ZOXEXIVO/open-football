@@ -210,7 +210,7 @@ impl ClubSystem for TreasuryCostSystem {
         _out: &mut ClubTickResult,
     ) -> SystemOutcome {
         let facts = TreasuryFacts::read(club, ctx);
-        club.charge_monthly_costs(facts.has_main_team, facts.reputation_score);
+        club.charge_monthly_costs(facts.has_main_team, facts.reputation_score, ctx.date());
         SystemOutcome::new(0, 1)
     }
 }

@@ -26,7 +26,7 @@ use std::cmp::Reverse;
 #[cfg(test)]
 mod audit;
 
-#[cfg(any(test, feature = "profile-census"))]
+#[cfg(any(test, feature = "player-census"))]
 mod trace;
 
 mod role_ages;
@@ -4585,6 +4585,7 @@ mod odb_hydration_tests {
             leagues: vec![],
             clubs: vec![],
             national_competitions: vec![],
+            football_rules: Default::default(),
             names_by_country: vec![],
             history_club_names: HashMap::new(),
             players_odb: None,

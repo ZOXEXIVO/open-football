@@ -198,9 +198,8 @@ impl FocusRing {
     /// 1.13 m across — the ring has to read as drawn AROUND him rather than as
     /// a second shadow.
     pub(super) const RADIUS: f32 = 0.82;
-    /// …and how thick the band is. Seen from a rig 18 m up and 80 m back the
-    /// circle is foreshortened to a sliver, so this is wider than it would need
-    /// to be from overhead.
+    /// Allow for foreshortening when the gantry sees the distant half
+    /// of the ring at a shallow angle.
     pub(super) const BAND: f32 = 0.16;
     /// Clear of the turf, of the paint at 0.012 and of the contact shadows at
     /// 0.018.

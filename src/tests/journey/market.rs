@@ -1,6 +1,7 @@
 use super::{Report, SimulatorData};
 use chrono::{Datelike, NaiveDate, Weekday};
 use simulator_core::Club;
+use simulator_core::transfers::TransferType;
 use simulator_core::transfers::deal::TransferNegotiation;
 use simulator_core::transfers::deal::future::{LoanPurchase, PurchaseId, PurchaseState};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -89,6 +90,9 @@ impl Report {
             self.lead_outcomes(world, day);
         }
         for country in world.continents.iter().flat_map(|area| &area.countries) {
+            for league in &country.leagues.leagues {
+                self.survey.settled_league(league, day);
+            }
             let market = &country.transfer_market;
             for n in market.negotiations.values() {
                 if let Some(deal) = n.after_loan.as_deref() {
@@ -103,6 +107,21 @@ impl Report {
             let start = if *stored <= history.len() { *stored } else { 0 };
             *stored = history.len();
             for record in &history[start..] {
+                let route = match record.transfer_type {
+                    TransferType::Loan(_) => "loan",
+                    TransferType::Free if record.to_club_id == 0 => "released",
+                    TransferType::Free => "free",
+                    TransferType::Permanent => "permanent",
+                };
+                self.survey
+                    .sample("transfer_fee", route, record.fee.amount.round() as i64);
+                if record.origin_country_id != 0 && record.to_club_id != 0 {
+                    self.survey.rate(
+                        "cross_border_transfers",
+                        route,
+                        record.origin_country_id != country.id,
+                    );
+                }
                 self.paths.transfer(record);
                 self.event(
                     record.transfer_date,
@@ -121,6 +140,7 @@ impl Report {
                 );
             }
             for club in &country.clubs {
+                self.survey.club(club, day.weekday() == Weekday::Mon);
                 if day.weekday() == Weekday::Mon {
                     self.leads(club, day);
                 }

@@ -67,6 +67,16 @@ impl StaffCollection {
             .or_else(|| self.find_by_position(StaffPosition::AssistantManager))
     }
 
+    /// Same fallback as `find_scouts` for callers that need only availability.
+    pub(crate) fn has_scout(&self) -> bool {
+        self.iter().any(|staff| {
+            matches!(
+                staff.contract.as_ref().map(|c| &c.position),
+                Some(StaffPosition::Scout | StaffPosition::ChiefScout | StaffPosition::Manager)
+            )
+        })
+    }
+
     /// Every Scout / ChiefScout on the books. Returns a single-element
     /// list containing the Manager when the club has no dedicated scouts
     /// — used by the scouting pipeline as a degraded-mode fallback.

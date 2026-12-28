@@ -1,4 +1,4 @@
-use crate::MatchRuntime;
+use crate::club::board::BoardRaces;
 use crate::club::news::sightings::ScoutVisitLog;
 use crate::club::team::NearestFixtures;
 use crate::context::GlobalContext;
@@ -26,10 +26,11 @@ use crate::r#match::MatchResult;
 use crate::shared::CountryLookupIndex;
 use crate::transfers::market::TransferMarket;
 use crate::transfers::market::map::CountryTransferProfile;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::{Club, ClubResult, Player};
+use crate::{InternationalCalendar, MatchRuntime};
 use chrono::{Datelike, NaiveDate};
-use log::debug;
+use log::{debug, error};
 use rayon::iter::{IndexedParallelIterator, ParallelIterator};
 use rayon::join;
 use rayon::prelude::{IntoParallelRefIterator, IntoParallelRefMutIterator};
@@ -42,7 +43,7 @@ use crate::country::{
 use crate::league::DomesticCup;
 use crate::league::League;
 use crate::league::LeagueResult;
-use crate::league::playoff::{GroupStanding, LeaguePlayoff, StandingRow};
+use crate::league::playoff::{GroupStanding, LeaguePlayoff, PlayoffPurpose, StandingRow};
 use rustc_hash::FxHashMap;
 
 /// State stashed between [`Country::simulate_build`] and
@@ -68,6 +69,15 @@ pub struct CountryPendingState {
     pub immediate_results: Vec<LeagueResult>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct ReputationReview {
+    pub year: Option<i32>,
+    pub continental: Option<(u16, f32)>,
+    pub youth_matches: u32,
+    pub senior_balance: Option<f32>,
+    pub transfers: usize,
+}
+
 pub struct Country {
     pub id: u32,
     pub code: String,
@@ -91,6 +101,7 @@ pub struct Country {
     pub playoffs: Vec<LeaguePlayoff>,
     pub clubs: Vec<Club>,
     pub reputation: u16,
+    pub reputation_review: ReputationReview,
     pub settings: CountrySettings,
     pub generator_data: CountryGeneratorData,
 
@@ -175,6 +186,7 @@ impl Clone for Country {
             playoffs: self.playoffs.clone(),
             clubs,
             reputation: self.reputation,
+            reputation_review: self.reputation_review.clone(),
             settings: self.settings.clone(),
             generator_data: self.generator_data.clone(),
             national_team: self.national_team.clone(),
@@ -198,6 +210,7 @@ impl Clone for Country {
 
 #[derive(Clone, Copy, Default)]
 struct ClubStanding {
+    races: BoardRaces,
     rank: u8,
     size: u8,
     matches: u8,
@@ -210,7 +223,8 @@ struct ClubStanding {
 impl ClubStanding {
     fn for_date(leagues: &LeagueCollection, date: NaiveDate) -> FxHashMap<u32, Self> {
         let mut clubs = FxHashMap::default();
-        for league in leagues.leagues.iter().filter(|l| !l.friendly) {
+        for league in leagues.leagues.iter().filter(|l| !l.friendly && !l.is_cup) {
+            let races = BoardRaces::for_league(league, &leagues.leagues, date);
             let size = league.table.rows.len() as u8;
             for (pos, row) in league.table.rows.iter().enumerate() {
                 clubs.insert(
@@ -218,7 +232,8 @@ impl ClubStanding {
                     Self {
                         rank: (pos + 1) as u8,
                         size,
-                        matches: size.saturating_sub(1).saturating_mul(2),
+                        matches: races[&row.team_id].total,
+                        races: races[&row.team_id],
                         played: row.played,
                         tier: league.settings.tier,
                         reputation: league.reputation,
@@ -359,6 +374,12 @@ impl Country {
                     .filter(|c| c.id() == id)
                     .map(|c| &c.league)
             })
+            .or_else(|| {
+                self.playoffs
+                    .iter()
+                    .find(|p| p.league.id == id)
+                    .map(|p| &p.league)
+            })
     }
     pub fn league_mut(&mut self, id: u32) -> Option<&mut League> {
         if self.leagues.leagues.iter().any(|l| l.id == id) {
@@ -368,6 +389,12 @@ impl Country {
             .as_mut()
             .filter(|c| c.id() == id)
             .map(|c| &mut c.league)
+            .or_else(|| {
+                self.playoffs
+                    .iter_mut()
+                    .find(|p| p.league.id == id)
+                    .map(|p| &mut p.league)
+            })
     }
 
     /// The league the club's first team plays in, when both resolve.
@@ -429,17 +456,75 @@ impl Country {
             .filter(move |(index, _)| !friendly.get(*index).copied().unwrap_or(false))
     }
 
-    /// The schedule at `index` in [`schedules`] order.
-    fn schedule_mut(&mut self, index: usize) -> &mut Schedule {
+    /// The competition at `index` in [`schedules`] order.
+    fn competition_mut(&mut self, index: usize) -> &mut League {
         let leagues = self.leagues.leagues.len();
         let cup = self.domestic_cup.is_some() as usize;
         if index < leagues {
-            &mut self.leagues.leagues[index].schedule
+            &mut self.leagues.leagues[index]
         } else if index < leagues + cup {
-            &mut self.domestic_cup.as_mut().unwrap().league.schedule
+            &mut self.domestic_cup.as_mut().unwrap().league
         } else {
-            &mut self.playoffs[index - leagues - cup].league.schedule
+            &mut self.playoffs[index - leagues - cup].league
         }
+    }
+
+    fn move_for_rest(
+        &mut self,
+        index: usize,
+        id: &str,
+        nominal: NaiveDate,
+        today: NaiveDate,
+        home_busy: &[NaiveDate],
+        away_busy: &[NaiveDate],
+    ) -> Option<NaiveDate> {
+        let league = self.competition_mut(index);
+        league.unschedulable.retain(|blocked| blocked != id);
+        let day = if league.is_cup || league.deciders.iter().any(|d| d.fixture == id) {
+            let games = || league.schedule.tours.iter().flat_map(|t| &t.items);
+            let game = games().find(|i| i.id == id)?;
+            let next_leg = games()
+                .filter(|i| {
+                    i.home_team_id == game.away_team_id
+                        && i.away_team_id == game.home_team_id
+                        && i.date.date() > nominal
+                })
+                .map(|i| i.date.date())
+                .min();
+            let Some(day) = FixtureRest::knockout_day(nominal, next_leg, home_busy, away_busy)
+            else {
+                error!(
+                    "Unschedulable knockout {} fixture {id} on {nominal}, return {next_leg:?}",
+                    league.id
+                );
+                league.unschedulable.push(id.to_owned());
+                return None;
+            };
+            day
+        } else {
+            FixtureRest::best_day(nominal, today, home_busy, away_busy)
+        };
+        if day == nominal {
+            return None;
+        }
+        let schedule = &mut league.schedule;
+        let slot = schedule.teams_playing_on(day).count() / 2;
+        schedule.move_fixture(id, KickoffClock::at(day, CompetitionLevel::Senior, slot));
+        Some(day)
+    }
+
+    fn pending_knockout(&self, today: NaiveDate) -> bool {
+        self.leagues.leagues.iter().any(|l| !l.deciders.is_empty())
+            || self
+                .schedules()
+                .skip(self.leagues.leagues.len())
+                .any(|schedule| {
+                    schedule
+                        .tours
+                        .iter()
+                        .flat_map(|t| &t.items)
+                        .any(|item| item.result.is_none() && item.date.date() >= today)
+                })
     }
 
     /// Rearrange unplayed domestic fixtures that leave a first team short of
@@ -466,14 +551,7 @@ impl Country {
             })
             .collect();
         let leagues = self.leagues.leagues.len();
-        let knockout_pending = self.schedules().skip(leagues).any(|schedule| {
-            schedule
-                .tours
-                .iter()
-                .flat_map(|t| &t.items)
-                .any(|item| item.result.is_none() && item.date.date() >= today)
-        });
-        if continental.is_empty() && !knockout_pending {
+        if continental.is_empty() && !self.pending_knockout(today) {
             return;
         }
 
@@ -500,13 +578,21 @@ impl Country {
                     .any(|nights| !FixtureRest::is_rested(day, nights));
                 // Its own date is among the side's days, so a second one
                 // inside the gap is the clash.
-                let crowded_knockout = index >= leagues
-                    && sides.iter().filter_map(|team| busy.get(team)).any(|days| {
-                        days.iter()
-                            .filter(|d| (day - **d).num_days().abs() < FixtureRest::MIN_REST_DAYS)
-                            .count()
-                            > 1
-                    });
+                let knockout = index >= leagues
+                    || self.leagues.leagues[index]
+                        .deciders
+                        .iter()
+                        .any(|d| d.fixture == item.id);
+                let crowded_knockout = knockout
+                    && (InternationalCalendar::window_on(day).is_some()
+                        || sides.iter().filter_map(|team| busy.get(team)).any(|days| {
+                            days.iter()
+                                .filter(|d| {
+                                    (day - **d).num_days().abs() < FixtureRest::MIN_REST_DAYS
+                                })
+                                .count()
+                                > 1
+                        }));
                 if clashes_with_europe || crowded_knockout {
                     clashes.push((day, item.id.clone(), index, sides[0], sides[1]));
                 }
@@ -529,19 +615,10 @@ impl Country {
                 dates
             };
             let (home_busy, away_busy) = (others(home), others(away));
-            if FixtureRest::is_rested(nominal, &home_busy)
-                && FixtureRest::is_rested(nominal, &away_busy)
-            {
+            let Some(day) = self.move_for_rest(index, &id, nominal, today, &home_busy, &away_busy)
+            else {
                 continue;
-            }
-            let day = FixtureRest::best_day(nominal, today, &home_busy, &away_busy);
-            if day == nominal {
-                continue;
-            }
-
-            let schedule = self.schedule_mut(index);
-            let slot = schedule.teams_playing_on(day).count() / 2;
-            schedule.move_fixture(&id, KickoffClock::at(day, CompetitionLevel::Senior, slot));
+            };
             debug!("📅 fixture {id} rearranged from {nominal} to {day} for rest");
 
             for team in [home, away] {
@@ -612,6 +689,7 @@ impl Country {
         ctx: &GlobalContext<'_>,
         teams_by_league: &FxHashMap<u32, Vec<u32>>,
     ) -> (Vec<LeagueBuildOutput>, MatchdayCommitments) {
+        self.review_financial_cases(ctx.simulation.date.date());
         let clubs = &self.clubs;
         let league_ctx = |league: &League| {
             let league_team_ids: &[u32] = teams_by_league
@@ -630,6 +708,10 @@ impl Country {
             .leagues
             .par_iter_mut()
             .map(|league| {
+                league.title_playoff = self.playoffs.iter().any(|p| {
+                    p.purpose == PlayoffPurpose::Championship
+                        && p.group_league_ids.contains(&league.id)
+                });
                 let league_ctx = league_ctx(league);
                 league.open_matchday(clubs, &league_ctx)
             })
@@ -675,8 +757,51 @@ impl Country {
             return Vec::new();
         }
         let group_snaps = self.group_standings();
+        let ceilings = self
+            .playoffs
+            .iter()
+            .any(|p| {
+                p.series.is_empty()
+                    && matches!(
+                        p.purpose,
+                        PlayoffPurpose::Promotion { .. } | PlayoffPurpose::Interdivision { .. }
+                    )
+                    && group_snaps
+                        .iter()
+                        .any(|s| s.complete && p.group_league_ids.contains(&s.league_id))
+            })
+            .then(|| CountryResult::reserve_ceilings(self));
         let mut outputs = Vec::with_capacity(self.playoffs.len());
         for playoff in &mut self.playoffs {
+            let eligible = ceilings.as_ref().map(|ceilings| {
+                let mut groups = group_snaps.clone();
+                for group in &mut groups {
+                    let tier = |id| {
+                        self.leagues
+                            .leagues
+                            .iter()
+                            .find(|l| l.id == id)
+                            .map(|l| l.settings.tier)
+                    };
+                    let destination = match playoff.purpose {
+                        PlayoffPurpose::Promotion { .. } => {
+                            tier(group.league_id).map(|t| t.saturating_sub(1))
+                        }
+                        PlayoffPurpose::Interdivision { upper, .. } if upper != group.league_id => {
+                            tier(upper)
+                        }
+                        _ => None,
+                    };
+                    if let Some(tier) = destination {
+                        let eligible = |row: &StandingRow| {
+                            CountryResult::may_go_up(ceilings, row.team_id, tier)
+                        };
+                        group.rows.retain(eligible);
+                        group.first_stage_rows.retain(eligible);
+                    }
+                }
+                groups
+            });
             let playoff_ctx = ctx.with_league(
                 playoff.league.id,
                 playoff.league.slug.clone(),
@@ -685,7 +810,7 @@ impl Country {
             );
             outputs.push(playoff.simulate_build(
                 &self.clubs,
-                &group_snaps,
+                eligible.as_deref().unwrap_or(&group_snaps),
                 &playoff_ctx,
                 commitments,
             ));
@@ -713,14 +838,16 @@ impl Country {
                 };
                 GroupStanding {
                     league_id: league.id,
-                    complete: league.schedule.fully_played(),
+                    complete: league.schedule.fully_played() && !league.pending_points_case(),
                     rows: league
-                        .table
-                        .rows
+                        .seeding_table
+                        .as_deref()
+                        .unwrap_or(&league.table.rows)
                         .iter()
                         .map(StandingRow::from_table_row)
                         .collect(),
-                    first_stage_complete: league.first_stage_played(),
+                    first_stage_complete: league.first_stage_played()
+                        && !league.pending_points_case(),
                     first_stage_rows,
                 }
             })
@@ -815,6 +942,7 @@ impl Country {
             &mut results.deferred_global_ops,
         );
         CountryClubFanout::restore(self, lookup);
+        self.settle_campaigns(current_date);
         results
     }
 
@@ -853,7 +981,7 @@ impl Country {
     }
 
     pub(super) fn simulate_clubs(&mut self, ctx: &GlobalContext<'_>) -> Vec<ClubResult> {
-        let prologue = PerformanceProfiler::stage_scope("country_club_prologue", 3);
+        let prologue = SimulationProfiler::stage_scope("Prepare clubs", 3);
         // Build team_id → (position, league_size, total_matches, matches_played, tier, league_rep)
         let team_league_info = ClubStanding::for_date(&self.leagues, ctx.simulation.date.date());
         let country_reputation = self.reputation;
@@ -894,8 +1022,14 @@ impl Country {
                 let club_ctx = ctx.with_club(club.id, &name);
                 let club_ctx = {
                     let mut c = club_ctx;
+                    if let Some(phase) = club.teams.main().and_then(|team| {
+                        Self::team_phase(&self.leagues, team, ctx.simulation.date.date())
+                    }) {
+                        c.season_phase = phase;
+                    }
                     if let Some(ref mut cc) = c.club {
                         cc.promotion_until = league_info.promotion_until;
+                        cc.races = league_info.races;
                         *cc = cc
                             .clone()
                             .with_league_position(
@@ -991,6 +1125,7 @@ impl Country {
                 team.fixture_window.development =
                     development.remove(&team.id).unwrap_or_default().into_run();
                 team.fixture_window.refreshed = Some(today);
+                team.fixture_window.phase = Self::team_phase(&self.leagues, team, today);
             }
         }
     }
@@ -1143,6 +1278,101 @@ pub(crate) mod fixture_calendar_tests {
     }
 
     #[test]
+    fn financial_hearings_apply_only_to_members_once_and_keep_an_appeal_record() {
+        use crate::league::{FFPSanction, LeagueTable};
+        use chrono::Duration;
+        let day = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let mut division = league(1, 1);
+        division.table = LeagueTable::new(&[101, 102, 103, 104]);
+        let mut clubs: Vec<_> = (1..=5)
+            .map(|id| {
+                let mut entrant = club(id, vec![team(100 + id, id, 1, TeamType::Main, Vec::new())]);
+                entrant.finance.balance.outcome =
+                    [40, 70, 170, 240, 240][id as usize - 1] * 1_000_000;
+                entrant
+            })
+            .collect();
+        division.regulations.ffp_thresholds.points_cap = 6;
+        division.regulations.ffp_thresholds.stay_days = 3;
+        division.financial_review(&mut clubs, day, false);
+        assert!(division.regulations.ffp_cases.is_empty());
+        division.financial_review(&mut clubs, day, true);
+        assert_eq!(division.regulations.ffp_cases.len(), 4);
+        assert!(matches!(
+            division.regulations.ffp_cases[0].sanction,
+            FFPSanction::Warning
+        ));
+        let hearing = day + Duration::days(30);
+        let effective = hearing + Duration::days(3);
+        division.financial_review(&mut clubs, hearing, true);
+        assert_eq!(division.regulations.financial_decisions.len(), 4);
+        assert_eq!(clubs[1].finance.balance.balance, 10_000_000);
+        for _ in 0..2 {
+            division.financial_review(&mut clubs, effective, true);
+        }
+        assert_eq!(division.regulations.ffp_history.len(), 4);
+        assert_eq!(clubs[1].finance.balance.balance, -5_000_000);
+        assert_eq!(
+            clubs[3].finance.registration_embargo,
+            Some((effective, effective + Duration::days(180)))
+        );
+        let row = division
+            .table
+            .rows
+            .iter()
+            .find(|row| row.team_id == 103)
+            .unwrap();
+        assert_eq!(row.points_deduction, 6);
+        let points = row.points;
+        assert!(division.decide_financial_appeal(&mut clubs[2], effective, true));
+        assert!(!division.decide_financial_appeal(&mut clubs[2], effective, true));
+        let row = division
+            .table
+            .rows
+            .iter()
+            .find(|row| row.team_id == 103)
+            .unwrap();
+        assert_eq!((row.points, row.points_deduction), (points, 0));
+        assert_eq!(
+            division.regulations.financial_decisions[2].appeal,
+            Some((effective, true))
+        );
+        division.financial_review(
+            &mut clubs,
+            NaiveDate::from_ymd_opt(2027, 5, 1).unwrap(),
+            true,
+        );
+        assert!(division.regulations.ffp_cases.is_empty());
+    }
+
+    #[test]
+    fn losses_survive_the_month_reset_until_they_leave_the_financial_window() {
+        let mut entrant = club(1, Vec::new());
+        let mut division = league(1, 1);
+        division.regulations.ffp_thresholds.window_months = 12;
+        let paid = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        entrant.finance.balance.outcome = 50_000_000;
+        entrant
+            .finance
+            .history
+            .add(paid, entrant.finance.balance.clone());
+        entrant.finance.balance.outcome = 0;
+        entrant.finance.balance.balance = 150_000_000;
+        assert_eq!(
+            division
+                .regulations
+                .deficit_on(&entrant, NaiveDate::from_ymd_opt(2026, 12, 1).unwrap()),
+            50_000_000
+        );
+        assert_eq!(
+            division
+                .regulations
+                .deficit_on(&entrant, NaiveDate::from_ymd_opt(2027, 1, 1).unwrap()),
+            0
+        );
+    }
+
+    #[test]
     fn a_first_team_and_its_second_team_never_share_a_player_on_opening_day() {
         // Thin first teams (nine men) against full second teams, both
         // divisions opening on Saturday 1 August 2026: the schedule is
@@ -1259,6 +1489,47 @@ pub(crate) mod fixture_calendar_tests {
             .clubs(clubs)
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn only_a_recent_continental_result_and_current_deals_help_the_country_once() {
+        use crate::shared::{Currency, CurrencyValue};
+        use crate::transfers::deal::{CompletedTransfer, TransferType};
+        let start = NaiveDate::from_ymd_opt(2028, 1, 1).unwrap();
+        let date = NaiveDate::from_ymd_opt(2027, 3, 1).unwrap();
+        let mut country = country_with_first_teams(2);
+        for id in 1..=51 {
+            country
+                .transfer_market
+                .transfer_history
+                .push(CompletedTransfer::new(
+                    id,
+                    "P".into(),
+                    100,
+                    10,
+                    "H".into(),
+                    200,
+                    "A".into(),
+                    date,
+                    CurrencyValue {
+                        amount: 10.0,
+                        currency: Currency::Usd,
+                    },
+                    TransferType::Permanent,
+                ));
+        }
+        country.reputation_review.continental = Some((2026, 5.0));
+        let before = country.reputation;
+        let mut youth = league(99, 1);
+        youth.friendly = true;
+        country.leagues.leagues.push(youth);
+        for _ in 0..2 {
+            country.on_country_reputation(start);
+        }
+        assert_eq!(country.reputation, before + 8);
+        country.on_country_reputation(NaiveDate::from_ymd_opt(2029, 1, 1).unwrap());
+        assert_eq!(country.reputation, before + 8);
+        assert_eq!(country.reputation_review.transfers, 0);
     }
 
     /// Six first teams in one division, three Saturday rounds in September.
@@ -1624,12 +1895,9 @@ pub(crate) mod fixture_calendar_tests {
             playoffs: Vec::new(),
             immediate_results: Vec::new(),
         };
-        let result = run_process(
-            &mut country,
-            date,
-            pending,
-            vec![played_match(&item.id, 20, "cup-20", 10, 20)],
-        );
+        let tie = played_match(&item.id, 20, "cup-20", 10, 20);
+        tie.score.increment_home_goals();
+        let result = run_process(&mut country, date, pending, vec![tie]);
 
         assert_eq!(result.processed_match_results.len(), 1);
         assert_eq!(result.processed_match_results[0].0, 20);
@@ -1683,12 +1951,10 @@ pub(crate) mod fixture_calendar_tests {
             })],
             immediate_results: Vec::new(),
         };
-        let result = run_process(
-            &mut country,
-            date,
-            pending,
-            vec![played_match(&item.id, 30, "playoff-30", 10, 20)],
-        );
+        let mut tie = played_match(&item.id, 30, "playoff-30", 10, 20);
+        tie.score.home_shootout = 5;
+        tie.score.away_shootout = 4;
+        let result = run_process(&mut country, date, pending, vec![tie]);
 
         assert_eq!(result.processed_match_results.len(), 1);
         assert_eq!(result.processed_match_results[0].0, 30);

@@ -114,7 +114,7 @@ system runs.
 #### Scenario: A declared order is respected
 
 - **WHEN** two systems both run on the same day and one declares the other as a dependency
-- **THEN** the dependency runs first and the trace records that order
+- **THEN** the dependency runs first and any requested trace records that order
 
 ### Requirement: Decision and application are separated at ownership boundaries
 
@@ -194,10 +194,11 @@ systems for workload, injury, condition, readiness, transfer shock, mind,
 development, life, contract, mailbox, transfer desire and assurances. The
 academy SHALL reuse the same schedule with natural development disabled.
 
-#### Scenario: An academy player skips natural development
+#### Scenario: The academy schedules development separately
 
 - **WHEN** the academy runs the player schedule for a prospect
-- **THEN** injury, condition, contract, mailbox and the other due systems run while natural skill development does not
+- **THEN** injury, condition, contract, mailbox and the other due systems run without applying natural development in this pass
+- **AND** the academy's weekly training pass applies the due development period once
 
 #### Scenario: A first-team player develops
 
@@ -232,19 +233,21 @@ SHALL keep their signatures and shapes so existing callers compile unchanged.
 
 ### Requirement: System execution is observable
 
-The schedule SHALL produce a trace of system identity, cadence, execution order,
-elapsed time and decision or state-change counts. The trace SHALL be diagnostic
-only and SHALL NOT affect simulation outcomes.
+A traced schedule SHALL report the identity, cadence, execution order, elapsed time
+and decision or state-change counts of each system that ran. Club, team and player
+ticks that consume only the simulation result SHALL run the same due systems in
+the same order without reading a clock for each system or allocating a report buffer.
 
 #### Scenario: A weekly trace lists the due systems
 
-- **WHEN** a week-beginning tick completes
+- **WHEN** a week-beginning tick completes with tracing enabled
 - **THEN** the trace lists the weekly systems in the order they ran and the daily systems that ran alongside them
 
 #### Scenario: Tracing does not change the result
 
 - **WHEN** the same tick is run with tracing enabled and disabled
 - **THEN** the resulting club, team and player state is identical
+- **AND** the untraced run returns the same simulation result with no system reports
 
 ### Requirement: Parallel team execution is preserved
 

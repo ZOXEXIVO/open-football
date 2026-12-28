@@ -1,11 +1,13 @@
-use crate::Club;
 use crate::league::LeagueTable;
 use crate::r#match::MatchResult;
+use crate::{Club, PlayerPositionType};
 use log::debug;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 #[derive(Debug, Clone)]
 pub struct LeagueStatistics {
+    completed: FxHashSet<(u32, String)>,
+    keeper_starts: FxHashMap<u32, u16>,
     pub total_goals: u32,
     pub total_matches: u32,
     pub top_scorer: Option<(u32, u16)>,
@@ -27,6 +29,8 @@ impl Default for LeagueStatistics {
 impl LeagueStatistics {
     pub fn new() -> Self {
         LeagueStatistics {
+            completed: FxHashSet::default(),
+            keeper_starts: FxHashMap::default(),
             total_goals: 0,
             total_matches: 0,
             top_scorer: None,
@@ -41,66 +45,84 @@ impl LeagueStatistics {
     }
 
     pub fn process_match_result(&mut self, result: &MatchResult) {
-        let home_goals = result.score.home_team.get();
-        let away_goals = result.score.away_team.get();
-
-        self.total_goals += (home_goals + away_goals) as u32;
-        self.total_matches += 1;
-
-        let total_in_match = home_goals + away_goals;
-        if let Some((_, _, _, current_high)) = self.highest_scoring_match {
-            if total_in_match > current_high {
-                self.highest_scoring_match = Some((
-                    result.score.home_team.team_id,
-                    result.score.away_team.team_id,
-                    home_goals,
-                    away_goals,
-                ));
-            }
-        } else {
-            self.highest_scoring_match = Some((
-                result.score.home_team.team_id,
-                result.score.away_team.team_id,
-                home_goals,
-                away_goals,
-            ));
+        if result.friendly || !self.completed.insert((result.league_id, result.id.clone())) {
+            return;
         }
-
-        let goal_diff = (home_goals as i8 - away_goals as i8).unsigned_abs();
-        if goal_diff > 0 {
-            if let Some((_, _, current_biggest)) = self.biggest_win {
-                if goal_diff > current_biggest {
-                    let (winner, loser) = if home_goals > away_goals {
-                        (
-                            result.score.home_team.team_id,
-                            result.score.away_team.team_id,
-                        )
-                    } else {
-                        (
-                            result.score.away_team.team_id,
-                            result.score.home_team.team_id,
-                        )
-                    };
-                    self.biggest_win = Some((winner, loser, goal_diff));
-                }
+        let home = result.score.home_team.get();
+        let away = result.score.away_team.get();
+        let total = u32::from(home) + u32::from(away);
+        self.total_goals += total;
+        self.total_matches += 1;
+        if self
+            .highest_scoring_match
+            .is_none_or(|(_, _, h, a)| total > u32::from(h) + u32::from(a))
+        {
+            self.highest_scoring_match =
+                Some((result.home_team_id, result.away_team_id, home, away));
+        }
+        let margin = home.abs_diff(away);
+        if margin > 0 && self.biggest_win.is_none_or(|(_, _, diff)| margin > diff) {
+            let (winner, loser) = if home > away {
+                (result.home_team_id, result.away_team_id)
             } else {
-                let (winner, loser) = if home_goals > away_goals {
-                    (
-                        result.score.home_team.team_id,
-                        result.score.away_team.team_id,
-                    )
-                } else {
-                    (
-                        result.score.away_team.team_id,
-                        result.score.home_team.team_id,
-                    )
-                };
-                self.biggest_win = Some((winner, loser, goal_diff));
+                (result.away_team_id, result.home_team_id)
+            };
+            self.biggest_win = Some((winner, loser, margin));
+        }
+        self.observe_keepers(result);
+    }
+
+    fn observe_keepers(&mut self, result: &MatchResult) {
+        let Some(raw) = result.details.as_ref() else {
+            return;
+        };
+        let goals = raw.goal_timeline();
+        let mut keepers = FxHashMap::<u32, (u64, bool, bool)>::default();
+        for stint in raw
+            .participation
+            .stints
+            .iter()
+            .filter(|s| s.position == PlayerPositionType::Goalkeeper)
+        {
+            let home = stint.team_id == result.home_team_id;
+            let conceded = if home {
+                result.score.away_team.get()
+            } else {
+                result.score.home_team.get()
+            };
+            let line = keepers.entry(stint.player_id).or_default();
+            line.0 += stint.to_ms.saturating_sub(stint.from_ms);
+            line.1 |= stint.from_ms == 0;
+            let mut observed = 0usize;
+            for &(time, scored_by_home) in &goals {
+                if scored_by_home != home {
+                    observed += 1;
+                    line.2 |= (stint.from_ms..stint.to_ms).contains(&time);
+                }
+            }
+            // An incomplete scoring timeline cannot establish that a
+            // concession fell outside this goalkeeper's stint.
+            line.2 |= observed != usize::from(conceded);
+        }
+        for (keeper, (duration, started, conceded)) in keepers {
+            if started {
+                *self.keeper_starts.entry(keeper).or_default() += 1;
+            }
+            if duration >= 60 * 60_000 && !conceded {
+                *self.clean_sheets.entry(keeper).or_default() += 1;
             }
         }
     }
 
-    /// Refresh top-scorer / top-assist / clean-sheet rankings from clubs.
+    pub(crate) fn golden_glove(&self) -> Option<u32> {
+        self.clean_sheets
+            .iter()
+            .filter(|(id, _)| self.keeper_starts.get(*id).copied().unwrap_or_default() >= 10)
+            .max_by(|(a, ca), (b, cb)| ca.cmp(cb).then(b.cmp(a)))
+            .map(|(id, _)| *id)
+    }
+
+    /// Refresh top-scorer / top-assist rankings from clubs.
     /// `league_id` confines the candidate set to teams that compete in
     /// this league — without the gate, a country with multiple divisions
     /// would award the lower-tier top scorer to the upper-tier league.
@@ -119,10 +141,6 @@ impl LeagueStatistics {
                     }
                     if player.statistics.assists > 0 {
                         assist_stats.insert(player.id, player.statistics.assists);
-                    }
-
-                    if player.positions.is_goalkeeper() && player.statistics.played > 0 {
-                        self.clean_sheets.insert(player.id, 0);
                     }
                 }
             }
@@ -186,6 +204,8 @@ impl LeagueStatistics {
         self.top_scorer = None;
         self.top_assists = None;
         self.clean_sheets.clear();
+        self.keeper_starts.clear();
+        self.completed.clear();
         self.highest_scoring_match = None;
         self.biggest_win = None;
         self.longest_unbeaten_run = None;
@@ -208,6 +228,71 @@ mod tests {
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn five_beats_three_and_only_the_keepers_own_minutes_count() {
+        use crate::r#match::engine::flow::result::{ExitReason, GoalDetail, RoleStint};
+        use crate::r#match::player::statistics::MatchStatisticType;
+        use crate::r#match::{MatchResultRaw, Score};
+        let fixture = |id: &str, home: u8, away: u8| {
+            let score = Score::new(1, 2);
+            for _ in 0..home {
+                score.increment_home_goals();
+            }
+            for _ in 0..away {
+                score.increment_away_goals();
+            }
+            let mut raw = MatchResultRaw::with_match_time(90 * 60_000);
+            raw.left_team_players.team_id = 1;
+            raw.right_team_players.team_id = 2;
+            raw.right_team_players.main.push(23);
+            raw.score = Some(Score::new(1, 2));
+            if away > 0 {
+                raw.score.as_mut().unwrap().add_goal_detail(GoalDetail {
+                    player_id: 23,
+                    stat_type: MatchStatisticType::Goal,
+                    is_auto_goal: false,
+                    time: 75 * 60_000,
+                    origin: Default::default(),
+                });
+            }
+            for (keeper, from, to) in [(7, 0, 65), (8, 65, 90)] {
+                raw.participation.stints.push(RoleStint {
+                    team_id: 1,
+                    player_id: keeper,
+                    position: PlayerPositionType::Goalkeeper,
+                    from_ms: from * 60_000,
+                    to_ms: to * 60_000,
+                    exit: ExitReason::FullTime,
+                });
+            }
+            MatchResult {
+                id: id.into(),
+                league_id: 1,
+                league_slug: "division".into(),
+                home_team_id: 1,
+                away_team_id: 2,
+                details: Some(raw),
+                friendly: false,
+                score,
+            }
+        };
+        let mut league = LeagueStatistics::new();
+        let mut cup = LeagueStatistics::new();
+        for game in [fixture("a", 5, 0), fixture("b", 2, 1)] {
+            for _ in 0..2 {
+                league.process_match_result(&game);
+                league.update_player_rankings(1, &[]);
+            }
+        }
+        cup.process_match_result(&fixture("cup", 1, 0));
+        assert_eq!(league.highest_scoring_match, Some((1, 2, 5, 0)));
+        assert_eq!((league.total_goals, league.total_matches), (8, 2));
+        assert_eq!(league.clean_sheets[&7], 2);
+        assert!(!league.clean_sheets.contains_key(&8));
+        assert_eq!(cup.clean_sheets[&7], 1);
+        assert!(league.golden_glove().is_none());
     }
 
     fn make_player(id: u32, goals: u16, assists: u16) -> crate::Player {

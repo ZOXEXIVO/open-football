@@ -1,6 +1,9 @@
 use crate::MatchTacticType;
+use crate::club::board::BoardRaces;
+use crate::club::board::DemandSummary;
 use crate::club::facilities::FacilityLevel;
 use crate::club::finance::DebtStanding;
+use chrono::NaiveDate;
 
 /// FFP status from the board's perspective. Drives the budget multiplier
 /// so a club teetering on a breach can't sign its way deeper into one.
@@ -14,6 +17,10 @@ pub enum FfpStatus {
 
 #[derive(Clone)]
 pub struct BoardContext {
+    pub races: BoardRaces,
+    pub date: NaiveDate,
+    pub manager_id: Option<u32>,
+    pub newly_promoted: bool,
     pub balance: i64,
     pub total_annual_wages: u32,
     pub reputation_score: f32,
@@ -82,8 +89,8 @@ pub struct BoardContext {
     /// Positions away from a European / promotion-playoff place. 0 or
     /// negative = currently in such a spot.
     pub distance_to_europe_or_playoff: i16,
-    /// Crowd turnout proxy (form/standing driven), ~0.65..1.30. >1.1
-    /// signals demand that can justify a stadium expansion.
+    pub demand: DemandSummary,
+    /// Observed demand including the turnaways, relative to sellable capacity.
     pub attendance_ratio: f32,
     /// Aggregate supporter mood 0.0 (mutinous) .. 1.0 (euphoric).
     pub supporter_mood: f32,
@@ -103,16 +110,9 @@ pub struct BoardContext {
     pub debt_ratio: f32,
     /// Trailing-twelve-month profit (income − outcome).
     pub profit_loss_12m: i64,
-    /// Academy players promoted to a senior squad this season. Neutral
-    /// default of 0 until wired.
-    /// TODO: add a per-season counter on `ClubAcademy`, incremented by
-    /// `Club::process_academy_graduations` (which already returns the
-    /// graduating transfers at season start) and read here.
+    /// Homegrown U21 players with at least three full games of senior minutes.
     pub academy_graduates_this_season: u32,
-    /// Share of the main squad that is U21 — a *headcount* proxy for youth
-    /// minutes (real per-player match minutes aren't tracked at this layer).
-    /// TODO: replace with actual U21 share of minutes played once the match
-    /// engine exposes per-player season minutes.
+    /// U21 share of observed competitive first-team minutes this campaign.
     pub u21_minutes_share: f32,
     /// Fraction of the main squad currently injured (0.0..1.0). Softens
     /// the squad-building blame when high.
@@ -170,9 +170,14 @@ impl BoardContext {
             league_tier: 1,
             points_per_match: 0.0,
             goal_difference: 0,
-            distance_to_relegation: 0,
-            distance_to_europe_or_playoff: 0,
-            attendance_ratio: 1.0,
+            races: BoardRaces::default(),
+            date: NaiveDate::default(),
+            manager_id: None,
+            newly_promoted: false,
+            distance_to_relegation: i16::MAX,
+            distance_to_europe_or_playoff: i16::MAX,
+            demand: DemandSummary::default(),
+            attendance_ratio: 0.0,
             supporter_mood: 0.5,
             transfer_budget_usage: 0.0,
             debt_ratio: 0.0,

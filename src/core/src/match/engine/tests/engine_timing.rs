@@ -1,6 +1,6 @@
 //! Run the full match loop on one thread without the diagnostic censuses.
 //! `cargo test -p core --release --lib timed_seeded_matches -- --ignored --nocapture`
-//! Set OF_PHASE_PROF=1 for a phase breakdown. Leave it unset for timing.
+//! For a phase breakdown add `--features profile-match`.
 
 use super::kickoff_tests::{everybody_at, squad_with};
 use crate::r#match::FootballEngine;

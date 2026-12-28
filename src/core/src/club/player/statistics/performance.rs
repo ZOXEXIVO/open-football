@@ -1,10 +1,12 @@
 use crate::PlayerFieldPositionGroup;
-#[cfg(test)]
-use crate::TeamType;
 use crate::r#match::engine::ball::ball::GoalOrigin;
 use crate::r#match::engine::result::player_stats::AerialDuels;
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::{FieldSquad, MatchResultRaw, PlayerMatchEndStats};
+#[cfg(test)]
+use crate::{Player, PlayerPositionType, TeamType};
+#[cfg(test)]
+use chrono::NaiveDate;
 #[cfg(test)]
 use std::mem::replace;
 #[cfg(test)]
@@ -20,6 +22,12 @@ use std::sync::Arc;
     derive(serde::Serialize, serde::Deserialize)
 )]
 pub struct MatchPerformance {
+    #[cfg_attr(feature = "career-census", serde(default))]
+    pub chance_quality: Option<f32>,
+    #[cfg_attr(feature = "career-census", serde(default))]
+    pub shot_prevention: Option<f32>,
+    #[cfg_attr(feature = "career-census", serde(default))]
+    pub loose_touches: Option<u32>,
     pub group: PlayerFieldPositionGroup,
     pub rating: Option<f32>,
     pub(crate) engine_rating: Option<f32>,
@@ -50,6 +58,9 @@ impl MatchPerformance {
     pub fn from_line(s: &PlayerMatchEndStats) -> Self {
         Self {
             group: s.position_group,
+            chance_quality: (s.shots_total > 0).then_some(s.xg),
+            shot_prevention: (s.xg_faced > 0.0).then_some(s.xg_prevented),
+            loose_touches: Some(u32::from(s.heavy_touches) + u32::from(s.miscontrols)),
             rating: (1.0..=10.0)
                 .contains(&s.match_rating)
                 .then_some(s.match_rating),
@@ -163,6 +174,15 @@ impl TestDisplay {
     }
 
     pub(crate) fn at_level(player: &mut crate::Player, date: chrono::NaiveDate, level: u8) {
+        Self::at_level_in(player, date, level, player.position());
+    }
+
+    pub(crate) fn at_level_in(
+        player: &mut Player,
+        date: NaiveDate,
+        level: u8,
+        role: PlayerPositionType,
+    ) {
         use crate::ClubLevelAnchor;
         use chrono::Duration;
         // Interpolate between representative campaigns, from struggling
@@ -179,7 +199,6 @@ impl TestDisplay {
             (180., 9500., 0.87),
             (200., 10000., 1.27),
         ];
-        let role = player.position();
         let target = ClubLevelAnchor::reporting_level(f32::from(level), role.position_group());
         let pair = cases.windows(2).find(|p| p[1].0 >= target).unwrap();
         let (lo, league, grade) = pair[0];

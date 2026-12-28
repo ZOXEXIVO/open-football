@@ -2,6 +2,7 @@
 //! worker pools and the observational hooks are process-wide.
 mod audit;
 mod cohorts;
+mod competitions;
 mod market;
 mod observer;
 mod pathways;
@@ -16,11 +17,12 @@ use rayon::ThreadPoolBuilder;
 use simulator_core::club::player::mind::observation::CareerComparison;
 use simulator_core::club::player::training::observation::TrainingObservation;
 use simulator_core::r#match::squad::selection::observation::SelectionObservation;
-use simulator_core::utils::PerformanceProfiler;
+use simulator_core::utils::SimulationProfiler;
 use simulator_core::utils::random::engine::RandomEngine;
 use simulator_core::world::{CountryWorkers, SimulatorData};
 use simulator_core::{FootballSimulator, MatchRuntime};
 use std::env::var;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -53,7 +55,7 @@ impl Run {
             start,
             horizon,
             through: start.checked_add_days(Days::new(days as u64)).unwrap(),
-            seed: 17,
+            seed: var("JOURNEY_SEED").map_or(17, |s| s.parse().unwrap()),
             workers: NonZeroUsize::new(workers).unwrap(),
             control: var("JOURNEY_ARM").as_deref() == Ok("control"),
             observe: var("JOURNEY_OBSERVER").as_deref() != Ok("off"),
@@ -73,7 +75,6 @@ impl Run {
         WorldStart::pin_generation_date(self.start).unwrap();
         MatchRuntime::set_recordings_mode(false);
         MatchRuntime::init_engine_pool(self.workers.get());
-        PerformanceProfiler::init_from_env();
         if self.observe {
             assert!(CareerComparison::install(
                 self.control,
@@ -84,7 +85,33 @@ impl Run {
         } else {
             assert!(CareerComparison::install(self.control, None));
         }
-        let world = DatabaseGenerator::generate(&DatabaseLoader::load());
+        let mut data = DatabaseLoader::load();
+        if let Ok(domestic) = var("JOURNEY_DOMESTIC") {
+            // Keep every association eligible for internationals. Restrict
+            // domestic work by complete pyramids before building the indexes.
+            let ids: Vec<_> = domestic
+                .split(',')
+                .map(|slug| {
+                    data.countries
+                        .iter()
+                        .find(|c| c.slug == slug)
+                        .expect("country slug")
+                        .id
+                })
+                .collect();
+            data.leagues.retain(|l| ids.contains(&l.country_id));
+            data.clubs.retain(|c| ids.contains(&c.country_id));
+            assert!(
+                ids.iter()
+                    .all(|id| data.clubs.iter().any(|c| c.country_id == *id))
+            );
+            println!(
+                "domestic={domestic} clubs={} associations={}",
+                data.clubs.len(),
+                data.countries.len()
+            );
+        }
+        let world = DatabaseGenerator::generate(&data);
         assert_eq!(world.date.date(), self.start);
         world
     }
@@ -96,12 +123,14 @@ async fn shipped_world_career_journey() {
     let reader = Arc::new(Witness::default());
     let mut report = Report::open(&run);
     let mut world = run.world(&reader);
+    let mut competitions = competitions::Audit::open(&run, &world);
     let start = Instant::now();
     report.opening(&world);
     if run.observe {
         report.paths.opening(&world);
     }
     let mut day = 0;
+    let mut scores = DefaultHasher::new();
     while world.date.date() < run.through {
         let date = world.date.date();
         let tick = Instant::now();
@@ -117,6 +146,24 @@ async fn shipped_world_career_journey() {
             break;
         }
         day += 1;
+        let mut played: Vec<_> = result
+            .match_results
+            .iter()
+            .map(|m| {
+                let raw = m.details.as_ref();
+                (
+                    raw.and_then(|r| r.fixture.and_then(|f| f.identity)),
+                    m.score.home_team.get(),
+                    m.score.away_team.get(),
+                    raw.and_then(|r| r.advancing_team()),
+                )
+            })
+            .collect();
+        played.sort_unstable();
+        (date, played).hash(&mut scores);
+        if let Some(audit) = &mut competitions {
+            audit.observe(date, &world, &result.match_results, &reader, &mut report);
+        }
         report.games(date, &result.match_results, &reader);
         let last = world.date.date() == run.through;
         let anniversary = world.date.date().ordinal()
@@ -133,10 +180,14 @@ async fn shipped_world_career_journey() {
             report.checkpoint(&run, &world, start.elapsed(), day);
         }
     }
-    PerformanceProfiler::report("career journey");
+    SimulationProfiler::report("career journey");
+    if let Some(audit) = &mut competitions {
+        audit.close(world.date.date(), &mut report);
+    }
     report.finish(&run, &world, start.elapsed());
     println!(
-        "decisions={:016x} next_draw={}",
+        "scores={:016x} decisions={:016x} next_draw={}",
+        scores.finish(),
         Report::decision_signature(&world),
         RandomEngine::gen_f64()
     );

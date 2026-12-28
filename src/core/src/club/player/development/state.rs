@@ -8,6 +8,7 @@ use super::layoff::Layoff;
 use super::ledger::GrowthLedger;
 use super::opening::Opening;
 use super::physical::PhysicalPotential;
+use super::position::PositionTrial;
 use super::skills_array::SKILL_COUNT;
 use super::timing::MaturationTiming;
 use super::work::{DevelopmentPace, MatchPreparation};
@@ -28,6 +29,9 @@ struct Comparison {
 #[derive(Debug, Clone, Default)]
 pub struct PlayerDevelopment {
     pub timing: MaturationTiming,
+    pub(crate) last_week: Option<NaiveDate>,
+    pub(crate) academy_practice: Option<NaiveDate>,
+    pub(super) trial: Option<Box<PositionTrial>>,
     pub blueprint: SkillBlueprint,
     pub football: BankedFootball,
     pub layoff: Layoff,

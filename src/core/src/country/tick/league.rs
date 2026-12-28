@@ -3,7 +3,7 @@ use crate::league::LeagueResult;
 use crate::league::result::{CountryProcessCtx, DeferredGlobalOps, WorldSnapshot};
 use crate::r#match::MatchResult;
 use crate::shared::CountryLookupIndex;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 
 /// Apply shared club and player effects in fixture order, then award cup winners.
 pub struct CountryLeagueFanout;
@@ -16,7 +16,7 @@ impl CountryLeagueFanout {
         lookup: &CountryLookupIndex,
         deferred: &mut DeferredGlobalOps,
     ) -> Vec<(u32, Vec<MatchResult>)> {
-        let stage = PerformanceProfiler::stage_scope("country_match_fanout", 2)
+        let stage = SimulationProfiler::stage_scope("Distribute matches to clubs", 2)
             .labelled(|| country.name.clone());
         let mut ctx = CountryProcessCtx {
             country,

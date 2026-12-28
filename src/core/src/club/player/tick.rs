@@ -31,6 +31,7 @@ use crate::PlayerResult;
 use crate::club::player::injury::processing::MedicalStaffQuality;
 use crate::club::player::transfer::processing::TransferDesireContext;
 use crate::context::GlobalContext;
+use crate::league::SeasonPhase;
 use crate::system::{
     Cadence, SystemId, SystemMeta, SystemOutcome, SystemSchedule, SystemScheduleError, SystemTrace,
     TickCalendar, TickContext,
@@ -52,6 +53,7 @@ pub trait PlayerSystem: SystemMeta + Send + Sync {
 /// The context is built once per tick and handed to systems read-only. The
 /// mutable player is passed separately.
 pub struct PlayerTickContext<'gc> {
+    trace: bool,
     global: GlobalContext<'gc>,
     calendar: TickCalendar,
     player_id: u32,
@@ -68,6 +70,7 @@ impl<'gc> PlayerTickContext<'gc> {
         options: PlayerTickOptions,
     ) -> Self {
         Self {
+            trace: true,
             global,
             calendar,
             player_id,
@@ -118,6 +121,10 @@ impl<'gc> PlayerTickContext<'gc> {
 }
 
 impl TickContext for PlayerTickContext<'_> {
+    fn trace_systems(&self) -> bool {
+        self.trace
+    }
+
     fn calendar(&self) -> TickCalendar {
         self.calendar
     }
@@ -164,15 +171,26 @@ impl PlayerTick {
         ctx: GlobalContext<'_>,
         options: PlayerTickOptions,
     ) -> PlayerResult {
-        Self::run_with_trace(player, ctx, options).0
+        Self::execute(player, ctx, options, false).0
     }
 
+    #[cfg(test)]
     pub(crate) fn run_with_trace(
         player: &mut Player,
         ctx: GlobalContext<'_>,
         options: PlayerTickOptions,
     ) -> (PlayerResult, SystemTrace) {
-        let tick = PlayerTickContext::prepare(player, ctx, options);
+        Self::execute(player, ctx, options, true)
+    }
+
+    fn execute(
+        player: &mut Player,
+        ctx: GlobalContext<'_>,
+        options: PlayerTickOptions,
+        trace: bool,
+    ) -> (PlayerResult, SystemTrace) {
+        let mut tick = PlayerTickContext::prepare(player, ctx, options);
+        tick.trace = trace;
         let mut result = PlayerResult::new(tick.player_id());
         let trace = PlayerSchedule::standard().run(player, &tick, &mut result);
         (result, trace)
@@ -227,6 +245,24 @@ impl PlayerSchedule {
             .run_with(player, ctx, out, |system, player, ctx, out| {
                 system.run(player, ctx, out)
             })
+    }
+}
+
+impl Player {
+    /// Contractless players have no club tick. Reuse its daily medical and
+    /// fitness paths, with no club physio, training or attendance credit.
+    pub(crate) fn recover_unattached(&mut self, day: NaiveDate) {
+        self.load
+            .daily_decay_with_form_target(day, self.training.form_recovery_baseline());
+        let medical = MedicalStaffQuality {
+            physio: 0.0,
+            sports_science: 0.0,
+        };
+        if self.player_attributes.is_injured || self.player_attributes.is_in_recovery() {
+            self.process_injury(&mut PlayerResult::new(self.id), day, &medical, None);
+        }
+        self.recover_for_phase(day, SeasonPhase::from_date(day));
+        self.process_match_readiness_decay(day);
     }
 }
 
@@ -415,7 +451,7 @@ impl PlayerSystem for ConditionSystem {
         ctx: &PlayerTickContext<'_>,
         _out: &mut PlayerResult,
     ) -> SystemOutcome {
-        player.process_condition_recovery(ctx.date());
+        player.recover_for_phase(ctx.date(), ctx.global().season_phase);
         SystemOutcome::new(0, 1)
     }
 }

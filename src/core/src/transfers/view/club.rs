@@ -402,7 +402,7 @@ impl ClubView {
     /// the transfer executor, so a club that is full stops fielding
     /// approaches rather than discovering the problem at execution.
     pub fn can_accept_player(club: &Club) -> bool {
-        Self::registration_places(club) > 0
+        club.finance.registration_embargo.is_none() && Self::registration_places(club) > 0
     }
 
     pub(crate) fn youth_registration(
@@ -419,6 +419,9 @@ impl ClubView {
     }
 
     pub(crate) fn can_accept_for(club: &Club, youth: Option<u32>) -> bool {
+        if club.finance.registration_embargo.is_some() {
+            return false;
+        }
         youth.map_or_else(
             || Self::can_accept_player(club),
             |id| {
@@ -746,8 +749,13 @@ impl ClubView {
             .clubs
             .iter()
             .find(|c| c.id == club_id)
-            .and_then(|c| c.first_team())
-            .map(|t| t.reputation.attractiveness_factor())
+            .and_then(|c| {
+                c.first_team().map(|team| {
+                    c.board
+                        .project
+                        .appeal(team.reputation.attractiveness_factor())
+                })
+            })
             .unwrap_or(0.3)
     }
 

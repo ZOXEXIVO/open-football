@@ -1,7 +1,9 @@
 use super::{Delivery, Recording, metadata, pump, recording};
 use crate::app::frame::{Elapsed, Frame};
+use crate::app::perf::FrameCost;
 use serde_json::from_str;
 use wasm_bindgen::JsValue;
+use web_time::Instant;
 
 #[derive(Debug, PartialEq, Clone, Copy)]
 struct Reading {
@@ -91,6 +93,30 @@ impl Frame for Viewer {
     fn output(&mut self) {
         self.observe("output");
     }
+}
+
+#[test]
+fn the_browser_clock_paces_both_the_recording_and_the_players() {
+    for hz in [30, 60, 120] {
+        for speed in [0.5, 1., 2.] {
+            let mut viewer = Viewer::new(None);
+            assert_eq!(viewer.recording.playback.speed, 1.);
+            viewer.recording.playback.speed = speed;
+            let mut cost = FrameCost::default();
+            let now = Instant::now();
+            let mut motion = 0.;
+            for frame in 0..=hz / 2 {
+                let stamp = 1000. * f64::from(frame) / f64::from(hz);
+                let elapsed = Elapsed::from_seconds(cost.begin(now, stamp));
+                viewer.update(elapsed).unwrap();
+                motion += f64::from(viewer.observed.last().unwrap().motion);
+            }
+            let expected = 0.5 * f64::from(speed);
+            assert!((viewer.recording.playback.time_ms - 1000. * expected).abs() < 1e-8);
+            assert!((motion - expected).abs() < 1e-6);
+        }
+    }
+    assert_eq!(Elapsed::from_seconds(4.).step, 0.25);
 }
 
 #[test]

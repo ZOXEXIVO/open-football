@@ -672,3 +672,21 @@ A club with a specific senior vacancy and permission to investigate a loan SHALL
 - **WHEN** the route is prohibited, the observer lacks coverage, the owner refuses access or no lawful appointment can be made in time
 - **THEN** the club records the obstacle without generating an assessment or making an unsupported offer
 - **AND** the owner's reputation and private knowledge of the player confer no scouting evidence
+
+### Requirement: Scouting memory preserves distinct duties at the same position
+
+The recruiting club SHALL retain the duty, side, observation date, source and confidence of its assessments across changes of brief. Its latest judgement for a vacancy SHALL weigh relevant evidence by reliability, recency and applicability to that duty. An observation in another role can inform transferable aspects of the job. A more recent observation alone SHALL NOT replace stronger evidence for the requested work. The same judgement SHALL inform further visits, loan projections, permanent approaches and sporting commitments.
+
+#### Scenario: A defensive report follows an attacking one
+- **WHEN** a full-back has struggled on the overlap but earns a more recent strong report for defending deep
+- **THEN** an overlapping brief keeps the evidence about his attacking contribution
+- **AND** the defensive grade cannot by itself justify promising attacking starts or cancelling a needed attacking assessment
+
+#### Scenario: A single cameo and a reliable record
+- **WHEN** a brief recent appearance conflicts with several well-observed starts in the same duty
+- **THEN** staff can revisit the uncertainty without discarding the supported record
+- **AND** repeated relevant performances can still change their assessment in either direction
+
+#### Scenario: Hidden ratings do not change the club's offer
+- **WHEN** observable evidence, reputation, commitments and decision seed stay fixed while an internal ability rating moves from 149 to 150
+- **THEN** the club's assessment, role proposal and release conditions are unchanged

@@ -106,8 +106,14 @@ impl TeamBehaviour {
         }
         for (player_id, talk_type, _) in candidates.iter().take(5) {
             if let Some(player) = players.find(*player_id) {
+                let speaker = match (talk_type, today) {
+                    (ManagerTalkType::MoraleTalk, Some(day)) => {
+                        staffs.morale_speaker(day).unwrap_or(manager)
+                    }
+                    _ => manager,
+                };
                 let talk_result =
-                    Self::conduct_manager_talk(manager, player, talk_type.clone(), today);
+                    Self::conduct_manager_talk(speaker, player, talk_type.clone(), today);
                 result.manager_talks.push(talk_result);
             }
         }

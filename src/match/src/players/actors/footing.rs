@@ -68,6 +68,36 @@ impl Plant {
         self.clearance * (PI * (1.0 - self.weight)).sin().powi(2)
     }
 
+    fn hold(&self, swivel: f32, planted: f32, support: f32) -> Hold {
+        // A releasing boot can end up pointing behind the hips during a
+        // tight pivot. Let go of the old bearing before it wraps at ±π.
+        let aligned = Actors::ease((PI - swivel.abs()) / FRAC_PI_2);
+        Hold {
+            yaw: swivel.clamp(-Self::TWIST, Self::TWIST) * aligned,
+            flex: self.turn.x,
+            splay: self.turn.y,
+            fold: self.turn.z,
+            // If the old spot really is unreachable, the kick already
+            // solves the support leg. Never add a second step under it.
+            lift: self.lift() * planted * (1. - support),
+            weight: Actors::ease(self.weight) * planted,
+        }
+    }
+
+    fn fade(self, delta: f32, tread: f32) -> Option<Self> {
+        let lasts = if self.stepping {
+            Self::STEP
+        } else {
+            // The hips can turn sharply over a fixed boot in a cut. Give
+            // the trailing leg time to unwind, even at sprint cadence.
+            let recovery = (Self::LETS_GO + 0.12 * self.clearance) / (1. + 0.16 * tread);
+            let twist = self.turn.abs().max_element();
+            recovery.max(0.10 * Actors::ease(twist / 0.48))
+        };
+        let weight = self.weight - delta / lasts;
+        (weight > 0.).then_some(Self { weight, ..self })
+    }
+
     fn release(self, sole: Vec3, speed: f32, standing: bool, other_stepping: bool) -> Self {
         let low = sole.y < Self::GROUND;
         let stepping = low && standing && !other_stepping;
@@ -125,6 +155,9 @@ impl PlayerActor {
             }
             let sole = carriage.transform_point(leg.sole);
             let down = sole.y < Plant::GROUND;
+            // A planted foot may be wider than the kick's ideal stance.
+            // Keep it there through the swing while the knee can reach.
+            let support = Joint::support_load(&self.pose);
             // Keep the actual toe direction through a pivot. The boot can
             // open before touchdown even when the heading is unchanged.
             let bearing = self.heading + leg.bearing;
@@ -144,6 +177,9 @@ impl PlayerActor {
             });
             let misses = reached.map_or(0.0, |(_, misses)| misses);
             let kept = |plant: &Plant| {
+                if support > 0. && misses < Plant::SLACK {
+                    return true;
+                }
                 if !standing {
                     return misses < Plant::ROLL;
                 }
@@ -153,10 +189,12 @@ impl PlayerActor {
                 let twist = swivel(plant);
                 let strayed =
                     Vec2::new(plant.at.x - sole.x, plant.at.z - sole.z).length() > Plant::STRAY;
-                let support = self
+                let keeper_support = self
                     .recorded
                     .is_some_and(|f| f.support == side && f.held.is_none());
-                twist.abs() < Plant::twist_limit(support) && !strayed && misses < Plant::SLACK
+                twist.abs() < Plant::twist_limit(keeper_support)
+                    && !strayed
+                    && misses < Plant::SLACK
             };
             let plant = if refreshing {
                 self.plants[index]
@@ -166,15 +204,7 @@ impl PlayerActor {
                     Some(plant) if plant.holding => {
                         Some(plant.release(sole, self.speed, standing, other_stepping))
                     }
-                    Some(plant) => {
-                        let lasts = if plant.stepping {
-                            Plant::STEP
-                        } else {
-                            (Plant::LETS_GO + 0.12 * plant.clearance) / (1. + 0.16 * self.tread)
-                        };
-                        let weight = plant.weight - match_delta / lasts;
-                        (weight > 0.0).then_some(Plant { weight, ..plant })
-                    }
+                    Some(plant) => plant.fade(match_delta, self.tread),
                     None => None,
                 }
             };
@@ -183,7 +213,9 @@ impl PlayerActor {
                 // leg back across it as the stride brings it through.
                 .map(|plant| Plant {
                     turn: match reached {
-                        Some((turn, _)) if plant.holding || (sole.y < Plant::CLEAR && plant.weight > 0.8) => {
+                        Some((turn, _))
+                            if plant.holding || (sole.y < Plant::CLEAR && plant.weight > 0.8) =>
+                        {
                             turn
                         }
                         _ => plant.turn,
@@ -201,14 +233,16 @@ impl PlayerActor {
                         stepping: false,
                     })
                 });
-            let planted = self.pose.block.plant(side);
-            self.pose.hold[index] = self.plants[index].map_or(Hold::default(), |plant| Hold {
-                yaw: swivel(&plant).clamp(-Plant::TWIST, Plant::TWIST),
-                flex: plant.turn.x,
-                splay: plant.turn.y,
-                fold: plant.turn.z,
-                lift: plant.lift() * planted,
-                weight: Actors::ease(plant.weight) * planted,
+            // Peel out of the planted pose as he drives up. Dropping
+            // the entire leg correction at takeoff snaps the boot forward.
+            let push = if self.recorded.is_some() && self.takeoff.is_some() {
+                self.pose.push
+            } else {
+                0.
+            };
+            let planted = self.pose.block.plant(side) * self.pose.lunge.plant(side) * (1. - push);
+            self.pose.hold[index] = self.plants[index].map_or(Hold::default(), |plant| {
+                plant.hold(swivel(&plant), planted, support)
             });
         }
     }
@@ -227,6 +261,22 @@ mod tests {
     fn soles(actor: &PlayerActor, root: &Transform) -> [Vec3; 2] {
         let world = *root * Carriage::placed(0.0, 0.0, actor.lift_in(actor.pose));
         Physique::legs(&actor.pose, &actor.posture).map(|leg| world.transform_point(leg.sole))
+    }
+
+    #[test]
+    fn a_releasing_boot_does_not_reverse_at_the_back_of_a_pivot() {
+        let plant = Plant {
+            at: Vec3::ZERO,
+            yaw: 0.,
+            turn: Vec3::ZERO,
+            weight: 0.9,
+            holding: false,
+            stepping: true,
+            clearance: 1.,
+        };
+        let yaw = |angle| plant.hold(angle, 1., 0.).yaw;
+        assert_eq!(yaw(0.5), 0.5);
+        assert!((yaw(PI - 0.02) - yaw(-PI + 0.02)).abs() < 0.002);
     }
 
     /// The recording rocking a standing man a few centimetres sways him over

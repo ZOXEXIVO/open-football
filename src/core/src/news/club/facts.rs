@@ -557,7 +557,7 @@ impl WeeklyMatchFacts {
         // are walked so a shoot-out hero is credited on the same pass.
         let mut saved: FxHashMap<u32, u8> = FxHashMap::default();
         for kick in &details.penalty_shootout {
-            if kick.scored {
+            if !kick.saved() {
                 continue;
             }
             if let Some(keeper_id) = kick.goalkeeper_id {

@@ -146,8 +146,7 @@ impl WideChannel {
         // Same call shape as the pass evaluator's, deliberately: an
         // extra phantom defender on the goal line would shift the line
         // one man upfield and read an offside winger as onside.
-        let line =
-            OffsideLine::second_last(ctx.players().opponents().all().map(|o| o.position.x), side);
+        let line = ctx.player().passing().offside_line(side);
         let onside = line.is_none_or(|line_x| {
             !OffsideLine::is_beyond(side, ctx.player.position.x, ball.x, line_x)
         });

@@ -17,15 +17,24 @@ The likelihood that a team makes a substitution at a given moment SHALL be drive
 - **THEN** that change requires less accumulated pressure to occur than the same change would during open play
 
 ### Requirement: Substitution windows and change limits
-Each team SHALL be limited to a bounded number of discrete substitution stoppages and a bounded number of total player changes per match, and a second (or further) change made during a stoppage a team-mate has already interrupted SHALL not consume an additional stoppage. When a match goes to extra time each team SHALL receive one additional change and one additional stoppage, and a change made at the extra-time interval SHALL not consume a stoppage.
+The applicable competition rules SHALL determine the total changes and opportunities allowed to each side. All changes by a side during the same stoppage SHALL consume one opportunity where applicable, regardless of how many decisions were made during that stoppage. Both sides SHALL account independently. At half time, between normal time and extra time, and at the extra-time interval, a change SHALL count toward the player limit and use no opportunity. The change SHALL take effect before the next kickoff. Any unused allowance SHALL carry into extra time, with an additional change and opportunity only where permitted.
 
 #### Scenario: Multiple changes bundled into one stoppage
-- **WHEN** a team brings on more than one substitute during the same dead-ball stoppage
-- **THEN** only one substitution window is counted as spent, not one per player change
+- **WHEN** a team brings on more than one substitute during the same dead-ball stoppage in a timed period
+- **THEN** only one substitution window is counted as spent
 
 #### Scenario: Extra time grants a usable extra change
-- **WHEN** a team has used all its stoppages and changes in normal time and the match goes to extra time
+- **WHEN** a team has used all its stoppages and changes in normal time and the match goes to extra time under rules permitting an additional change and opportunity
 - **THEN** the team can still make one further change in extra time
+
+#### Scenario: The interval closes before play starts
+- **WHEN** a manager makes a change during any of the three intervals and a separate one at the first stoppage after the restart
+- **THEN** the incoming player starts the next period, the second change uses an opportunity and both count against the player limit
+- **AND** enabling or disabling substitution replay leaves the change times and players unchanged
+
+#### Scenario: No extra allowance
+- **WHEN** a side has used all its changes and the competition grants no extra change in extra time
+- **THEN** it cannot introduce another substitute even during a free interval
 
 ### Requirement: Injury substitution resolution
 An injured player SHALL be resolved by the severity decided in the match: a serious injury SHALL be substituted at the next dead ball when the team has a change available and otherwise SHALL leave the pitch, leaving the team short-handed; a hurt player SHALL be substituted when the bench pressure and the player's diminished state warrant it and otherwise SHALL continue diminished; a knock SHALL not force a change. Exhaustion (condition below the critical threshold without an injury) SHALL be recorded as a fatigue change, not an injury. A half-time or interval rest SHALL NOT clear an injury. A player who has been sent off SHALL never be selected for a forced change.

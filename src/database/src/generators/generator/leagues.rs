@@ -1,19 +1,16 @@
-use crate::{CountryEntity, DatabaseEntity};
+use crate::loaders::DOMESTIC_CUP_ID_BASE;
+use crate::{CountryEntity, DatabaseEntity, WorldStart};
+use core::CompetitionId;
+use core::competitions::rules::ClubFormat;
 use core::league::{
-    DayMonthPeriod, DomesticCup, League, LeagueFinancials, LeagueGroup, LeaguePlayoff,
-    LeaguePlayoffConfig, LeagueSettings, PlayoffFormat, PlayoffStage,
+    DomesticCup, League, LeagueFinancials, LeaguePlayoff, LeaguePlayoffConfig, LeagueSettings,
+    PlayoffFormat, PlayoffStage,
 };
 use core::{Club, TeamType};
 use std::collections::BTreeMap;
 use std::str::FromStr;
 
 use super::DatabaseGenerator;
-
-/// Base for generated domestic-cup league ids: `BASE + country_id`. Country
-/// ids top out in the low thousands, so the cup band is `800_000_005 ..=
-/// 800_002_000` — clear of every real league id (which are either small or
-/// in the ~2.0e9 Russian range) and of the continental cups (900_000_001+).
-const DOMESTIC_CUP_ID_BASE: u32 = 800_000_000;
 
 /// Base for generated grouped-competition playoff league ids:
 /// `BASE + country_id * 1000 + competition_index`. Sits in the
@@ -56,41 +53,14 @@ impl DatabaseGenerator {
                     league.tier,
                     country_reputation,
                 );
-                let settings = LeagueSettings {
-                    season_starting_half: DayMonthPeriod {
-                        from_day: league.settings.season_starting_half.from_day,
-                        from_month: league.settings.season_starting_half.from_month,
-                        to_day: league.settings.season_starting_half.to_day,
-                        to_month: league.settings.season_starting_half.to_month,
-                    },
-                    season_ending_half: DayMonthPeriod {
-                        from_day: league.settings.season_ending_half.from_day,
-                        from_month: league.settings.season_ending_half.from_month,
-                        to_day: league.settings.season_ending_half.to_day,
-                        to_month: league.settings.season_ending_half.to_month,
-                    },
-                    tier: league.tier,
-                    promotion_spots: league.promotion_spots,
-                    relegation_spots: league.relegation_spots,
-                    league_group: league.league_group.as_ref().map(|g| LeagueGroup {
-                        name: g.name.clone(),
-                        competition: g.competition.clone(),
-                        total_groups: g.total_groups,
-                        level: g.level,
-                        playoff: g.playoff.as_ref().map(|p| LeaguePlayoffConfig {
-                            qualifiers_per_group: p.qualifiers_per_group,
-                            format: p
-                                .format
-                                .as_deref()
-                                .map(PlayoffFormat::from_config_str)
-                                .unwrap_or(PlayoffFormat::SingleElimination),
-                            name: p.name.clone(),
-                            stage_names: p.stage_names.clone(),
-                        }),
-                    }),
-                    split_season: league.settings.split_season,
-                };
-
+                let settings = league.runtime_settings();
+                let year = settings
+                    .season_calendar()
+                    .season_of(WorldStart::date())
+                    .opening_year;
+                let profile = data
+                    .football_rules
+                    .club(CompetitionId::DomesticLeague(league.id), year as u16);
                 let mut l = League::new(
                     league.id,
                     league.name.clone(),
@@ -100,7 +70,24 @@ impl DatabaseGenerator {
                     settings,
                     false,
                 );
+                if let Some(profile) = profile
+                    && let ClubFormat::League {
+                        contested_promotions,
+                        playoff_entrants,
+                        ..
+                    } = &profile.format
+                {
+                    l.contested_promotions = *contested_promotions;
+                    l.profile_version = profile.version;
+                    l.regulations.discipline = profile.discipline;
+                    l.playoff_entrants = *playoff_entrants;
+                    l.table.tie_break = profile.tiebreak.clone();
+                }
                 l.financials = financials;
+                if let Some(policy) = &league.financial_assessment {
+                    l.regulations.ffp_enrolled = Some(true);
+                    l.regulations.ffp_thresholds = policy.clone();
+                }
                 l
             })
             .collect()
@@ -145,6 +132,7 @@ impl DatabaseGenerator {
             false,
         );
         league.is_cup = true;
+        league.profile_version = primary.profile_version;
 
         Some(DomesticCup::new(league))
     }
@@ -208,6 +196,7 @@ impl DatabaseGenerator {
                     false,
                 );
                 league.is_cup = true;
+                league.profile_version = primary.profile_version;
 
                 playoffs.push(LeaguePlayoff::new(
                     league,
@@ -218,6 +207,44 @@ impl DatabaseGenerator {
                     stage,
                 ));
             }
+        }
+        use core::league::{LeagueLadder, PlayoffPurpose, PlayoffTie};
+        let ladder = LeagueLadder::new(leagues);
+        for lower in leagues.iter().filter(|l| l.playoff_entrants > 0) {
+            let places = ladder.promotions(lower);
+            if places.contested == 0 {
+                continue;
+            }
+            let id = PLAYOFF_ID_BASE + country.id * 1000 + id_offset;
+            id_offset += 1;
+            let mut league = League::new(
+                id,
+                format!("{} Promotion Playoff", lower.name),
+                format!("{}-promotion-playoff", lower.slug),
+                country.id,
+                lower.reputation,
+                Self::knockout_settings(lower),
+                false,
+            );
+            league.is_cup = true;
+            league.profile_version = lower.profile_version;
+            playoffs.push(
+                LeaguePlayoff::new(
+                    league,
+                    lower.name.clone(),
+                    vec![lower.id],
+                    lower.playoff_entrants,
+                    PlayoffFormat::SingleElimination,
+                    PlayoffStage::FullSeason,
+                )
+                .for_places(
+                    PlayoffPurpose::Promotion {
+                        automatic: places.automatic,
+                    },
+                    PlayoffTie::TwoLegs,
+                    true,
+                ),
+            );
         }
         playoffs
     }

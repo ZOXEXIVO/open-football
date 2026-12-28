@@ -2735,7 +2735,7 @@ impl TeamBehaviour {
     /// whose role has faded begin to weigh up retirement; veteran leaders
     /// with the right temperament signal interest in coaching. Both gates
     /// live in [`CareerStageDetector`]; this just walks the squad on the
-    /// monthly cadence. Loaned-in players are the parent club's concern.
+    /// monthly cadence. A player's international career follows him on loan.
     pub(super) fn process_veteran_career_stage_audit(
         players: &mut PlayerCollection,
         ctx: &GlobalContext<'_>,
@@ -2745,13 +2745,13 @@ impl TeamBehaviour {
             return;
         }
         for player in players.players.iter_mut() {
+            CareerStageDetector::maybe_retire_from_international_football(player, today);
             if player.is_on_loan() {
                 continue;
             }
             CareerStageDetector::maybe_consider_retirement(player, today);
             CareerStageDetector::maybe_show_coaching_interest(player, today);
             CareerStageDetector::maybe_celebrate_club_service(player, today);
-            CareerStageDetector::maybe_retire_from_international_football(player, today);
         }
     }
 }

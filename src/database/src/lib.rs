@@ -4,10 +4,11 @@
 mod generators;
 mod loaders;
 
+use core::competitions::rules::FootballRules;
 use loaders::CompiledDatabase;
 pub use loaders::staff::{OdbStaff, StaffOdb};
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 pub use loaders::{
     ClubEntity, ClubTeamEntity, ContinentEntity, ContinentLoader, CountryEntity, CountryLoader,
@@ -37,6 +38,7 @@ pub struct DatabaseEntity {
     pub leagues: Vec<LeagueEntity>,
     pub clubs: Vec<ClubEntity>,
     pub national_competitions: Vec<NationalCompetitionEntity>,
+    pub football_rules: Arc<FootballRules>,
 
     pub names_by_country: Vec<NamesByCountryEntity>,
 
@@ -141,6 +143,7 @@ impl DatabaseLoader {
             leagues: tree.leagues,
             clubs: tree.clubs,
             national_competitions: NationalCompetitionLoader::load(),
+            football_rules: Arc::clone(&CompiledDatabase::get().rules),
             names_by_country: tree.names_by_country,
             history_club_names: CompiledDatabase::get().history_club_names(),
             players_odb,

@@ -1,5 +1,27 @@
 use crate::league::League;
 
+/// Count a place exactly once. An incumbent retaining a conditional
+/// place leaves the slot at its current level.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ExchangePlaces {
+    pub automatic: usize,
+    pub contested: usize,
+}
+
+impl ExchangePlaces {
+    fn new(total: usize, contested: u8) -> Self {
+        let contested = total.min(usize::from(contested));
+        Self {
+            automatic: total - contested,
+            contested,
+        }
+    }
+
+    pub fn confirmed(self, retained: usize) -> usize {
+        self.automatic + self.contested.saturating_sub(retained)
+    }
+}
+
 /// A country's divisions read as a pyramid: which league each one drops
 /// into, and how many sides really cross each boundary at season end.
 ///
@@ -13,6 +35,21 @@ pub struct LeagueLadder<'a> {
 impl<'a> LeagueLadder<'a> {
     pub fn new(leagues: &'a [League]) -> Self {
         LeagueLadder { leagues }
+    }
+
+    pub fn promotions(&self, lower: &League) -> ExchangePlaces {
+        ExchangePlaces::new(self.promoted_from_table(lower), lower.contested_promotions)
+    }
+
+    pub fn relegations(&self, upper: &League) -> ExchangePlaces {
+        self.relegation_split(upper)
+            .into_iter()
+            .map(|(lower, total)| ExchangePlaces::new(total, lower.contested_promotions))
+            .fold(ExchangePlaces::default(), |mut sum, places| {
+                sum.automatic += places.automatic;
+                sum.contested += places.contested;
+                sum
+            })
     }
 
     /// `league`'s rung: its tier and its group's level inside the tier.
@@ -248,7 +285,7 @@ impl<'a> LeagueLadder<'a> {
 
     /// Zones of the split-season grouped competition `league` belongs to,
     /// ordered by id.
-    fn split_zones(&self, league: &League) -> Vec<&'a League> {
+    pub(crate) fn split_zones(&self, league: &League) -> Vec<&'a League> {
         let Some(group) = league.settings.league_group.as_ref() else {
             return Vec::new();
         };

@@ -1,106 +1,103 @@
-//! Per-season squad registration enforcement.
-//!
-//! Runs once on the season-start tick. For each club in the country,
-//! we apply the country's `foreign_player_limit` to the main team's
-//! roster — the weakest excess foreigners get marked as
-//! Unregistered (`PlayerStatusType::Unr`) and receive the
-//! `SquadRegistrationOmitted` happiness event so the player feed
-//! reflects the snub.
-//!
-//! Salary cap and homegrown requirements are surfaced as warnings via
-//! the `CountryRegulations` helpers but not yet auto-fixed at the
-//! squad level — they tie into transfer-time enforcement and the FFP
-//! lifecycle, both of which live closer to the financial pipeline.
-
-use crate::club::HappinessEventType;
-use crate::transfers::pipeline::TransferTrace;
+//! Record only observed playing spells and publish each competition's list.
+#[cfg(test)]
+use crate::PlayerStatusType;
+use crate::club::player::model::registration::EmploymentRules;
+use crate::competitions::rules::Registration;
+use crate::competitions::{AssociationId, CompetitionId, EditionId, TeamLevel};
+use crate::country::rules::registration::DomesticSheet;
 use crate::world::SimulatorData;
-use crate::{
-    Player, PlayerStatusType, RegulationEventContext, RegulationOutcomeKind, RegulationSlotKind,
-};
 use chrono::NaiveDate;
-use log::debug;
 use rayon::prelude::*;
 
 impl SimulatorData {
-    /// Walk every club in `country_id`'s main team and drop the
-    /// weakest foreign surplus from the registered squad. The omitted
-    /// player gets:
-    ///   * `PlayerStatusType::Unr` added to their statuses (squad
-    ///     selection already filters Unr out via the existing status
-    ///     gate).
-    ///   * A `SquadRegistrationOmitted` happiness event so the
-    ///     feedback is durable in the player history.
-    pub(crate) fn enforce_squad_registration(&mut self, country_id: u32, date: NaiveDate) {
-        // Snapshot the country's foreign-limit configuration up front
-        // so we can release the read borrow before mutating clubs.
-        let (foreign_limit, club_country_id) = match self.country(country_id) {
-            Some(c) => (c.regulations.foreign_player_limit, c.id),
-            None => return,
-        };
-        if foreign_limit.is_none() {
-            // No rule configured — nothing to enforce.
-            return;
+    /// Historical data never inferred from passports or a player's current club.
+    pub fn initialize_registration(&mut self) {
+        let rules = self.football_rules.clone();
+        for row in &rules.opening.registrations {
+            if let Some(p) = self.player_mut(row.player_id) {
+                p.playing_record.file(row);
+            }
         }
+        for (&id, passports) in &rules.opening.additional_citizenship {
+            if let Some(p) = self.player_mut(id) {
+                p.playing_record.citizenship.clone_from(passports);
+            }
+        }
+        for entry in &rules.opening.exceptions {
+            if let Some(p) = self.player_mut(entry.player_id) {
+                p.playing_record.approvals.push(entry.clone());
+            }
+        }
+        self.observe_registrations(true);
+    }
 
+    pub(crate) fn observe_registrations(&mut self, opening: bool) {
+        let date = self.date.date();
+        let countries: Vec<_> = self
+            .continents
+            .iter_mut()
+            .flat_map(|c| &mut c.countries)
+            .collect();
+        let mut reviews = Vec::new();
+        for country in countries {
+            let employment = EmploymentRules::for_code(&country.code);
+            for club in &mut country.clubs {
+                for player in club.teams.players_mut() {
+                    player.playing_record.employment = employment;
+                    player.playing_record.imminent_abroad = false;
+                    player.record_registration(club.id, country.id, date);
+                }
+            }
+            if opening || DomesticSheet::scheduled(date) {
+                reviews.push(country.id);
+            }
+        }
+        for country in reviews {
+            self.enforce_squad_registration(country, date);
+        }
+        self.review_transfer_clearances(date);
+    }
+
+    pub(crate) fn enforce_squad_registration(&mut self, country_id: u32, date: NaiveDate) {
+        let rules = self.football_rules.clone();
+        let wales = self
+            .country_info
+            .values()
+            .find(|c| c.slug == "wales")
+            .map(|c| c.id);
         let Some(country) = self.country_mut(country_id) else {
             return;
         };
-
-        // Split the country borrow: regulations are shared (`&`) across
-        // workers, clubs get the mutable iter so each rayon worker
-        // mutates only its own club's main-team roster.
-        let regulations = &country.regulations;
+        let fallback = country
+            .regulations
+            .foreign_player_limit
+            .map_or(Registration::Open, |limit| Registration::Passport { limit });
+        let leagues = &country.leagues.leagues;
         country.clubs.par_iter_mut().for_each(|club| {
-            // Only the main team is registered with the league. Reserve /
-            // youth squads have their own rosters and aren't filtered.
-            let Some(main_team) = club.teams.main_mut() else {
+            let Some(id) = club.teams.main().and_then(|t| t.league_id) else {
                 return;
             };
-            let player_refs: Vec<&Player> = main_team.players.players.iter().collect();
-            let omitted_ids = regulations.omitted_for_foreign_limit(&player_refs, club_country_id);
-            drop(player_refs);
-
-            if omitted_ids.is_empty() {
+            let Some(league) = leagues.iter().find(|l| l.id == id) else {
                 return;
-            }
-            debug!(
-                "📋 Squad registration: club {} omits {} foreign players",
-                club.id,
-                omitted_ids.len()
-            );
-            for player in &mut main_team.players.players {
-                if !omitted_ids.contains(&player.id) {
-                    continue;
-                }
-                if !player.statuses.has(PlayerStatusType::Unr) {
-                    player.statuses.add(date, PlayerStatusType::Unr);
-                }
-                // The pass the seller-side funnel suspects most. An omitted
-                // registration is not a listing, but it is the FIRST link in
-                // the chain that produces one: he plays no football, the
-                // surplus machinery reads that as a player nobody picks, and
-                // four months later a marquee signing is on the market. The
-                // trace has to be able to show that first link.
-                TransferTrace::exit(
-                    player,
-                    date,
-                    "registration_foreign_limit",
-                    "omitted_from_squad",
-                );
-                let ctx = RegulationEventContext::new(
-                    RegulationOutcomeKind::Omitted,
-                    RegulationSlotKind::NonEuQuota,
-                );
-                player.on_registration_event(
-                    HappinessEventType::SquadRegistrationOmitted,
-                    ctx,
-                    365,
-                );
-            }
+            };
+            let year = league
+                .settings
+                .season_calendar()
+                .season_of(date)
+                .opening_year as u16;
+            let competition = CompetitionId::DomesticLeague(id);
+            let edition = rules.edition(competition, year).unwrap_or(EditionId {
+                competition,
+                association: AssociationId::Domestic(country_id),
+                start_year: year,
+                profile_version: league.profile_version,
+                level: TeamLevel::Senior,
+            });
+            let registration = rules
+                .club(competition, year)
+                .map_or(fallback, |r| r.registration);
+            DomesticSheet::submit(club, edition, registration, date, wales);
         });
-        // Suppress unused-variable warning when the path stays generic.
-        let _ = foreign_limit;
     }
 }
 
@@ -116,9 +113,9 @@ mod tests {
     use crate::shared::fullname::FullName;
     use crate::{
         Club, ClubColors, ClubFinances, ClubStatus, Country, CountryRegulations, PersonAttributes,
-        PlayerAttributes, PlayerCollection, PlayerPosition, PlayerPositionType, PlayerPositions,
-        PlayerSkills, StaffCollection, TeamBuilder, TeamCollection, TeamReputation, TeamType,
-        TrainingSchedule,
+        Player, PlayerAttributes, PlayerCollection, PlayerPosition, PlayerPositionType,
+        PlayerPositions, PlayerSkills, StaffCollection, TeamBuilder, TeamCollection,
+        TeamReputation, TeamType, TrainingSchedule,
     };
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
@@ -157,7 +154,119 @@ mod tests {
     }
 
     #[test]
-    fn a_foreign_loan_does_not_need_or_consume_a_domestic_registration() {
+    fn training_dates_not_passports_determine_reserved_places() {
+        use crate::club::player::model::registration::TrainingCredit;
+        use crate::competitions::rules::RegistrationRecord;
+        let mut player = make_player(1, 99, 110);
+        let date = d(2026, 8, 1);
+        let home = AssociationId::Domestic(1);
+        let credit = |p: &Player| {
+            p.playing_record
+                .training(p.birth_date, date, false, |s| s.association == home)
+        };
+        assert_eq!(credit(&player), TrainingCredit::Unknown);
+        let mut period = RegistrationRecord {
+            player_id: 1,
+            club_id: 3,
+            association: home,
+            from: d(2010, 7, 1),
+            through: d(2012, 6, 30),
+            loan: false,
+            source: "association file".into(),
+        };
+        player.playing_record.file(&period);
+        period.loan = true;
+        period.club_id = 4;
+        player.playing_record.file(&period);
+        assert_eq!(credit(&player), TrainingCredit::TooShort);
+        period.from = d(2012, 7, 1);
+        period.through = d(2013, 6, 30);
+        player.playing_record.file(&period);
+        assert_eq!(credit(&player), TrainingCredit::Qualified);
+        player.country_id = 1;
+        assert_eq!(credit(&player), TrainingCredit::Qualified);
+        for spell in &mut player.playing_record.spells {
+            spell.association = AssociationId::Domestic(99);
+        }
+        assert_eq!(credit(&player), TrainingCredit::TooShort);
+    }
+
+    #[test]
+    fn an_english_submission_counts_seniors_and_keeps_its_omission_history() {
+        use crate::transfers::tests::kit::{TestClub, TestTeam};
+        let opening = d(2026, 9, 1);
+        let mut pool = Vec::new();
+        for id in 1..=25 {
+            let mut p = make_player(id, 99, 110);
+            if id <= 6 {
+                p.record_registration(1, 1, d(2010, 7, 1));
+            }
+            if id == 25 {
+                p.birth_date = d(2005, 1, 1);
+            }
+            if id == 24 {
+                p.birth_date = d(2004, 12, 31);
+            }
+            pool.push(p);
+        }
+        let team = TestTeam::new(10).club_id(1).players(pool).build();
+        let mut club = TestClub::new(1).teams(vec![team]).build();
+        let edition = EditionId {
+            competition: CompetitionId::DomesticLeague(5),
+            association: AssociationId::Domestic(1),
+            level: TeamLevel::Senior,
+            start_year: 2026,
+            profile_version: 1,
+        };
+        let rule = Registration::English {
+            senior: 25,
+            unrestricted: 17,
+        };
+        DomesticSheet::submit(&mut club, edition, rule, opening, None);
+        DomesticSheet::submit(&mut club, edition, rule, opening, None);
+        let sheet = club.domestic_squad.clone().unwrap();
+        let id = {
+            let mut players = club.teams.players_mut();
+            let omitted = players.find(|p| !sheet.admits(p, 1, opening)).unwrap();
+            let id = omitted.id;
+            use crate::club::player::model::registration::NextSubmission;
+            assert_eq!(omitted.playing_record.decisions.len(), 1);
+            assert_eq!(
+                omitted.playing_record.decisions[0].next,
+                Some(NextSubmission::Domestic(d(2027, 1, 1)))
+            );
+            assert!(omitted.statuses.has(PlayerStatusType::Unr));
+            assert_ne!(id, 25);
+            id
+        };
+        let mut total = 0;
+        for player in club.teams.players_mut() {
+            total += usize::from(sheet.admits(player, 1, opening));
+        }
+        assert_eq!(total, 24);
+        let departing = if id == 7 { 8 } else { 7 };
+        club.teams
+            .main_mut()
+            .unwrap()
+            .players
+            .take_player(&departing)
+            .unwrap();
+        let january = d(2027, 1, 1);
+        DomesticSheet::submit(&mut club, edition, rule, january, None);
+        let admitted = club.teams.main().unwrap().players.find(id).unwrap();
+        assert_eq!(admitted.playing_record.decisions.len(), 2);
+        assert!(!admitted.statuses.has(PlayerStatusType::Unr));
+        assert!(
+            club.domestic_squad
+                .as_ref()
+                .unwrap()
+                .admits(admitted, 1, january)
+        );
+        assert!(!sheet.admits(admitted, 1, opening));
+    }
+
+    #[test]
+    fn a_loan_counts_until_a_passport_exemption_is_established() {
         use crate::PlayerClubContract;
         let mut regs = CountryRegulations::new();
         let mut borrowed = make_player(2, 99, 150);
@@ -166,8 +275,9 @@ mod tests {
         regs.foreign_player_limit = Some(0);
         assert_eq!(
             regs.omitted_for_foreign_limit(&[&permanent, &borrowed], 1),
-            vec![3]
+            vec![2, 3]
         );
+        borrowed.playing_record.citizenship.push(1);
         regs.foreign_player_limit = Some(1);
         assert!(
             regs.omitted_for_foreign_limit(&[&permanent, &borrowed], 1)
@@ -176,7 +286,7 @@ mod tests {
     }
 
     #[test]
-    fn omitted_for_foreign_limit_picks_weakest_excess() {
+    fn omitted_for_foreign_limit_uses_stable_ties() {
         let mut regs = CountryRegulations::new();
         regs.foreign_player_limit = Some(1);
         let players = [

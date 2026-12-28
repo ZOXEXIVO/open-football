@@ -1,5 +1,6 @@
+use crate::competitions::FixtureId;
 use crate::league::Season;
-use crate::r#match::Match;
+use crate::r#match::{Match, MatchTie, Score, TeamScore};
 use chrono::{Duration, NaiveDate, Weekday};
 
 /// Reserved league_id values for continental competitions.
@@ -57,6 +58,8 @@ pub struct ContinentalMatchday {
 
 #[derive(Debug, Clone)]
 pub struct ContinentalMatchResult {
+    pub fixture: FixtureId,
+    pub final_winner: Option<u32>,
     pub home_team: u32,
     pub away_team: u32,
     pub home_score: u8,
@@ -260,39 +263,23 @@ impl KnockoutTie {
         away_goals: u8,
         shootout: Option<(u8, u8)>,
     ) {
-        self.leg2_score = Some((home_goals, away_goals));
-        self.shootout = shootout;
-        if let (Some((h1, a1)), Some((h2, a2))) = (self.leg1_score, self.leg2_score) {
-            // Two-leg tie: home of leg1 hosts both fixtures of legs.
-            // For aggregate purposes:
-            //   leg1: home goals = h1, away goals = a1
-            //   leg2: home goals = h2, away goals = a2 (sides reversed)
-            // Aggregate from `self.home_team`'s perspective is
-            // (h1 + a2): goals scored at home in leg 1 + goals scored
-            // away in leg 2.
-            let agg_home = h1 as u16 + a2 as u16;
-            let agg_away = a1 as u16 + h2 as u16;
-            self.winner = if agg_home > agg_away {
-                Some(self.home_team)
-            } else if agg_away > agg_home {
-                Some(self.away_team)
-            } else if let Some((sh, sa)) = shootout {
-                // Aggregate level → shootout decides.
-                if sh > sa {
-                    Some(self.home_team)
-                } else if sa > sh {
-                    Some(self.away_team)
-                } else {
-                    None
-                }
-            } else {
-                // Aggregate level, no shootout supplied — leave winner
-                // undecided. Callers should either run extra time +
-                // penalties externally or call this method again with
-                // the resulting shootout score.
-                None
-            };
+        let Some(goals) = self.leg1_score else { return };
+        if self.winner.is_some() {
+            return;
         }
+        let tie = MatchTie::ReturnLeg {
+            first_home: self.home_team,
+            first_away: self.away_team,
+            goals,
+            extra_time: true,
+        };
+        let mut score = Score::new(self.away_team, self.home_team);
+        score.home_team = TeamScore::new_with_score(self.away_team, home_goals);
+        score.away_team = TeamScore::new_with_score(self.home_team, away_goals);
+        self.leg2_score = Some((home_goals, away_goals));
+        self.shootout = shootout.filter(|_| tie.level(&score));
+        (score.home_shootout, score.away_shootout) = self.shootout.unwrap_or_default();
+        self.winner = tie.winner(&score);
     }
 }
 
@@ -323,6 +310,7 @@ impl ContinentalMatchweek {
     /// League-phase matchdays 1-6, shared by every competition so the
     /// three UEFA nights of one matchday fall in the same week.
     pub const LEAGUE_PHASE: [u32; 6] = [2, 4, 7, 9, 12, 14];
+    pub const JANUARY: [u32; 2] = [20, 21];
     pub const ROUND_OF_16_FIRST_LEGS: [u32; 2] = [24, 25];
     pub const ROUND_OF_16_SECOND_LEGS: [u32; 2] = [27, 28];
     pub const QUARTER_FINAL_LEGS: ([u32; 1], [u32; 1]) = ([31], [32]);
@@ -344,6 +332,7 @@ impl ContinentalMatchweek {
     fn weeks() -> impl Iterator<Item = u32> {
         Self::LEAGUE_PHASE
             .into_iter()
+            .chain(Self::JANUARY)
             .chain(Self::ROUND_OF_16_FIRST_LEGS)
             .chain(Self::ROUND_OF_16_SECOND_LEGS)
             .chain(Self::QUARTER_FINAL_LEGS.0)
@@ -562,14 +551,25 @@ mod tests {
     }
 
     #[test]
+    fn football_audit_shootout_is_in_the_return_legs_home_order() {
+        let mut tie = KnockoutTie::new(73, 42);
+        tie.record_leg1(0, 0);
+        assert_eq!(tie.winner, None);
+        tie.record_leg2_with_shootout(0, 0, Some((5, 4)));
+        assert_eq!(tie.leg1_score, Some((0, 0)));
+        assert_eq!(tie.leg2_score, Some((0, 0)));
+        assert_eq!(tie.winner, Some(42));
+    }
+
+    #[test]
     fn knockout_tied_aggregate_resolves_via_shootout() {
         // Build a tied aggregate (each side wins their home leg 1-0)
         // and feed a home-favouring shootout.
         let mut tie = KnockoutTie::new(1, 2);
         tie.record_leg1(1, 0);
         tie.record_leg2_with_shootout(1, 0, Some((4, 3)));
-        // Home shootout score 4 > away 3 → home wins.
-        assert_eq!(tie.winner, Some(1));
+        // Home shootout score 4 > away 3 → the return host wins.
+        assert_eq!(tie.winner, Some(2));
     }
 
     #[test]
@@ -577,7 +577,7 @@ mod tests {
         let mut tie = KnockoutTie::new(1, 2);
         tie.record_leg1(1, 0);
         tie.record_leg2_with_shootout(1, 0, Some((3, 5)));
-        assert_eq!(tie.winner, Some(2));
+        assert_eq!(tie.winner, Some(1));
     }
 
     #[test]
@@ -589,6 +589,6 @@ mod tests {
         // Caller can supply a shootout later (e.g. after running ET +
         // pens externally).
         tie.record_leg2_with_shootout(2, 2, Some((5, 4)));
-        assert_eq!(tie.winner, Some(1));
+        assert_eq!(tie.winner, Some(2));
     }
 }

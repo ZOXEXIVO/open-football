@@ -155,6 +155,8 @@ pub enum HappinessEventType {
     /// Team qualified for European competition — a real boost for
     /// ambitious squads who treat continental football as the floor.
     QualifiedForEurope,
+    /// Qualified for the confirmed Copa Libertadores group stage.
+    QualifiedForLibertadores,
 
     // ── Role / status ───────────────────────────────────────────
     /// Cemented a place in the starting XI after fighting for it. Fires

@@ -39,7 +39,8 @@ impl Actors {
     fn next_header(ball: &Track, now: f64) -> Option<Contact> {
         let until = now + Self::HEADER_LEAD_MS;
         let world = |p: Sample| Field::to_world(p.x, p.y, p.z);
-        for trio in ball.around(now, until).windows(3) {
+        let samples = ball.around(now - Self::PROBE, until);
+        for (i, trio) in samples.windows(3).enumerate() {
             let [a, b, c] = [trio[0], trio[1], trio[2]];
             let at = f64::from(b.t);
             if at < now || at > until || b.z <= Self::HEADED || b.z > Self::HEADED_CEILING {
@@ -50,20 +51,30 @@ impl Actors {
                 continue;
             }
             let point = world(b);
-            let incoming = (point - world(a)) * (1000. / Self::PROBE as f32);
-            let outgoing = (world(c) - point) * (1000. / Self::PROBE as f32);
-            // A cross can slow down along its own line as it reaches a
-            // player, several samples before his actual header. Require
-            // either a change of direction or a new launch.
+            let rate = 1000. / Self::PROBE as f32;
+            let incoming = (point - world(a)) * rate;
+            let outgoing = (world(c) - point) * rate;
             let before = incoming.length();
             let after = outgoing.length();
-            let straight = incoming.dot(outgoing) > 0.9 * before * after;
             if before.max(after) > Self::BALL_TELEPORT
-                || after < Self::TOUCHED
-                || (straight && after < before * Self::IMPACT_RATIO)
-                || (outgoing - incoming).length() < 6.
                 || Self::only_falling(outgoing)
                 || Self::near_frame(point)
+            {
+                continue;
+            }
+            if after < Self::TOUCHED {
+                // A 30 ms sample can straddle the touch and hide most of the
+                // incoming pace. Read the last intact interval of the cross.
+                if i == 0 || f64::from(a.t - samples[i - 1].t) != Self::PROBE {
+                    continue;
+                }
+                let approach = (world(a) - world(samples[i - 1])) * rate;
+                if !Self::knocked_down(approach, incoming, outgoing) {
+                    continue;
+                }
+            } else if (outgoing - incoming).length() < 6.
+                || (incoming.dot(outgoing) > 0.9 * before * after
+                    && after < before * Self::IMPACT_RATIO)
             {
                 continue;
             }
@@ -75,6 +86,21 @@ impl Actors {
             });
         }
         None
+    }
+
+    // A cushioned header leaves at about 1.5 m/s across the grass and
+    // 2 m/s downwards. Require the turn on this sample so a slowing cross
+    // or the next few samples of an uninterrupted drop cannot trigger it.
+    fn knocked_down(approach: Vec3, incoming: Vec3, outgoing: Vec3) -> bool {
+        let away = outgoing.with_y(0.);
+        approach.length() <= Self::BALL_TELEPORT
+            && approach.y < outgoing.y
+            && approach.with_y(0.).length() > Self::TOUCHED
+            && (outgoing - approach).length() >= 6.
+            && (-3.5..-1.).contains(&outgoing.y)
+            && (0.9..2.2).contains(&away.length())
+            && approach.with_y(0.).dot(away) < 0.
+            && incoming.with_y(0.).dot(away) < 0.
     }
 
     fn near_frame(point: Vec3) -> bool {

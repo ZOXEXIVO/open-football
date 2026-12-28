@@ -186,8 +186,8 @@ impl Ball {
         {
             self.touch_kind_hint = Some(TouchKind::Head);
         }
+        self.offside_snapshot = self.offside_at_kick(challenger.id, players, tick);
         self.record_touch(challenger.id, challenger.team_id, tick, false);
-        self.offside_snapshot = None;
         self.pass_origin_restart = PassOriginRestart::OpenPlay;
     }
 

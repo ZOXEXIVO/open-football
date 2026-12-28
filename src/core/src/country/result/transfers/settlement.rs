@@ -57,7 +57,7 @@ impl TransferClauseSettler {
     /// resolver had no caller at all, so every scheduled promotion bonus
     /// silently expired and sellers were shortchanged. Locally-resolvable
     /// payouts route immediately; a fired clause owed to a foreign seller
-    /// is re-queued as an immediately-due installment so the next daily
+    /// is re-queued as an earned promotion bonus so the next daily
     /// settlement pass routes it through the Phase-C global drain (this
     /// walk runs inside the season-end country borrow, which cannot reach
     /// other countries).
@@ -82,7 +82,7 @@ impl TransferClauseSettler {
                     .pending_clauses
                     .push(PendingTransferClause {
                         is_loan: false,
-                        trigger: ClauseTrigger::Installment {
+                        trigger: ClauseTrigger::PromotionDue {
                             scheduled_date: today,
                         },
                         fires_so_far: 0,
@@ -165,7 +165,9 @@ impl TransferClauseSettler {
         };
         if let Some(i) = buyer_idx {
             let finance = &mut country.clubs[i].finance;
-            finance.adjust_cash(-amount);
+            if !finance.pay_clause(clause, today) {
+                return None;
+            }
             finance.development.dated_cash(
                 clause.player_id,
                 clause.created_on,
@@ -176,7 +178,11 @@ impl TransferClauseSettler {
         }
         if let Some(i) = seller_idx {
             let finance = &mut country.clubs[i].finance;
-            finance.adjust_cash(amount);
+            if matches!(clause.trigger, ClauseTrigger::Installment { .. }) && !clause.is_loan {
+                finance.balance.balance += amount.round() as i64;
+            } else {
+                finance.adjust_cash(amount);
+            }
             finance.development.dated_cash(
                 clause.player_id,
                 clause.created_on,
@@ -191,7 +197,9 @@ impl TransferClauseSettler {
             // falling due, which is arithmetic rather than news.
             let windfall = match clause.trigger {
                 ClauseTrigger::Installment { .. } => ClauseWindfallKind::SellOn,
-                ClauseTrigger::Promotion => ClauseWindfallKind::Promotion,
+                ClauseTrigger::Promotion | ClauseTrigger::PromotionDue { .. } => {
+                    ClauseWindfallKind::Promotion
+                }
                 ClauseTrigger::AppearanceMilestone { .. } | ClauseTrigger::GoalMilestone { .. } => {
                     ClauseWindfallKind::Milestone
                 }
@@ -209,7 +217,7 @@ impl TransferClauseSettler {
             ClauseTrigger::Installment { .. } => "installment",
             ClauseTrigger::AppearanceMilestone { .. } => "appearance-milestone",
             ClauseTrigger::GoalMilestone { .. } => "goal-milestone",
-            ClauseTrigger::Promotion => "promotion-bonus",
+            ClauseTrigger::Promotion | ClauseTrigger::PromotionDue { .. } => "promotion-bonus",
         };
         debug!(
             "Clause settled: player {} club {} -> {} ({}): {}",
@@ -376,6 +384,33 @@ mod tests {
             .clubs(vec![club(buyer_id, "Buyer"), club(seller_id, "Seller")])
             .build()
             .unwrap()
+    }
+
+    #[test]
+    fn a_foreign_promotion_bonus_never_reduces_the_registration_debt() {
+        let mut c = country(101, 202);
+        let signed = d(2026, 7, 1);
+        let day = d(2027, 5, 31);
+        c.clubs[0]
+            .finance
+            .buy_registration(7, signed, 300_000.0, 300_000.0, 2);
+        c.transfer_market.schedule_performance_addon(
+            101,
+            303,
+            7,
+            ClauseTrigger::Promotion,
+            25_000.0,
+            None,
+            signed,
+        );
+        TransferClauseSettler::settle_promotions(&mut c, day, &[101]);
+        let credits = TransferClauseSettler::settle_due(&mut c, day);
+        assert_eq!(credits.len(), 1);
+        assert!(TransferClauseSettler::settle_due(&mut c, day).is_empty());
+        let finance = &c.clubs[0].finance;
+        assert_eq!(finance.registrations.payments.len(), 1);
+        assert!(finance.registrations.payments[0].conditional);
+        assert_eq!(finance.balance.outcome, 25_000);
     }
 
     #[test]

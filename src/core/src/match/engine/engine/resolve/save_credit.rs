@@ -6,6 +6,7 @@
 //! physics save not pre-empted it.
 
 use crate::r#match::SaveOutcome;
+use crate::r#match::engine::ball::ball::ProvisionalSave;
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::psychology::PositiveEvent;
 use std::mem::take;
@@ -63,6 +64,15 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         field.ball.pending_save_site = 1;
         let _ = save_site; // only read by the `match-logs` accounting below
         let spot_kick = take(&mut field.ball.pending_save_spot_kick);
+        // Contact and the goal-line crossing can share a single tick.
+        // The goal event will settle both players' statistics.
+        if field
+            .ball
+            .in_net
+            .is_some_and(|goal| !goal.auto_goal && goal.scorer_id == Some(shooter_id))
+        {
+            return;
+        }
         // Going wide or over: he still touched it, but it kept nothing out.
         if !on_frame {
             #[cfg(feature = "match-logs")]
@@ -78,6 +88,18 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             gk.statistics.note_shot_faced(shot_xg, true);
         }
         field.players[shooter_idx].memory.credit_shot_on_target();
+        if let Some(met) = &mut field.ball.shot_met
+            && met.on_frame
+            && met.shooter == shooter_id
+        {
+            met.save = Some(ProvisionalSave {
+                keeper: keeper_id,
+                xgot: shot_xg,
+                penalty: spot_kick,
+                #[cfg(feature = "match-logs")]
+                site: (save_site as usize).min(save_accounting_stats::SITE_LABELS.len() - 1),
+            });
+        }
         if shot_xg >= Self::BIG_SAVE_XGOT {
             context.psychology.record_positive(
                 keeper_id,

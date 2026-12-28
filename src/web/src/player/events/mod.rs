@@ -598,6 +598,10 @@ impl EventKey {
             "event_qualified_for_europe",
         ),
         (
+            HappinessEventType::QualifiedForLibertadores,
+            "event_qualified_for_libertadores",
+        ),
+        (
             HappinessEventType::WonStartingPlace,
             "event_won_starting_place",
         ),

@@ -64,6 +64,7 @@
 //! [`CoachDecisionEngine`]: crate::club::staff::coach::CoachDecisionEngine
 
 pub mod access;
+pub mod ambitions;
 pub mod anchors;
 pub mod career;
 pub mod competitive;

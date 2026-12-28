@@ -10,8 +10,8 @@
 //!  - duplicate pressing penalty -8..-15%
 //!  - poor chemistry: 6..10% chance both target same attacking space
 
-use crate::PlayerFieldPositionGroup;
 use crate::r#match::MatchPlayer;
+use crate::{PlayerFieldPositionGroup, PlayerPositionType};
 use std::collections::HashMap;
 use std::hash::{BuildHasherDefault, Hasher};
 
@@ -167,10 +167,11 @@ impl Chemistry {
         let chem = chem.clamp(0.0, 1.0);
         let mut m = ChemistryModifiers::default();
         if chem > 0.65 {
-            m.one_touch_pass_bonus = 0.04;
-            m.give_and_go_selection_bonus = 0.08;
-            m.defensive_handoff_bonus = 0.06;
-            m.offside_line_sync_bonus = 0.04;
+            let familiarity = ((chem - 0.65) / 0.20).min(1.0);
+            m.one_touch_pass_bonus = 0.04 * familiarity;
+            m.give_and_go_selection_bonus = 0.08 * familiarity;
+            m.defensive_handoff_bonus = 0.06 * familiarity;
+            m.offside_line_sync_bonus = 0.04 * familiarity;
             // Duplicate pressing reduced by 8-15% scaled by how far above 0.65.
             let above = (chem - 0.65) / 0.35;
             m.duplicate_pressing_penalty = -(0.08 + above * 0.07).min(0.15);
@@ -236,6 +237,7 @@ impl Chemistry {
 #[derive(Debug, Clone, Default)]
 pub struct ChemistryMap {
     pairs: HashMap<(u32, u32), f32, PairKeyState>,
+    line_sync: HashMap<u32, f32>,
 }
 
 impl ChemistryMap {
@@ -273,45 +275,80 @@ impl ChemistryMap {
         v
     }
 
-    /// Seed every same-team pair among the men who kick off. A pair is new
-    /// when either has not started alongside the other in the club's
-    /// recent record.
-    pub fn seed(&mut self, players: &[&MatchPlayer], field_height: f32) {
+    pub fn seed(&mut self, players: &[&MatchPlayer], _field_height: f32) {
+        self.rebuild(players, |_| 1.0);
+    }
+
+    pub(crate) fn rebuild(&mut self, players: &[&MatchPlayer], familiarity: impl Fn(u32) -> f32) {
+        self.pairs.clear();
+        self.line_sync.clear();
         for (i, a) in players.iter().enumerate() {
             for b in players[i + 1..].iter().filter(|b| b.team_id == a.team_id) {
-                self.set(a.id, b.id, Self::initial(a, b, field_height));
+                let score = Self::initial(a, b, familiarity(a.team_id));
+                self.set(a.id, b.id, score);
+                if a.tactical_position.current_position.is_defender()
+                    && b.tactical_position.current_position.is_defender()
+                {
+                    let bonus = Chemistry::modifiers(score).offside_line_sync_bonus;
+                    for player in [a, b] {
+                        let strongest = self.line_sync.entry(player.id).or_default();
+                        *strongest = strongest.max(bonus);
+                    }
+                }
             }
         }
     }
 
-    /// A substitute comes on: his pairs with the team-mates on the pitch,
-    /// by the same rule.
-    pub fn join(&mut self, newcomer: &MatchPlayer, on_pitch: &[&MatchPlayer], field_height: f32) {
-        for mate in on_pitch
-            .iter()
-            .filter(|m| m.team_id == newcomer.team_id && m.id != newcomer.id)
-        {
-            self.set(
-                newcomer.id,
-                mate.id,
-                Self::initial(newcomer, mate, field_height),
-            );
+    pub(crate) fn line_sync(&self, id: u32) -> f32 {
+        self.line_sync.get(&id).copied().unwrap_or_default()
+    }
+
+    fn assignment(position: PlayerPositionType) -> (Role, Lane) {
+        use PlayerPositionType::*;
+        match position {
+            DefenderLeft | WingbackLeft => (Role::FullBack, Lane::Left),
+            DefenderRight | WingbackRight => (Role::FullBack, Lane::Right),
+            MidfielderLeft | AttackingMidfielderLeft | ForwardLeft => (Role::Winger, Lane::Left),
+            MidfielderRight | AttackingMidfielderRight | ForwardRight => {
+                (Role::Winger, Lane::Right)
+            }
+            DefensiveMidfielder => (Role::DefensiveMid, Lane::Center),
+            AttackingMidfielderCenter => (Role::AttackingMid, Lane::Center),
+            _ => (
+                Chemistry::role_from_position(position.position_group()),
+                Lane::Center,
+            ),
         }
     }
 
-    fn initial(a: &MatchPlayer, b: &MatchPlayer, field_height: f32) -> f32 {
-        let role = |p: &MatchPlayer| {
-            Chemistry::role_from_position(p.tactical_position.current_position.position_group())
-        };
-        Chemistry::initial(ChemistryInputs {
-            role_a: role(a),
-            lane_a: Chemistry::lane_from_y(a.start_position.y, field_height),
-            role_b: role(b),
-            lane_b: Chemistry::lane_from_y(b.start_position.y, field_height),
+    fn initial(a: &MatchPlayer, b: &MatchPlayer, system: f32) -> f32 {
+        let pa = a.tactical_position.current_position;
+        let pb = b.tactical_position.current_position;
+        let (role_a, lane_a) = Self::assignment(pa);
+        let (role_b, lane_b) = Self::assignment(pb);
+        let base = Chemistry::initial(ChemistryInputs {
+            role_a,
+            lane_a,
+            role_b,
+            lane_b,
             teamwork_a_0_20: a.skills.mental.teamwork,
             teamwork_b_0_20: b.skills.mental.teamwork,
             either_is_new: !a.has_started_with(b.id) || !b.has_started_with(a.id),
-        })
+        });
+        let Some(history) = a.partners.iter().find(|p| p.id == b.id) else {
+            return base;
+        };
+        let minutes = history
+            .shared
+            .iter()
+            .filter(|p| p.0 == pa && p.1 == pb)
+            .map(|p| f32::from(p.2))
+            .sum::<f32>();
+        let games = (minutes / 540.0).min(1.0);
+        let practice = (f32::from(history.sessions) / 12.0).min(1.0);
+        let coordination =
+            (0.18 * games + 0.08 * practice) * (0.6 + 0.2 * history.communication + 0.2 * system);
+        (base + coordination).clamp(0.0, 1.0)
     }
 }
 

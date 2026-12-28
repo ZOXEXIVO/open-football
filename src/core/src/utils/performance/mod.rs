@@ -1,46 +1,94 @@
-//! Wall/CPU accounting for the world simulator's daily tick.
+//! The `profile-simulation` feature measures the daily world tick.
 //!
-//! The match engine already has [`PhaseProf`][crate::r#match::PhaseProf] for
-//! its tick loop; this is the counterpart one level up — the *simulator
-//! graph* that wraps the engine. It answers the one question a wall-clock
-//! timer cannot: **how many cores was this phase actually using?**
+//! Phases run on the driving thread. Process CPU time divided by wall time
+//! estimates average busy cores. A background sampler also records the time
+//! spent at each level of parallelism.
 //!
-//! Every region is charged both the wall time it took and the process CPU
-//! time burned while it ran, and `cpu / wall` is the average number of busy
-//! cores. A phase at 1.0 is serial; a phase at 28 on a 32-core box is
-//! saturated. That ratio is the point of the whole module — a phase can be
-//! cheap in CPU and still dominate the tick because it runs alone.
-//!
-//! Three instruments, in increasing resolution:
-//!
-//! * **Phases** — [`PerformanceProfiler::phase`] and
-//!   [`PerformanceProfiler::phase_scope`], for regions on the tick's
-//!   driving thread. Wall, CPU, and the average width.
-//! * **Stages** — [`PerformanceProfiler::stage`] and
-//!   [`PerformanceProfiler::stage_scope`], for regions *inside* the rayon
-//!   tree, where a process-CPU delta belongs to the whole pool rather than
-//!   to the closure. A stage records the summed time across every worker
-//!   and the single slowest item, so `sum / max` is the widest that stage
-//!   could ever run.
-//! * **Width histogram** — a background thread samples the process cycle
-//!   counter and the report buckets each phase's wall time by how many
-//!   cores were busy. An average of 16 can be 32 cores throughout or 32 for
-//!   half the phase and 2 for the rest; only the second is a straggler tail
-//!   worth attacking.
-//!
-//! A binary that wraps the global allocator can lend it as an
-//! [`AllocationProbe`]; every phase and stage row then also counts the
-//! allocations, reallocations and bytes requested while it ran.
-//!
-//! Set `OF_PERFORMANCE=1` before running the simulation to enable profiling.
-//!
-//! Off by default: [`PerformanceProfiler::enabled`] is one relaxed atomic
-//! load and the phases are top-level (tens per tick, not millions), so the
-//! instrumentation is free in production and needs no Cargo feature. Kept
-//! in-tree as a permanent diagnostic, like the engine's phase profiler.
+//! Stages run on Rayon workers. Their elapsed time is summed across items,
+//! so the longest item helps identify work that limits parallelism.
+//! The simulation runner supplies an [`AllocationProbe`] for heap traffic.
+//! The separate `profile-match` feature measures the match engine.
 
+#[cfg(feature = "profile-simulation")]
 mod clock;
+#[cfg(feature = "profile-simulation")]
 mod profiler;
+#[cfg(feature = "profile-simulation")]
 mod sampler;
 
-pub use profiler::{AllocationCount, AllocationProbe, PerformanceProfiler, PhaseScope, StageScope};
+#[cfg(not(feature = "profile-simulation"))]
+mod disabled;
+
+#[cfg(not(feature = "profile-simulation"))]
+pub use disabled::{PhaseScope, SimulationProfiler, StageScope};
+#[cfg(feature = "profile-simulation")]
+pub use profiler::{PhaseScope, SimulationProfiler, StageScope};
+
+impl SimulationProfiler {
+    pub const fn enabled() -> bool {
+        cfg!(feature = "profile-simulation")
+    }
+
+    /// Measure a region on the thread driving the day.
+    #[inline(always)]
+    pub fn phase<R>(name: &'static str, depth: u8, work: impl FnOnce() -> R) -> R {
+        let _phase = Self::phase_scope(name, depth);
+        work()
+    }
+
+    /// Measure one item of work on a worker thread.
+    #[inline(always)]
+    pub fn stage<R>(name: &'static str, depth: u8, work: impl FnOnce() -> R) -> R {
+        let _stage = Self::stage_scope(name, depth);
+        work()
+    }
+
+    /// Retain the slowest item's label. Only build labels when profiling.
+    #[inline(always)]
+    pub fn stage_labelled<R>(
+        name: &'static str,
+        depth: u8,
+        label: impl FnOnce() -> String,
+        work: impl FnOnce() -> R,
+    ) -> R {
+        let _stage = Self::stage_scope(name, depth).labelled(label);
+        work()
+    }
+
+    /// Keep a name across stages that take an exclusive borrow of its
+    /// owner. An empty String needs no heap storage when tracing is off.
+    #[inline]
+    pub(crate) fn capture_label(name: &str) -> String {
+        if Self::enabled() {
+            name.to_owned()
+        } else {
+            String::new()
+        }
+    }
+}
+
+/// Heap traffic as the host binary's allocator counted it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AllocationCount {
+    pub allocations: u64,
+    pub reallocations: u64,
+    pub bytes: u64,
+}
+
+impl AllocationCount {
+    pub fn since(self, earlier: AllocationCount) -> AllocationCount {
+        AllocationCount {
+            allocations: self.allocations.saturating_sub(earlier.allocations),
+            reallocations: self.reallocations.saturating_sub(earlier.reallocations),
+            bytes: self.bytes.saturating_sub(earlier.bytes),
+        }
+    }
+}
+
+/// The host supplies the allocator. Phases read the whole process while
+/// stages read the current thread.
+#[derive(Clone, Copy)]
+pub struct AllocationProbe {
+    pub process: fn() -> AllocationCount,
+    pub thread: fn() -> AllocationCount,
+}

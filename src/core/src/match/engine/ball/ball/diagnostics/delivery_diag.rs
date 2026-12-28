@@ -68,6 +68,21 @@ const OWN_GOAL_ROUTES: usize = 6;
 /// tally keeps its `Eq`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryTally {
+    /// Awarded exits include those for which the period ends before a restart.
+    #[serde(default)]
+    pub goal_kicks: u32,
+    /// Ball contacts interrupting a pass, split into loose and controlled.
+    #[serde(default)]
+    pub pass_blocks: [u32; 2],
+    #[serde(default)]
+    pub shot_blocks: u32,
+    /// Received by an opponent after the pass exceeded the engine's
+    /// execution error threshold. This can overlap an interception.
+    #[serde(default)]
+    pub misplaced: u32,
+    /// Standing and sliding challenges that missed the carrier.
+    #[serde(default)]
+    pub missed_challenges: u32,
     /// `[kind][type]` — see [`DeliveryCensus::KINDS`], [`DeliveryCensus::TYPES`].
     pub struck: [[u32; TYPES]; KINDS],
     /// Σ of the strike's depth from the goal line, in decimetres.
@@ -90,9 +105,8 @@ pub struct DeliveryTally {
     pub own_goals: [[u32; 3]; OWN_GOAL_ROUTES],
     /// Own goals given although an attacker touched the ball last.
     pub own_goals_off_an_attacker: u32,
-    /// Balls that crossed the line inside the frame off an attacker with
-    /// no shot behind them.
-    pub refused_no_shot: u32,
+    /// Untouched restarts which cannot score directly.
+    pub prohibited_restarts: u32,
     /// Throw-ins that followed another, and the ticks between the two
     /// summed — the touchline's own clock, which no touch resets.
     pub throw_in_gaps: u32,
@@ -101,6 +115,13 @@ pub struct DeliveryTally {
 
 impl DeliveryTally {
     pub fn absorb(&mut self, other: &DeliveryTally) {
+        self.goal_kicks += other.goal_kicks;
+        self.shot_blocks += other.shot_blocks;
+        self.misplaced += other.misplaced;
+        self.missed_challenges += other.missed_challenges;
+        for (dst, src) in self.pass_blocks.iter_mut().zip(other.pass_blocks) {
+            *dst += src;
+        }
         for k in 0..KINDS {
             Self::add(&mut self.struck[k], &other.struck[k]);
             Self::add(&mut self.inside_width[k], &other.inside_width[k]);
@@ -131,7 +152,7 @@ impl DeliveryTally {
             Self::add(&mut self.own_goals[r], &other.own_goals[r]);
         }
         self.own_goals_off_an_attacker += other.own_goals_off_an_attacker;
-        self.refused_no_shot += other.refused_no_shot;
+        self.prohibited_restarts += other.prohibited_restarts;
         self.throw_in_gaps += other.throw_in_gaps;
         self.throw_in_gap_ticks += other.throw_in_gap_ticks;
     }
@@ -671,6 +692,7 @@ impl Ball {
     }
 
     pub(crate) fn note_goal_kick_end(&mut self) {
+        self.delivery_tally.goal_kicks += 1;
         if let Some(ledger) = self.delivery_ledger.take() {
             ledger.close(DeliveryCensus::BEHIND_GOAL_KICK, &mut self.delivery_tally);
         }
@@ -698,7 +720,7 @@ impl Ball {
                 );
                 self.delivery_tally.own_goals[route][outcome] += 1;
             } else if outcome == DeliveryCensus::REFUSED {
-                self.delivery_tally.refused_no_shot += 1;
+                self.delivery_tally.prohibited_restarts += 1;
             } else if outcome == DeliveryCensus::OWN_GOAL {
                 self.delivery_tally.own_goals_off_an_attacker += 1;
             }

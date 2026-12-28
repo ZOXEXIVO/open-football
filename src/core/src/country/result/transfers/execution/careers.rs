@@ -392,7 +392,8 @@ fn the_same_five_careers_get_an_owner_review_after_manual_and_market_arrivals() 
         let mut data = Careers::world();
         for id in 501..=505 {
             let deal = DeferredTransfer::unnegotiated(id, 1, 3, 1, 1, 100_000., 5000, None);
-            let joined = day - Duration::days(395);
+            // The youngest professional has reached his seventeenth birthday.
+            let joined = day - Duration::days(365);
             assert!(if manual {
                 TransferExecutor::editor_transfer(&mut data, &deal, joined)
             } else {

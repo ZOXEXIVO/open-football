@@ -11,6 +11,80 @@ use crate::transfers::tests::kit::{TestDate, TestPlayer, TestTeam};
 use crate::{PlayerPositionType, PrivateTalkReason};
 use chrono::Duration;
 
+#[test]
+fn borrowed_players_work_and_socialise_only_at_the_host() {
+    use crate::PlayerClubContract;
+    use crate::club::team::TeamSocialSnapshot;
+    let mut group = Camp::outfield();
+    let day = TestDate::today();
+    group.players.find_mut(1).unwrap().contract_loan = Some(PlayerClubContract::new_loan(
+        10_000,
+        day + Duration::days(60),
+        99,
+        1,
+        group.club_id,
+    ));
+    assert_eq!(TeamSocialSnapshot::squad_size(&group), 2);
+    assert_eq!(
+        Camp::work(&group, TrainingType::TeamShape, &[], day).len(),
+        2
+    );
+    group.club_id = 99;
+    assert_eq!(TeamSocialSnapshot::squad_size(&group), 1);
+    assert_eq!(
+        Camp::work(&group, TrainingType::TeamShape, &[], day).len(),
+        1
+    );
+}
+
+#[test]
+fn the_specialist_takes_only_the_work_he_teaches() {
+    use crate::{StaffClubContract, StaffCollection, StaffPosition, StaffStatus, StaffStub};
+    let day = TestDate::today();
+    let mut team = Camp::team(12, PlayerPositionType::Goalkeeper);
+    let staff = |id, role| {
+        let mut s = StaffStub::build();
+        s.id = id;
+        s.contract = Some(StaffClubContract::new(
+            30_000,
+            day + Duration::days(50),
+            role,
+            StaffStatus::Active,
+        ));
+        s
+    };
+    team.staffs = StaffCollection::new(vec![
+        staff(41, StaffPosition::Coach),
+        staff(42, StaffPosition::FitnessCoach),
+        staff(43, StaffPosition::GoalkeeperCoach),
+    ]);
+    let took = |team: &Team, kind| {
+        Camp::work(team, kind, &[1], day)[0]
+            .report
+            .as_ref()
+            .unwrap()
+            .coach
+    };
+    for kind in [
+        TrainingType::Endurance,
+        TrainingType::Strength,
+        TrainingType::Speed,
+    ] {
+        assert_eq!(took(&team, kind), 42);
+    }
+    assert_eq!(took(&team, TrainingType::GoalkeeperTraining), 43);
+    for kind in [
+        TrainingType::TeamShape,
+        TrainingType::Passing,
+        TrainingType::Recovery,
+    ] {
+        assert_eq!(took(&team, kind), 41);
+    }
+    team.staffs = StaffCollection::new(vec![staff(41, StaffPosition::Coach)]);
+    assert_eq!(took(&team, TrainingType::Speed), 41);
+    assert_eq!(took(&team, TrainingType::GoalkeeperTraining), 41);
+}
+
 struct Camp;
 
 impl Camp {

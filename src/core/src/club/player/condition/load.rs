@@ -73,10 +73,14 @@ pub struct PlayerLoad {
     pub minutes_last_7: f32,
     /// Recency-weighted competitive minutes over the trailing ~30 days.
     pub minutes_last_30: f32,
-    /// Recency-weighted minutes in friendlies and youth or reserve league
-    /// games over the trailing ~30 days. Kept apart from the competitive
-    /// window, which rotation and selection read.
+    /// Keep a friendly separate from a competitive youth or reserve game.
     pub friendly_minutes_last_30: f32,
+    pub development_minutes_last_30: f32,
+    pub last_match_date: Option<NaiveDate>,
+    pub(crate) last_fixture: u64,
+    pub(crate) condition_day: Option<NaiveDate>,
+    pub(crate) medical_day: Option<NaiveDate>,
+    pub(crate) readiness_day: Option<NaiveDate>,
     /// Packed per-day bit array; bit 0 = today. Counts matches in last 14 days.
     pub matches_last_14_bits: u16,
     /// EMA of effective match ratings (1.0–10.0). Zero until the first match.
@@ -108,6 +112,12 @@ impl PlayerLoad {
             minutes_last_7: 0.0,
             minutes_last_30: 0.0,
             friendly_minutes_last_30: 0.0,
+            development_minutes_last_30: 0.0,
+            last_match_date: None,
+            last_fixture: 0,
+            condition_day: None,
+            medical_day: None,
+            readiness_day: None,
             matches_last_14_bits: 0,
             form_rating: 0.0,
             last_decay_day_ordinal: 0,
@@ -156,6 +166,7 @@ impl PlayerLoad {
         self.minutes_last_7 *= d7;
         self.minutes_last_30 *= d30;
         self.friendly_minutes_last_30 *= d30;
+        self.development_minutes_last_30 *= d30;
         self.physical_load_7 *= d7;
         self.physical_load_30 *= d30;
         self.high_intensity_load_7 *= d7;
@@ -188,6 +199,9 @@ impl PlayerLoad {
         if self.minutes_last_30 < 0.1 {
             self.minutes_last_30 = 0.0;
         }
+        if self.development_minutes_last_30 < 0.1 {
+            self.development_minutes_last_30 = 0.0;
+        }
         if self.friendly_minutes_last_30 < 0.1 {
             self.friendly_minutes_last_30 = 0.0;
         }
@@ -205,10 +219,7 @@ impl PlayerLoad {
         }
     }
 
-    /// Record a match's minutes. Friendlies — youth and reserve leagues
-    /// included — only fill their own window: rotation and selection
-    /// ignore preseason XIs. Call `record_match_load` separately for the
-    /// physical load.
+    /// Only senior competitive minutes count towards first-team rotation.
     pub fn record_match_minutes(&mut self, minutes: f32, is_friendly: bool) {
         if minutes <= 0.0 {
             return;

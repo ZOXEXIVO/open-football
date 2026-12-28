@@ -676,6 +676,10 @@ impl Ball {
         // as an unreachable owner.
         let controlled = Self::blocked_pass_controlled(outcome_roll, blocker, blocker_gap);
         #[cfg(feature = "match-logs")]
+        {
+            self.delivery_tally.pass_blocks[usize::from(controlled)] += 1;
+        }
+        #[cfg(feature = "match-logs")]
         if controlled {
             BoxPassDiag::note_block_controlled();
         }

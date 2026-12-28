@@ -6,7 +6,7 @@ use crate::TeamType;
 use crate::club::{BoardContext, ClubContext};
 use crate::continent::ContinentContext;
 use crate::country::{CountryContext, SeasonDates};
-use crate::league::LeagueContext;
+use crate::league::{LeagueContext, SeasonPhase};
 use crate::transfers::market::window::TransferWindowManager;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -14,6 +14,7 @@ use std::sync::Arc;
 #[derive(Clone)]
 pub struct GlobalContext<'gc> {
     pub simulation: SimulationContext,
+    pub season_phase: SeasonPhase,
     pub continent: Option<ContinentContext>,
     pub country: Option<CountryContext>,
     pub league: Option<LeagueContext<'gc>>,
@@ -25,6 +26,7 @@ pub struct GlobalContext<'gc> {
 impl<'gc> GlobalContext<'gc> {
     pub fn new(simulation_ctx: SimulationContext) -> Self {
         GlobalContext {
+            season_phase: SeasonPhase::from_date(simulation_ctx.date.date()),
             simulation: simulation_ctx,
             continent: None,
             country: None,

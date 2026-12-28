@@ -268,19 +268,8 @@ pub struct AerialDelivery {
     /// delivery whose winner is tackled, substituted or sent off would
     /// hold the ball out of play indefinitely.
     pub deadline_tick: u64,
-    /// Put the winner into his role's heading state when the ball gets to
-    /// him.
-    ///
-    /// ⚠ **On arrival, not at the strike.** `resolve_cross_contest` used
-    /// to force the transition the instant it elected him, which was
-    /// right when the ball was written onto his head on the same tick and
-    /// is wrong now that it flies for 1.5 s first: the heading state has
-    /// its own exit conditions and does not survive a second and a half
-    /// of the ball being nowhere near. Measured, the cross contest went
-    /// `attacker-won 21 → 28` and `headers on goal 10 → 0` — it kept
-    /// winning duels and stopped producing headers, which is the exact
-    /// failure its own doc-comment records ("the contest decided a duel
-    /// nobody then took").
+    /// Notify the winner once, on the final approach. An award on a long
+    /// flight starts the leap too early, and one at contact starts it too late.
     pub force_heading: bool,
 }
 
@@ -330,24 +319,11 @@ impl Ball {
         ))
     }
 
-    /// Carry a decided aerial contest through its flight, and apply its
-    /// outcome the tick the ball actually gets there.
-    ///
-    /// See [`AerialDelivery`] for why the outcome is applied here rather
-    /// than at the strike. Three things end a delivery:
-    ///
-    /// * **it arrives** — the ball is inside the winner's heading reach
-    ///   and has come down into the band, so the hold that the old code
-    ///   wrote along with the position is applied to the VELOCITY alone
-    ///   and the ball is handed to his heading state exactly as before;
-    /// * **the deadline passes** — the winner never got there (tackled,
-    ///   substituted, sent off, or simply beaten to the spot), and the
-    ///   delivery becomes an ordinary loose ball;
-    /// * **somebody touches it** — handled by `record_touch`.
-    ///
-    /// Nothing here writes `position`. That is the whole point.
+    /// Alert the winner as the ball approaches. Preserve the flight until
+    /// the ball reaches his head. A miss can still fall to a boot.
     pub(crate) fn tick_aerial_delivery(
         &mut self,
+        context: &MatchContext,
         players: &[MatchPlayer],
         events: &mut EventCollection,
     ) {
@@ -357,8 +333,7 @@ impl Ball {
         if self.aerial_delivery_expired(delivery, players) {
             return;
         }
-        // Still climbing, or still above head height: not there yet.
-        if self.velocity.z > 0.0 || self.position.z > delivery.arrival_height {
+        if self.velocity.z > 0.0 {
             return;
         }
         // A header is played above the boot. A ball that has come down to
@@ -372,62 +347,24 @@ impl Ball {
             TeleportCensus::note_delivery_lost();
             return;
         }
-        /// How far off its aim point a delivery may be and still count as
-        /// having arrived, in game units. 24 u is 3 m.
-        ///
-        /// # ⚠ Measured against the TARGET, not against the winner
-        ///
-        /// It used to be a 6 u radius around the winner himself, on the
-        /// reasoning that the outcome should be applied where the contact
-        /// happens. That reasoning is right and the test was wrong, for a
-        /// reason the delivery census made obvious the moment it existed:
-        /// **26% of deliveries reached the winner and 64% timed out.** A
-        /// man attacking a corner is running while the ball is in the air
-        /// — that is what attacking a corner is — so an arc solved to
-        /// where he stood 1.85 s ago does not land on him, and a duel the
-        /// contest had already awarded was quietly being thrown away
-        /// along with `aerial_contest_winner`. `CB header chances` fell
-        /// 9 → 1 per 60 matches on exactly this.
-        ///
-        /// A cross does not home. It is aimed at a spot and the attacker
-        /// runs onto it, which is what the aim point is: his position at
-        /// the strike. So the delivery arrives when it reaches the SPOT,
-        /// the hold then keeps it in the heading band for ~40 ticks
-        /// (`AerialOutcome::Header`'s −0.02 m/tick), and the winner —
-        /// whose own state is steering him at the ball throughout — has
-        /// that long to meet it. The radius is a sanity guard against
-        /// applying the outcome to a ball something deflected on the way,
-        /// not a gate the honest case has to squeeze through.
+        // The ball must still be close to the intended landing spot.
         const ARRIVAL_RADIUS: f32 = 24.0;
         let gap = (delivery.target.x - self.position.x).hypot(delivery.target.y - self.position.y);
         if gap > ARRIVAL_RADIUS {
             return;
         }
-        // ⚠ **…AND THE HEADER HAPPENS AT THE MAN.**
-        //
-        // The radius above says the ball got where it was AIMED. The
-        // outcome is a header — a velocity written onto the ball at heading
-        // height — and writing it because the ball reached a SPOT turns the
-        // ball round in mid-air whether or not the winner is under it.
-        // Measured off a recorded match: **a dozen a match**, reversing
-        // 160-180° at 2.75-3.0 m with the nearest man three metres away, in
-        // the band 11-17 m out from goal where a cross is attacked. That is
-        // the reported *"the ball bounces off something invisible above the
-        // player"*, and it is the same defect the block channels carried.
-        //
-        // The note above is right that a radius around the WINNER is not
-        // how a delivery arrives — a cross is aimed at a spot and the man
-        // runs onto it. So both halves are asked: the ball has to reach the
-        // spot, and he has to be able to head it when it does. If he is not
-        // there yet the hold keeps the ball in the heading band for ~40
-        // ticks and this is asked again on the next one; the deadline is
-        // what ends it if he never arrives, exactly as before.
-        //
-        // `PlayerReach::can_head` and nothing of this module's own: the
-        // award is a header, and a head reaches 0.75 m across the grass where
-        // a boot reaches 1.9 — one reach rule for every header, whoever
-        // plays it. `OF_CROSS_HEAD_ARRIVAL=off` measures it against the
-        // boot's reach, as before.
+        // Let the player take off while the cross is still coming down.
+        // The award alone must never change the flight.
+        if delivery.force_heading && self.position.z <= AerialReach::HIGHEST {
+            self.pending_aerial_strike = Some(delivery.winner_id);
+            self.aerial_delivery = Some(AerialDelivery {
+                force_heading: false,
+                ..delivery
+            });
+        }
+        if self.position.z > delivery.arrival_height {
+            return;
+        }
         let winner = players.iter().find(|p| p.id == delivery.winner_id);
         #[cfg(feature = "match-logs")]
         let to_winner = winner
@@ -437,7 +374,7 @@ impl Ball {
             if MatchContext::cross_head_arrival_off() {
                 PlayerReach::can_strike(self, p, true)
             } else {
-                PlayerReach::can_head(self.position, p)
+                PlayerReach::can_head_now(self.position, p)
             }
         });
         // A man who plays his own header is up for it before the ball comes
@@ -461,8 +398,18 @@ impl Ball {
         // point waiting for him is counting ticks, not arrivals.
         #[cfg(feature = "match-logs")]
         TeleportCensus::note_delivery_arrived(gap, to_winner, self.position.z, !in_reach);
-        self.apply_aerial_outcome(delivery, winner, events);
         self.aerial_delivery = None;
+        // An automatic clearance happens here. For Header the player's
+        // eventual strike will do both checks when he actually heads it.
+        if played_by_the_ball {
+            if self.flag_offside_striker(context, players, delivery.winner_id, events) {
+                return;
+            }
+            self.offside_snapshot =
+                self.offside_at_kick(delivery.winner_id, players, self.current_tick_cached);
+            self.pass_origin_restart = PassOriginRestart::OpenPlay;
+        }
+        self.apply_aerial_outcome(delivery, winner, events);
     }
 
     /// Has the delivery run out of time, or lost its winner to the bench or
@@ -504,9 +451,6 @@ impl Ball {
         winner: Option<&MatchPlayer>,
         events: &mut EventCollection,
     ) {
-        if delivery.force_heading {
-            self.pending_aerial_strike = Some(delivery.winner_id);
-        }
         self.velocity = match delivery.outcome {
             AerialOutcome::Header { drift } => drift,
             AerialOutcome::HookedBehind {
@@ -575,8 +519,6 @@ impl Ball {
                 self.previous_owner = Some(receiver);
                 self.pass_target_player_id = None;
                 self.claim_cooldown = 0;
-                self.offside_snapshot = None;
-                self.pass_origin_restart = PassOriginRestart::OpenPlay;
                 if let Some(p) = winner {
                     #[cfg(feature = "match-logs")]
                     {

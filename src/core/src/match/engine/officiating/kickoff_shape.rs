@@ -32,6 +32,7 @@
 //! [`ThrowInDelivery`]: crate::r#match::shared_states::ThrowInDelivery
 
 use crate::PlayerFieldPositionGroup;
+use crate::r#match::engine::officiating::restart_shape::RestartShape;
 use crate::r#match::{MatchPlayer, PlayerSide};
 use nalgebra::Vector3;
 
@@ -56,9 +57,8 @@ pub struct KickoffShape;
 
 impl KickoffShape {
     /// Law 8's ten yards — the distance the opponents keep from the ball
-    /// until it is in play. 73 u = 9.15 m, which is the centre circle's
-    /// radius and the same retreat `CornerShape` gives at the flag.
-    pub const CIRCLE: f32 = 73.0;
+    /// until it is in play. The centre circle has a radius of 9.15 m.
+    pub const CIRCLE: f32 = RestartShape::RETREAT;
 
     /// How far to the side of the ball the partner stands (3.25 m)…
     const PARTNER_SQUARE: f32 = 26.0;

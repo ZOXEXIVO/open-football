@@ -86,6 +86,10 @@ impl Player {
         {
             return ordinary * 0.55;
         }
+        // A credible role at another level buys time even without a farewell.
+        if self.continuing_role(date) {
+            return ordinary * 0.7;
+        }
         ordinary
     }
 

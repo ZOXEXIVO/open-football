@@ -6,6 +6,7 @@ use crate::club::player::PlanMilestone;
 use crate::club::player::squad::PathwayStage;
 use crate::club::staff::PlannedRole;
 use crate::club::staff::perception::SeniorRole;
+use crate::r#match::squad::selection::TacticalDuty;
 use crate::transfers::pipeline::Handover;
 use crate::transfers::pipeline::WatchAvailability;
 use crate::transfers::value::PlayerValuationCalculator;
@@ -128,6 +129,11 @@ impl Club {
     ) -> Option<u32> {
         let cover = FormationCover::read(self, job.incumbent, job.shirt, date, reserved)?;
         let main = self.teams.main()?;
+        if job.team_id != main.id
+            || job.duty != TacticalDuty::for_shirt(job.shirt, main.tactics.as_ref())
+        {
+            return None;
+        }
         cover
             .successor_meeting(
                 |p| {
@@ -141,7 +147,6 @@ impl Club {
                 },
                 |p, level| {
                     level.saturating_add(8) >= required
-                        && crate::RoleFamiliarity::level_for_slot(&p.positions, job.shirt) >= 14.0
                         && SeniorRole::read(p, job.shirt, main, date).involvement >= 4.0
                 },
             )

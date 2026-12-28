@@ -141,6 +141,7 @@ impl Opening {
     fn play(&self, competition: SelectionCompetition) -> Sheet {
         let team = self.club.teams.main().unwrap();
         let side = MatchdaySide {
+            competition_id: None,
             team,
             club: Some(&self.club),
             opponent: &self.visitor,

@@ -7,8 +7,10 @@
 //! one is live state, keyed to the match clock.
 
 use super::match_context::MatchContext;
-use crate::r#match::MatchPlayer;
 use crate::r#match::engine::flow::result::SubstitutionReason;
+use crate::r#match::engine::result::ExitReason;
+use crate::r#match::{MatchField, MatchPlayer, PlayerSide};
+use std::mem;
 
 pub struct SubstitutionRecord {
     pub team_id: u32,
@@ -32,79 +34,77 @@ pub struct SubstitutionRecord {
     pub break_ms: u64,
 }
 
-/// How many separate stoppages each side has spent on changes.
-///
-/// The Law gives a side five substitutions but only **three opportunities**
-/// to make them, the interval not counting as one. It is the reason real
-/// changes come in clusters — a double on the hour, a single at 72', two
-/// more at 80' — rather than as five separately-scheduled events, and
-/// without it a five-sub side simply interrupts the match five times.
-///
-/// A whole pass rides one window: the loop opens it on its first swap and
-/// every further swap in the same pass is free, which is exactly what a
-/// double change is.
-#[derive(Debug, Clone, Copy, Default)]
+/// A stoppage remains open through separate medical and tactical passes.
+/// Index zero is home. Neither side can spend the other side's opportunity.
+#[derive(Debug, Clone, Copy)]
 pub struct SubstitutionWindows {
-    home: u8,
-    away: u8,
+    spent: [u8; 2],
+    charged: [bool; 2],
     interval: bool,
-    /// Extra stoppages granted for extra time.
-    extra: u8,
+    limit: u8,
+}
+
+impl Default for SubstitutionWindows {
+    fn default() -> Self {
+        Self::new(Self::PER_TEAM)
+    }
 }
 
 impl SubstitutionWindows {
-    /// Stoppages a side may interrupt for a change over normal time.
-    /// Half-time is free and does not spend one.
     pub const PER_TEAM: u8 = 3;
 
-    /// Stoppages a side may interrupt for a change in this match so far.
+    pub fn new(limit: u8) -> Self {
+        Self {
+            spent: [0; 2],
+            charged: [false; 2],
+            interval: false,
+            limit,
+        }
+    }
+
     pub fn allowance(&self) -> u8 {
-        Self::PER_TEAM + self.extra
+        self.limit
     }
 
-    /// Extra time brings one more stoppage to make a change in.
     pub fn grant_extra_time(&mut self) {
-        self.extra += 1;
+        self.limit = self.limit.saturating_add(1);
     }
 
-    /// Windows this side has already spent.
-    pub fn spent(&self, is_home: bool) -> u8 {
-        if is_home { self.home } else { self.away }
+    pub fn spent(&self, home: bool) -> u8 {
+        self.spent[usize::from(!home)]
     }
 
-    /// Charge a side for interrupting play. Saturates rather than wrapping —
-    /// a forced injury change is allowed to exceed the allowance (it does in
-    /// the Law too), and the counter is only ever read as a comparison.
-    pub fn open(&mut self, is_home: bool) {
-        let slot = if is_home {
-            &mut self.home
-        } else {
-            &mut self.away
-        };
-        *slot = slot.saturating_add(1);
+    pub fn charged(&self, home: bool) -> bool {
+        self.charged[usize::from(!home)]
     }
 
-    /// The half-time whistle: the free opportunity is open.
-    ///
-    /// It is taken at the first stoppage of the second half rather than at
-    /// the break itself, because the break has no play to show a change in —
-    /// the period boundary re-forms both sides ten milliseconds later, so an
-    /// interval change was never walked, never recorded, and its marker on
-    /// the replay led nowhere. On that stoppage it is walked on and clipped
-    /// like every other change, and it is still the interval's: free, and
-    /// priced as one.
+    pub fn available(&self, home: bool) -> bool {
+        self.interval || self.charged(home) || self.spent(home) < self.limit
+    }
+
+    pub fn open(&mut self, home: bool) {
+        let side = usize::from(!home);
+        if !self.interval && !self.charged[side] {
+            self.spent[side] = self.spent[side].saturating_add(1);
+            self.charged[side] = true;
+        }
+    }
+
     pub fn open_interval(&mut self) {
+        self.charged = [false; 2];
         self.interval = true;
     }
 
-    /// Whether the interval is still waiting to be taken.
     pub fn at_interval(&self) -> bool {
         self.interval
     }
 
-    /// Taken by the first substitution pass after the restart, whether or
-    /// not either side changed on it — the manager has had his look.
     pub fn close_interval(&mut self) {
+        self.interval = false;
+    }
+
+    pub fn restart(&mut self) {
+        self.charged = [false; 2];
         self.interval = false;
     }
 }
@@ -113,7 +113,9 @@ impl MatchContext {
     /// He has left the pitch for good: his stat line and his physical state
     /// are taken now, at the minute he went, and stand over whatever the
     /// final whistle would have recorded for him.
-    pub fn record_departure(&mut self, player: &MatchPlayer) {
+    pub fn record_departure(&mut self, player: &MatchPlayer, reason: ExitReason) {
+        self.participation
+            .leave(player.id, self.total_match_time, reason);
         let minutes = player.minutes_played_at(self.total_match_time);
         self.substituted_out_stats
             .push((player.id, player.to_match_end_stats(minutes)));
@@ -121,6 +123,31 @@ impl MatchContext {
             .push(player.to_physical_snapshot(self.total_match_time));
         #[cfg(feature = "match-logs")]
         player.tally_motion(&mut self.tally);
+    }
+
+    /// Update the role snapshots used for runs, line height and pair play
+    /// after a reshuffle. Event statistics stay on the live field players.
+    pub(crate) fn sync_roles(&mut self, field: &MatchField) {
+        let active: Vec<_> = field.players.iter().filter(|p| !p.off_pitch).collect();
+        for &player in &active {
+            self.participation.observe(player, self.total_match_time);
+            self.players.refresh_role(player);
+        }
+        self.refresh_partnerships(field, &active);
+        self.invalidate_skill_aggregates();
+    }
+
+    pub(crate) fn refresh_partnerships(&mut self, field: &MatchField, active: &[&MatchPlayer]) {
+        let mut map = mem::take(&mut self.chemistry);
+        map.rebuild(active, |team| {
+            let shape = if field.side_of(team) == PlayerSide::Left {
+                field.left_team_tactics.tactic_type
+            } else {
+                field.right_team_tactics.tactic_type
+            };
+            self.formation_familiarity(team).of(shape)
+        });
+        self.chemistry = map;
     }
 
     /// Extra time brings one more change and one more stoppage to make it
@@ -145,11 +172,7 @@ impl MatchContext {
     pub fn can_substitute(&self, team_id: u32) -> bool {
         let windows = &self.substitution_windows;
         self.subs_used_by_team(team_id) < self.max_substitutions_per_team
-            && (windows.at_interval()
-                || windows.spent(team_id == self.field_home_team_id) < windows.allowance()
-                || self.substitutions.iter().any(|change| {
-                    change.team_id == team_id && change.match_time == self.total_match_time
-                }))
+            && windows.available(team_id == self.field_home_team_id)
     }
 
     pub fn record_substitution(

@@ -1,3 +1,4 @@
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperDebug, KeeperPenaltyStance, KeeperRead,
     KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition, KeeperShotDive,
@@ -57,10 +58,8 @@ impl StateProcessingHandler for GoalkeeperPreparingForSaveState {
         // second of flight) and cannot see a shot into the corner coming;
         // this reads the projected crossing point and the time left. See
         // [`KeeperShotDive`].
-        if KeeperShotDive::should_launch(ctx) {
-            return Some(StateChangeResult::with_goalkeeper_state(
-                GoalkeeperState::Diving,
-            ));
+        if let Some(launch) = KeeperShotDive::launch(ctx) {
+            return Some(launch);
         }
 
         if self.should_dive(ctx)
@@ -123,53 +122,8 @@ impl StateProcessingHandler for GoalkeeperPreparingForSaveState {
         let speed_boost =
             (1.6 + prof.shot_stopping * 0.6 + prof.dive_reach * 0.5) * prof.explosive_mult;
 
-        // If a shot has been fired, the projected goal-line crossing is
-        // cached on the ball. Commit to that line instead of chasing
-        // the ball's current position — a real keeper picks a spot on
-        // the line and dives there. Without this the keeper lost ground
-        // tick-by-tick to the 5.6 u/tick shot and never saved anything.
-        if let Some(target) = &ctx.tick_context.ball.cached_shot_target {
-            let goal_pos = ctx.ball().direction_to_own_goal();
-            // Guard `target.goal_line_y`, but from a set position OFF the
-            // line rather than on it — see `KeeperSetPosition` for why
-            // standing on the line put the ball inside the goal frame
-            // after every catch. Z ignored: we move on the ground.
-            let intercept_point = KeeperSetPosition::set_point(
-                goal_pos,
-                // His read of it, which lags the truth and converges on it
-                // — see [`KeeperShotReaction::crossing_y`] — brought into
-                // HIS OWN PLANE, which is where he is adjudicated. The same
-                // projection the dive aims down, so the two cannot disagree
-                // about where the ball is going to be. See
-                // [`KeeperSetPosition::set_point`].
-                KeeperShotDive::crossing_at(
-                    ctx.player.position.x,
-                    target.struck_from,
-                    goal_pos.x,
-                    KeeperShotReaction::crossing_y(ctx, &prof, goal_pos, target),
-                )
-                .y,
-                (ball_position - goal_pos).magnitude(),
-                ctx.context.field_size.width as f32,
-                prof.positioning,
-                // He does not back-pedal at a struck ball — see
-                // [`KeeperSetPosition::set_point`].
-                (ctx.player.position.x - goal_pos.x).abs(),
-            );
-            // …but only as fast as a set keeper moves. Everything past a
-            // side-step has to come out of the dive; see
-            // [`KeeperShotReaction`].
-            return Some(KeeperShotReaction::on_foot(
-                ctx,
-                &prof,
-                SteeringBehavior::Arrive {
-                    target: intercept_point,
-                    slowing_distance: 3.0,
-                }
-                .calculate(ctx.player)
-                .velocity
-                    * speed_boost,
-            ));
+        if let Some(step) = KeeperShotReaction::step(ctx, &prof, speed_boost, 3.0) {
+            return Some(step);
         }
 
         // **A dead ball at his goal.** He is set for it on his mark — on
@@ -211,13 +165,22 @@ impl StateProcessingHandler for GoalkeeperPreparingForSaveState {
         // consumer of his mileage, 1587 m at a jog, moving in 42% of the
         // ticks he spent here. Same anisotropic tolerance the resting model
         // uses — the ball is close, so it stays at its tight end.
-        if KeeperRestPosition::is_set_with(
-            ctx.player.position,
-            set,
-            prof.concentration,
-            ball_distance,
-            field_width,
-        ) {
+        // On a wide approach, matching the near post laterally still
+        // leaves it open if the winger gets level with the keeper.
+        // Use the tighter lateral tolerance for retreat along this angle.
+        let exposed = (ball_position.y - goal_pos.y).abs() > GOAL_WIDTH
+            && (ctx.player.position.x - set.x)
+                * KeeperSetPosition::into_pitch(goal_pos, field_width)
+                > KeeperRestPosition::lateral_tolerance(prof.concentration);
+        if !exposed
+            && KeeperRestPosition::is_set_with(
+                ctx.player.position,
+                set,
+                prof.concentration,
+                ball_distance,
+                field_width,
+            )
+        {
             return Some(Vector3::zeros());
         }
         let step = SteeringBehavior::Arrive {

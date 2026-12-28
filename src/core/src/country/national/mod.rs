@@ -201,7 +201,8 @@ impl NationalTeam {
                     let Some(appearance) = appearances.get(&player.id) else {
                         continue;
                     };
-                    if appearance.country_id != self.country_id || !appearance.record(player, &side)
+                    if appearance.country_id != self.country_id
+                        || !appearance.record(player, &side, true)
                     {
                         continue;
                     }
@@ -336,13 +337,25 @@ impl NationalTeam {
 
     fn collect_match_pool<'a>(&'a self, clubs: &[&'a Club]) -> Vec<&'a Player> {
         let mut all_players: Vec<&Player> = Vec::new();
-        for squad_player in &self.squad {
-            for club in clubs.iter() {
-                for team in club.teams.iter() {
-                    if let Some(player) = team.players.find(squad_player.player_id) {
-                        all_players.push(player);
-                    }
-                }
+        for pick in &self.squad {
+            // Search the selected club first. A loan or a transfer after the
+            // call-up can move a player across a border without ending duty.
+            let locate = |club: &&'a Club| {
+                club.teams
+                    .iter()
+                    .find_map(|team| team.players.find(pick.player_id))
+            };
+            let player = clubs
+                .iter()
+                .find(|c| c.id == pick.club_id)
+                .and_then(locate)
+                .or_else(|| clubs.iter().find_map(locate));
+            if let Some(player) = player
+                && !player.player_attributes.is_injured
+                && !player.international_retired
+                && !player.retired
+            {
+                all_players.push(player);
             }
         }
         for player in &self.generated_squad {

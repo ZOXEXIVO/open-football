@@ -18,13 +18,8 @@ mod motion;
 use fabric::Fabric;
 use motion::Motion;
 
-/// One face of the continuous net.
-///
-/// The panel is a trapezoid in its own frame: `across` spans it, `up` runs
-/// from its bottom edge, and the up-extent may differ at the two ends — which
-/// is what lets the side netting drop from the crossbar to the back bar
-/// rather than standing as a rectangle. `normal` points out of the goal,
-/// which is the way the ball pushes.
+/// A rectangular face of the continuous net. `across` and `up` follow its
+/// edges. The outward normal gives the direction of a ball's push.
 pub struct NetPanel {
     /// Undisturbed vertex positions, relative to the entity's translation.
     /// The mesh is rewritten from these every frame rather than accumulated,
@@ -40,9 +35,8 @@ pub struct NetPanel {
     up: Vec3,
     normal: Vec3,
     half_across: f32,
-    /// Up-extent at the `across = -half` and `across = +half` ends.
-    edge_near: f32,
-    edge_far: f32,
+    /// Length along `up`, the net depth on the roof and the height on each wall.
+    extent: f32,
     trim: Vec<(usize, Vec3)>,
     positions: Vec<[f32; 3]>,
 }
@@ -69,13 +63,6 @@ impl NetPanel {
         }
     }
 
-    /// Up-extent at `u`, which runs -1..1 across the panel.
-    #[inline]
-    fn edge_at(&self, u: f32) -> f32 {
-        let t = (u * 0.5 + 0.5).clamp(0.0, 1.0);
-        self.edge_near + (self.edge_far - self.edge_near) * t
-    }
-
     /// Extra points near the binding let the weave turn around a low
     /// ball without drawing a long triangle from the anchor through it.
     fn division(index: u32, steps: u32) -> f32 {
@@ -86,18 +73,13 @@ impl NetPanel {
         (index as f32 - 0.75) / (span + 0.5)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the panel frame, trapezoid dimensions and grid describe a single face"
-    )]
     fn build(
         origin: Vec3,
         across: Vec3,
         up: Vec3,
         normal: Vec3,
         half_across: f32,
-        edge_near: f32,
-        edge_far: f32,
+        extent: f32,
         steps: UVec2,
     ) -> (Self, PanelMesh) {
         let (nx, ny) = (steps.x.max(1), steps.y.max(1));
@@ -110,18 +92,15 @@ impl NetPanel {
             up,
             normal,
             half_across,
-            edge_near,
-            edge_far,
+            extent,
             trim: Vec::new(),
             positions: Vec::new(),
         };
         let mut uvs = Vec::with_capacity(capacity);
-        // Keep a full cord at each end. The trapezoid loses rows as it
-        // narrows, so preserve the spacing instead of squeezing the grid.
+        // Whole openings keep a cord on every edge of the rectangle.
         let openings = |length: f32| (length / Netting::MESH_SQUARE).round();
         let columns = openings(2.0 * half_across);
-        let near = openings(edge_near);
-        let far = openings(edge_far);
+        let rows = openings(extent);
 
         for row in 0..=ny {
             let v = Self::division(row, ny);
@@ -130,7 +109,7 @@ impl NetPanel {
                 let u = t * 2.0 - 1.0;
                 panel.param.push(Vec2::new(u, v));
                 panel.rest.push(panel.point(u, v));
-                uvs.push([t * columns, v * (near + t * (far - near))]);
+                uvs.push([t * columns, v * rows]);
             }
         }
 
@@ -178,13 +157,12 @@ impl NetPanel {
         let across = offset.dot(self.across);
         let along = across.clamp(-self.half_across, self.half_across);
         let u = along / self.half_across;
-        let height = self.edge_at(u);
         let up = offset.dot(self.up);
-        let rise = up.clamp(0., height);
+        let rise = up.clamp(0., self.extent);
         if (across - along).abs() > Netting::GIVE_SIDE || (up - rise).abs() > radius {
             return None;
         }
-        let bow = Self::drape(self.normal, u, rise / height).dot(self.normal);
+        let bow = Self::drape(self.normal, u, rise / self.extent).dot(self.normal);
         let depth = plane + radius - bow;
         (depth > 0.).then_some(Contact {
             centre,
@@ -197,7 +175,7 @@ impl NetPanel {
 
     fn point(&self, u: f32, v: f32) -> Vec3 {
         self.across * (u * self.half_across)
-            + self.up * (v * self.edge_at(u))
+            + self.up * (v * self.extent)
             + Self::drape(self.normal, u, v)
     }
 
@@ -359,6 +337,30 @@ impl Net {
     }
 }
 
+/// A miss can drop below the roof or curve behind a post on its way
+/// to the boards. Remember where the shot crossed the line for as long
+/// as it stays behind the goal. A replay starting in the net may have
+/// no crossing sample, so the recorded position still counts on its own.
+#[derive(Default)]
+pub(crate) struct GoalCrossing {
+    approach: Option<Vec3>,
+    missed: bool,
+}
+
+impl GoalCrossing {
+    pub(crate) fn missed(&mut self, ball: Vec3) -> bool {
+        if ball.x.abs() <= Field::HALF_LENGTH {
+            self.approach = Some(ball);
+            self.missed = false;
+        } else if let Some(from) = self.approach.take() {
+            let line = Field::HALF_LENGTH.copysign(ball.x);
+            let fraction = (line - from.x) / (ball.x - from.x);
+            self.missed = !Netting::within_frame(from.lerp(ball, fraction));
+        }
+        self.missed
+    }
+}
+
 /// Both goals: the frame, and the netting hung on it.
 pub struct Netting;
 
@@ -368,27 +370,19 @@ impl Netting {
     /// physics rebounds the ball off the woodwork.
     const POST_RADIUS: f32 = Field::POST_RADIUS;
 
-    // Adjacent faces share every point along a seam. The shorter back
-    // uses the side's full row count to resolve low, rolling contacts.
-    const BACK_STEPS: UVec2 = UVec2::new(62, 22);
-    const SIDE_STEPS: UVec2 = UVec2::new(22, 22);
-    const ROOF_STEPS: UVec2 = UVec2::new(62, 22);
+    // Match the divisions at every seam. Keep the vertical spacing below
+    // half a ball radius so the taller panels wrap under low shots.
+    const BACK_STEPS: UVec2 = UVec2::new(62, 34);
+    const SIDE_STEPS: UVec2 = UVec2::new(22, Self::BACK_STEPS.y);
+    const ROOF_STEPS: UVec2 = UVec2::new(Self::BACK_STEPS.x, Self::SIDE_STEPS.x);
 
     /// Side of one mesh square, in metres. A goal net is knotted at about
     /// this pitch, and it is what turns the panel's real size into a texture
     /// repeat count — see [`Textures::cords`].
     const MESH_SQUARE: f32 = 0.12;
 
-    /// How far the netting lets the ball past each panel, matching the
-    /// engine's `GoalNet::GIVE_BACK` (8 game units) and `GIVE_SIDE` (4).
-    /// The back net is hung slack and bags; the sides and roof are pulled
-    /// tighter, which is why a ball driven into the side netting stops
-    /// against it rather than in it.
-    ///
-    /// They differ, and using the largest for all three axes is what let a
-    /// ball SAILING OVER THE BAR count as being in the goal — 3.4 m is
-    /// inside 2.44 + 1.0 and outside 2.44 + 0.5. See
-    /// [`Self::inside_a_goal`].
+    /// Maximum stretch in metres. The loose back gives 8 game units,
+    /// the tighter sides and roof 4, matching the engine's `GoalNet`.
     const GIVE_BACK: f32 = 8.0 * Field::METERS_PER_UNIT;
     const GIVE_SIDE: f32 = 4.0 * Field::METERS_PER_UNIT;
 
@@ -431,7 +425,7 @@ impl Netting {
         let depth = p.x.abs() - Field::HALF_LENGTH;
         let rear = Vec3::new(
             Field::NET_DEPTH,
-            Field::NET_BACK_HEIGHT,
+            Field::PHYSICS_GOAL_HEIGHT,
             Field::PHYSICS_GOAL_HALF_WIDTH,
         );
         let tie = Vec3::new(depth, p.y, p.z.abs()).distance(rear);
@@ -445,7 +439,7 @@ impl Netting {
 
     fn panels(side: f32) -> [(NetPanel, PanelMesh); 4] {
         let goal_line = side * Field::HALF_LENGTH;
-        let back_height = Field::NET_BACK_HEIGHT;
+        let height = Field::PHYSICS_GOAL_HEIGHT;
         let half_goal = Field::PHYSICS_GOAL_HALF_WIDTH;
         let out = Vec3::X * side;
         let back = NetPanel::build(
@@ -454,8 +448,7 @@ impl Netting {
             Vec3::Y,
             out,
             half_goal,
-            back_height,
-            back_height,
+            height,
             Self::BACK_STEPS,
         );
         let flank = |sign: f32| {
@@ -469,27 +462,17 @@ impl Netting {
                 Vec3::Y,
                 Vec3::Z * sign,
                 Field::NET_DEPTH * 0.5,
-                Field::PHYSICS_GOAL_HEIGHT,
-                back_height,
+                height,
                 Self::SIDE_STEPS,
             )
         };
-        let slope = Vec3::new(
-            side * Field::NET_DEPTH,
-            back_height - Field::PHYSICS_GOAL_HEIGHT,
-            0.,
-        );
-        let length = slope.length();
-        let along = slope / length;
-        let above = Vec3::new(-along.y * side, along.x * side, 0.).normalize();
         let roof = NetPanel::build(
-            Vec3::new(goal_line, Field::PHYSICS_GOAL_HEIGHT, 0.),
+            Vec3::new(goal_line, height, 0.),
             Vec3::Z,
-            along,
-            above,
+            out,
+            Vec3::Y,
             half_goal,
-            length,
-            length,
+            Field::NET_DEPTH,
             Self::ROOF_STEPS,
         );
         [back, flank(-1.), flank(1.), roof]
@@ -509,57 +492,18 @@ impl Netting {
             .map(Football::centre)
     }
 
-    /// Is the ball inside one of the two goals?
-    ///
-    /// **A net bags because the ball is IN it.** Nothing else moves one: a
-    /// ball passing outside a post is beside the netting, not against it,
-    /// and one thumped down the touchline is not near a goal at all.
-    ///
-    /// Each panel used to answer that for itself, from its own plane and
-    /// extent, and the side panels cannot — their plane is the post, which
-    /// divides the whole world into "inside the goal" and "the rest of the
-    /// pitch", and their `across` axis is the goal's 1.9 m depth, which a
-    /// shot crossing the goal line satisfies exactly. So every ball that
-    /// missed WIDE was read as pressing on the side netting from the
-    /// inside, by however far wide it had missed.
-    ///
-    /// One test for the whole net, in the one place that knows where the
-    /// goals are. The bounds are the goal's own volume plus the netting's
-    /// slack, since the engine settles the ball INSIDE the mesh
-    /// ([`Self::GIVE_BACK`] / [`Self::GIVE_SIDE`]) and those balls must
-    /// still count.
-    ///
-    /// ⚠ **The goal line gets no grace at all, and that is the load-bearing
-    /// half.** Every other bound is a metre or less from a genuinely wide
-    /// shot, so the only thing that separates a ball bagging the side
-    /// netting from one flashing past the post is whether it is BEHIND THE
-    /// LINE. Allowing even a ball's radius of slack there lets the miss
-    /// back in: a shot that goes wide crosses the plane of the goal line
-    /// exactly, which is the frame the artefact was drawn on.
-    /// `pub(crate)` so the soundtrack can ask the SAME question rather than
-    /// asking its own: the paragraphs above are there because "in the goal"
-    /// has exactly one answer in this crate, and a second copy of the rule is
-    /// how the net comes to rustle for a ball the mix says went wide.
+    /// Where a ball can enter between the posts and beneath the bar.
+    /// Only a contact already in progress may stretch past these bounds.
+    fn within_frame(ball: Vec3) -> bool {
+        ball.z.abs() < Field::PHYSICS_GOAL_HALF_WIDTH + Field::POST_RADIUS
+            && ball.y < Field::PHYSICS_GOAL_HEIGHT
+    }
+
+    /// The net and its sound share the same strict entry volume. Keep the
+    /// goal line exact and allow the recorded ball to stretch the back.
     pub(crate) fn inside_a_goal(ball: Vec3) -> bool {
-        // Distance past the nearer goal line — negative out on the pitch.
-        let past_line = ball.x.abs() - Field::HALF_LENGTH;
-        past_line > 0.0
-            // ⚠ **No lateral grace, for the same reason the goal line gets
-            // none.** `GIVE_SIDE` is the slack the engine settles a ball
-            // INTO the side netting by, and it is measured inward from the
-            // panel; adding it to the half-width instead put a 50 cm band
-            // just OUTSIDE each post inside the goal. That was nearly
-            // unreachable while a ball wide of the post was snapped back
-            // onto the pitch the instant it crossed the line. It is not any
-            // more — a miss now runs on behind the goal (`core::RunOff`)
-            // and passes straight through that band on its way to the
-            // hoardings, and every one of them would ripple the side net as
-            // if it had gone in. The post's own radius is the honest
-            // boundary: a ball touching the outside of the post is not in
-            // the goal.
-            && past_line < Field::NET_DEPTH + Self::GIVE_BACK
-            && ball.z.abs() < Field::PHYSICS_GOAL_HALF_WIDTH + Field::POST_RADIUS
-            && ball.y < Self::roof_ceiling(past_line)
+        let depth = ball.x.abs() - Field::HALF_LENGTH;
+        depth > 0. && depth < Field::NET_DEPTH + Self::GIVE_BACK && Self::within_frame(ball)
     }
 
     /// **The ball is clear of the goal** — the release for anything that
@@ -587,42 +531,7 @@ impl Netting {
         past_line < -Self::RELEASE
             || past_line > Field::NET_DEPTH + Self::GIVE_BACK + Self::RELEASE
             || ball.z.abs() > Field::PHYSICS_GOAL_HALF_WIDTH + Field::POST_RADIUS + Self::RELEASE
-            || ball.y > Self::roof_ceiling(past_line.clamp(0.0, Field::NET_DEPTH)) + Self::RELEASE
-    }
-
-    /// **How high the roof netting reaches, `past_line` metres behind the
-    /// goal line.**
-    ///
-    /// The lid used to be flat at the crossbar plus the side give — 2.94 m
-    /// across the whole 2.9 m of depth. A goal's roof net does not do
-    /// that. It is a membrane pinned along two bars: the 2.44 m crossbar
-    /// at the front and [`Field::NET_BACK_HEIGHT`] at the back, which is
-    /// why a ball driven in under the bar dips as it goes, and it is the
-    /// shape the roof PANEL is already built to ([`Netting::roof`] takes
-    /// an `edge_near` and an `edge_far`).
-    ///
-    /// **And the give goes to zero at both ends**, for the reason
-    /// `GoalNet::slack_at` gives in the engine: a membrane tied along an
-    /// edge cannot be pushed AT that edge. Full slack in the middle of the
-    /// panel, none at the bar. Carried here because the front pin is the
-    /// crossbar itself, so without it a ball that has just cleared the bar
-    /// is half a metre inside the volume at the exact moment it goes over.
-    ///
-    /// A flat lid is only ever wrong for a ball ABOVE the goal, and until
-    /// a miss started running on behind the byline (`core::RunOff`) there
-    /// was hardly ever one there. There is now: every ball over the bar
-    /// flies the length of the goal at two and a half metres or more, and
-    /// each one rippled the netting on its way over as though it had gone
-    /// in. Reported 2026-08-21.
-    ///
-    /// Past the back bar the mesh has stopped sloping — it is the back
-    /// panel from there on, and that panel's top IS the back height.
-    #[inline]
-    fn roof_ceiling(past_line: f32) -> f32 {
-        let t = (past_line / Field::NET_DEPTH).clamp(0.0, 1.0);
-        let mesh =
-            Field::PHYSICS_GOAL_HEIGHT + (Field::NET_BACK_HEIGHT - Field::PHYSICS_GOAL_HEIGHT) * t;
-        mesh + Self::GIVE_SIDE * 4.0 * t * (1.0 - t)
+            || ball.y > Field::PHYSICS_GOAL_HEIGHT + Self::RELEASE
     }
 }
 
@@ -664,7 +573,34 @@ mod tests {
                 }
             }
             // Two long edges across the back, three around each side.
-            assert_eq!(count, 2 * 63 + 6 * 23);
+            let across = Netting::BACK_STEPS.x as usize + 1;
+            let rows = Netting::BACK_STEPS.y as usize + 1;
+            let depth = Netting::SIDE_STEPS.x as usize + 1;
+            assert_eq!(count, 2 * across + 2 * (2 * depth + rows));
+        }
+    }
+
+    #[test]
+    fn the_net_is_rectangular_all_the_way_to_the_rear_anchors() {
+        for side in [-1., 1.] {
+            let (net, _) = Net::new(side);
+            let [back, left, right, roof] = &net.panels;
+            assert_eq!(roof.normal, Vec3::Y);
+            for panel in [back, left, right] {
+                for (relative, uv) in panel.rest.iter().zip(&panel.param) {
+                    if uv.y == 1. {
+                        let top = panel.origin + *relative;
+                        assert_eq!(top.y, Field::PHYSICS_GOAL_HEIGHT);
+                    }
+                }
+            }
+            for sign in [-1., 1.] {
+                let front = roof.origin + roof.point(sign, 0.);
+                let rear = roof.origin + roof.point(sign, 1.);
+                assert_eq!(front.y, Field::PHYSICS_GOAL_HEIGHT);
+                assert!((rear - front).distance(Vec3::X * side * Field::NET_DEPTH) < 1e-5);
+                assert_eq!(Netting::freedom(rear), 0.);
+            }
         }
     }
 
@@ -716,8 +652,9 @@ mod tests {
             }
         }
         for i in 0..=across {
-            let top = rows * (across + 1) + i;
-            assert!(point(back, top).distance(point(roof, top)) < 1e-5);
+            let top = point(back, rows * (across + 1) + i);
+            let rear = point(roof, depth * (across + 1) + i);
+            assert!(top.distance(rear) < 1e-5);
         }
     }
 
@@ -803,9 +740,10 @@ mod tests {
             let (mut net, _) = Net::new(side);
             for (x, y, z, faces) in [
                 (54.90, 0.42, 0., 1),
+                (54.50, 2.10, 0., 1),
                 (54.29, 0., 1.5, 1),
                 (53.4, 0.62, 3.615, 1),
-                (53.5, 1.59, 1., 1),
+                (53.5, Field::PHYSICS_GOAL_HEIGHT - 0.15, 1., 1),
                 (54.284, 0.36, -3.509, 2),
             ] {
                 let point = Vec3::new(side * x, y, z);
@@ -824,7 +762,7 @@ mod tests {
         let (mut net, _) = Net::new(1.);
         let ball = Vec3::new(
             Field::HALF_LENGTH + Field::NET_DEPTH + 0.5,
-            Field::NET_BACK_HEIGHT * 0.5,
+            Field::PHYSICS_GOAL_HEIGHT * 0.5,
             0.0,
         );
         assert!(net.update(Some(ball), &[(0., ball)])[0]);
@@ -903,16 +841,17 @@ mod tests {
                 let p = &net.panels[face];
                 p.positions[idx][0] - p.rest[idx].x
             };
-            let back = |col: usize| sample(0, 11 * 63 + col);
+            let middle = |face: usize| net.panels[face].rest.len() / 2;
+            let back = |col: usize| sample(0, middle(0) - Netting::BACK_STEPS.x as usize / 2 + col);
             let d = [
                 back(6),
                 back(16),
                 back(31),
                 back(46),
                 back(56),
-                sample(1, 11 * 23 + 11),
-                sample(2, 11 * 23 + 11),
-                sample(3, 11 * 63 + 31),
+                sample(1, middle(1)),
+                sample(2, middle(2)),
+                sample(3, middle(3)),
             ];
             if i == 14 {
                 assert!(d[2] > 0.45 && d[0].abs() < 0.005 && d[4].abs() < 0.005);
@@ -1075,40 +1014,21 @@ mod tests {
         )));
     }
 
-    /// **The lid slopes, because the roof netting does.**
-    ///
-    /// A goal's roof net runs from the 2.44 m crossbar down to
-    /// [`Field::NET_BACK_HEIGHT`], and the volume test used to hold the
-    /// crossbar's height across the whole 2.9 m of depth. Nothing was ever
-    /// up there to notice until a miss started running on behind the goal
-    /// (`core::RunOff`): now every ball over the bar flies the length of
-    /// the goal at two and a half metres or more, and a flat lid ripples
-    /// the netting for each one as though it had gone in.
     #[test]
-    fn a_ball_over_the_goal_never_reaches_the_netting() {
-        // Just under the bar at the line is in; the same height at the
-        // back bar is over the roof net, which has sloped away beneath it.
-        assert!(Netting::inside_a_goal(Vec3::new(
-            Field::HALF_LENGTH + 0.1,
-            2.3,
-            0.0
-        )));
-        assert!(
-            !Netting::inside_a_goal(Vec3::new(Field::HALF_LENGTH + Field::NET_DEPTH, 2.3, 0.0)),
-            "the roof net is {:.2} m up at the back bar — a ball at 2.30 m \
-             is over the top of it",
-            Field::NET_BACK_HEIGHT
-        );
-        // The whole flight of a ball skied over the bar, from the line to
-        // the back of the netting. None of it is in the goal.
-        let mut depth = 0.05;
-        while depth < Field::NET_DEPTH + Netting::GIVE_BACK {
-            assert!(
-                !Netting::inside_a_goal(Vec3::new(Field::HALF_LENGTH + depth, 2.6, 0.0)),
-                "a ball 2.60 m up — above the 2.44 m bar — registered inside \
-                 the goal {depth:.2} m past the line"
-            );
-            depth += 0.05;
+    fn only_a_shot_under_the_bar_can_enter_at_any_depth() {
+        for side in [-1., 1.] {
+            for depth in [
+                0.05,
+                Field::NET_DEPTH * 0.5,
+                Field::NET_DEPTH,
+                Field::NET_DEPTH + 0.3,
+            ] {
+                let x = side * (Field::HALF_LENGTH + depth);
+                let bar = Vec3::new(x, Field::PHYSICS_GOAL_HEIGHT, 0.);
+                assert!(Netting::inside_a_goal(bar - Vec3::Y * 0.14));
+                assert!(!Netting::inside_a_goal(bar));
+                assert!(!Netting::inside_a_goal(bar + Vec3::Y * 0.16));
+            }
         }
     }
 
@@ -1138,10 +1058,10 @@ mod tests {
                     assert_eq!(across, 60.);
                 }
                 let near = mesh.uv.iter().rev().find(|uv| uv[0] == 0.).unwrap()[1];
+                assert_eq!(near, last[1]);
                 for pitch in [
                     2. * panel.half_across / across,
-                    panel.edge_near / count(1, near),
-                    panel.edge_far / count(1, last[1]),
+                    panel.extent / count(1, last[1]),
                 ] {
                     assert!((pitch - 0.12).abs() < 0.006, "{pitch}");
                 }

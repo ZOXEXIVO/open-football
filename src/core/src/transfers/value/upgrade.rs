@@ -20,8 +20,10 @@
 use crate::club::board::mandate::MinutesCurve;
 use crate::club::player::contract::contract::ClubLevelAnchor;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::transfers::pipeline::TransferRequest;
 use crate::transfers::squad::plan::{BriefTier, RoleWeight};
-use crate::{Club, PlayerFieldPositionGroup};
+use crate::{Club, PlayerFieldPositionGroup, PlayerPositionType};
+use chrono::NaiveDate;
 
 /// The marginal value of one unit of a club's money.
 ///
@@ -233,30 +235,34 @@ impl UpgradeMath {
         fee * Self::AGENT_SHARE
     }
 
-    /// The best observable level a club already fields in one position
-    /// group — the fallback incumbent when no brief names the shirt.
-    ///
-    /// Only a fallback: the brief's slot carries the level of the man who
-    /// actually wears the shirt being shopped for, and that is the honest
-    /// comparison. Against the group's BEST, a second centre-back always
-    /// reads as a downgrade.
-    ///
-    /// Reads [`AbilityEstimator::observable_level`], never hidden ability:
-    /// the buying club's own coach is judging his own players by what he
-    /// sees them do, which is the same currency the scout's assessment of
-    /// the target is denominated in.
-    pub(crate) fn incumbent_level(club: &Club, group: PlayerFieldPositionGroup) -> f32 {
-        club.first_team()
-            .map(|team| {
-                team.players
-                    .players
-                    .iter()
-                    .filter(|p| !p.is_on_loan() && p.position().position_group() == group)
-                    .map(AbilityEstimator::observable_level)
-                    .max()
-                    .unwrap_or(0)
-            })
-            .unwrap_or(0) as f32
+    /// Compare a target to the named incumbent, including the recorded
+    /// standard of a departing player already off the roster.
+    pub(crate) fn incumbent_level(
+        club: &Club,
+        shirt: PlayerPositionType,
+        request: Option<&TransferRequest>,
+        day: NaiveDate,
+    ) -> f32 {
+        if let Some(request) = request
+            && let Some(owner) = request.incumbent
+        {
+            let level = club
+                .teams
+                .iter()
+                .find_map(|team| team.players.find(owner.player_id))
+                .map(|p| AbilityEstimator::level_on(p, day))
+                .filter(|level| *level > 0)
+                .unwrap_or(request.ideal_ability);
+            return f32::from(level);
+        }
+        let level = club.first_team().and_then(|team| {
+            team.players
+                .iter()
+                .filter(|p| !p.is_on_loan() && p.position() == shirt)
+                .map(|p| AbilityEstimator::level_on(p, day))
+                .max()
+        });
+        f32::from(level.unwrap_or_default())
     }
 
     /// Share of the shirt at which the man a signing displaces stops being

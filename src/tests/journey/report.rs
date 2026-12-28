@@ -1,8 +1,10 @@
+mod distributions;
 use super::cohorts::{ArrivalCase, Snapshot};
 use super::market::Markets;
 use super::pathways::Pathways;
 use super::{Run, SimulatorData};
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
+pub(super) use distributions::Survey;
 use flate2::{Compression, write::GzEncoder};
 use simulator_core::club::player::mind::{GoalKind, objective::Action};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -41,6 +43,7 @@ pub(super) struct Report {
     bytes: u64,
     peak: u64,
     fingerprint: u64,
+    pub survey: Survey,
     pub tick_time: Duration,
     pub failures: u64,
     pub matches: u64,
@@ -62,7 +65,7 @@ pub(super) struct Report {
     pub rates: BTreeMap<(&'static str, String), Rate>,
     pub annual: Vec<String>,
     pub residents: Vec<u64>,
-    pub cases: Vec<(String, u32, i64)>,
+    pub cases: Vec<(NaiveDate, String, u32, i64)>,
     pub rows: Vec<(NaiveDate, u32, String, String)>,
     pub followups: HashSet<(u32, u32)>,
 }
@@ -111,6 +114,7 @@ impl Report {
             BufWriter::with_capacity(256 * 1024, File::create(run.output.join(name)).unwrap())
         };
         let mut result = Self {
+            survey: Survey::new(run),
             trail: Some(GzEncoder::new(file("events.tsv.gz"), Compression::fast())),
             issues: Some(file("issues.tsv")),
             paths: Pathways::open(file("pathways.tsv")),
@@ -153,6 +157,7 @@ impl Report {
             }
         }
         self.fingerprint = hash.finish();
+        self.survey.census(world);
         println!(
             "opened {} continents {} clubs data={:016x} registered={players} free={}",
             world.continents.len(),
@@ -166,6 +171,7 @@ impl Report {
         id.is_multiple_of(257) || self.flagged.contains(&id) || self.cohort.contains_key(&id)
     }
     pub fn rate(&mut self, name: &'static str, band: &str, hit: bool) {
+        self.survey.rate(name, band, hit);
         let row = self.rates.entry((name, band.to_owned())).or_default();
         row.count += u64::from(hit);
         row.base += 1;
@@ -191,7 +197,7 @@ impl Report {
         self.event(day, id, kind, detail);
     }
     pub fn unusual(&mut self, day: NaiveDate, id: u32, kind: &str, score: i64, detail: String) {
-        self.cases.push((kind.to_owned(), id, score));
+        self.cases.push((day, kind.to_owned(), id, score));
         if let Some(file) = &mut self.issues {
             writeln!(file, "{day}\t{id}\treview\t{kind}\t{detail}").unwrap();
         }
@@ -223,7 +229,7 @@ impl Report {
             format!("{:.3}", self.effort / self.scored as f64)
         };
         format!(
-            "seed={} generated={} workers={} coordinator=1 match_workers={} arm={arm} observer={} mode={mode} profile={profile} build={build} data={:016x} continents={} requested={} horizon={} through_exclusive={} days={days} seconds={:.3} tick_seconds={:.3} seconds_per_day={:.4} resident_bytes={} peak_sampled_bytes={} trail_bytes={} population={} games={} missing_games={} player_lines={} unmatched_sheets={} sessions={} unscored={} effort={effort} failed={} pending={} sampling=weekly_and_events",
+            "seed={} generated={} workers={} coordinator=1 match_workers={} arm={arm} observer={} mode={mode} profile={profile} build={build} data={:016x} continents={} requested={} horizon={} through_exclusive={} days={days} seconds={:.3} tick_seconds={:.3} tick_seconds_per_day={:.5} seconds_per_day={:.4} resident_bytes={} peak_sampled_bytes={} trail_bytes={} population={} games={} missing_games={} player_lines={} unmatched_sheets={} sessions={} unscored={} effort={effort} failed={} pending={} sampling=weekly_and_events",
             run.seed,
             run.start,
             run.workers,
@@ -236,11 +242,12 @@ impl Report {
             world.date.date(),
             elapsed.as_secs_f64(),
             self.tick_time.as_secs_f64(),
+            self.tick_time.as_secs_f64() / days.max(1) as f64,
             elapsed.as_secs_f64() / days.max(1) as f64,
             self.residents.last().unwrap_or(&0),
             self.peak,
             self.bytes,
-            self.current.len(),
+            self.survey.population,
             self.matches,
             self.missing_games,
             self.lines,
@@ -252,6 +259,12 @@ impl Report {
         )
     }
     pub fn checkpoint(&mut self, run: &Run, world: &SimulatorData, elapsed: Duration, day: u32) {
+        if world.date.date() == run.through
+            || run.start.with_year(world.date.year()) == Some(world.date.date())
+        {
+            self.survey.census(world);
+            self.survey.tables(&run.output);
+        }
         self.memory();
         self.trail.as_mut().unwrap().flush().unwrap();
         self.issues.as_mut().unwrap().flush().unwrap();
@@ -300,7 +313,8 @@ impl Report {
             .unwrap();
         self.issues.as_mut().unwrap().flush().unwrap();
         self.tables(&run.output);
-        self.samples(&run.output);
+        self.survey.tables(&run.output);
+        self.samples(&run.output, run.seed, run.start);
         let complete = self.complete(world.date.date(), run.horizon, run.observe);
         let status = if complete {
             "horizon observed, review required"

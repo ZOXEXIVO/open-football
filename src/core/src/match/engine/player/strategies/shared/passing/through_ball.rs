@@ -180,16 +180,7 @@ impl ThroughBall {
         // man being considered — and the same line the referee will use,
         // which is the only way "he was onside when it was played" can
         // mean anything. `None` on a restart that exempts the receiver.
-        let offside_line = if ctx
-            .tick_context
-            .ball
-            .pass_origin_restart
-            .is_offside_exempt()
-        {
-            None
-        } else {
-            OffsideLine::second_last(ctx.players().opponents().all().map(|o| o.position.x), side)
-        };
+        let offside_line = ctx.player().passing().offside_line(side);
         let ball_x = ctx.tick_context.positions.ball.position.x;
 
         // How cleanly he strikes it — narrows the corridor he needs and

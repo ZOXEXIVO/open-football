@@ -273,9 +273,10 @@ checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
 
 [[package]]
 name = "core"
-version = "2.0.100"
+version = "2.0.110"
 dependencies = [
  "chrono",
+ "crossbeam-deque",
  "deunicode",
  "itertools",
  "log",
@@ -869,7 +870,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "match_viewer_build"
-version = "2.0.100"
+version = "2.0.110"
 dependencies = [
  "flate2",
  "wasm-bindgen-cli-support",
@@ -1318,7 +1319,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "2.0.100"
+version = "2.0.110"
 
 [[package]]
 name = "shlex"

@@ -169,6 +169,16 @@ impl PlayerTraining {
         );
         Self::apply_recovery_session(&mut effects, session.session_type.clone());
 
+        // The player can focus part of the existing drill on a habit taught
+        // by a mentor. No extra load or skill credit is awarded.
+        if let Some(focus) = player.mentoring_focus()
+            && effects.work.reps(focus) > 0.0
+            && !Self::recovery_family(session)
+        {
+            let redirect = effects.work.total_reps() * 0.08;
+            effects.work.scale_reps(0.92);
+            effects.work.practise(focus, redirect);
+        }
         let ordinary = effects.work;
         let coaching =
             Self::apply_individual_plan(player, coach, session, &mut effects, date.date());
@@ -318,7 +328,9 @@ impl PlayerTraining {
         date: NaiveDate,
     ) -> Option<(CoachingBlock, bool)> {
         let mut delivered = false;
-        let block = player.coaching_at(date);
+        let block = player
+            .coaching_at(date)
+            .filter(|b| session.session_type.covers_skill(b.focus));
         // ===== INDIVIDUAL TRAINING PLAN =====
         // Focused extra reps layered on top of the group session, so a
         // coach-assigned plan (training_direction) actually moves the
@@ -351,6 +363,9 @@ impl PlayerTraining {
                             SkillType::Crossing => SkillKey::Crossing,
                             SkillType::Dribbling => SkillKey::Dribbling,
                         };
+                        if delivered && block.is_some_and(|b| b.focus == *skill) {
+                            continue;
+                        }
                         effects.work.practise(key, focus_reps);
                         delivered |= block.is_some_and(|b| {
                             b.focus == *skill
@@ -1284,13 +1299,22 @@ impl PlayerTraining {
 
     fn calculate_coach_effectiveness(coach: &Staff, training_type: &TrainingType) -> f32 {
         let base_effectiveness = match training_type {
-            TrainingType::Endurance | TrainingType::Strength | TrainingType::Speed => {
-                coach.staff_attributes.coaching.fitness as f32 / 20.0
-            }
-            TrainingType::BallControl | TrainingType::Passing | TrainingType::Shooting => {
-                coach.staff_attributes.coaching.technical as f32 / 20.0
-            }
-            TrainingType::Positioning | TrainingType::TeamShape => {
+            TrainingType::Endurance
+            | TrainingType::Strength
+            | TrainingType::Speed
+            | TrainingType::Agility => coach.staff_attributes.coaching.fitness as f32 / 20.0,
+            TrainingType::BallControl
+            | TrainingType::Passing
+            | TrainingType::Shooting
+            | TrainingType::Crossing
+            | TrainingType::SetPieces => coach.staff_attributes.coaching.technical as f32 / 20.0,
+            TrainingType::Positioning
+            | TrainingType::TeamShape
+            | TrainingType::PressingDrills
+            | TrainingType::TransitionPlay
+            | TrainingType::SetPiecesDefensive
+            | TrainingType::MatchPreparation
+            | TrainingType::OpponentSpecific => {
                 coach.staff_attributes.coaching.tactical as f32 / 20.0
             }
             TrainingType::DecisionMaking => coach.staff_attributes.coaching.mental as f32 / 20.0,
@@ -1394,6 +1418,18 @@ mod training_load_tests {
         PlayerSkills, TrainingIntensity, TrainingSession, TrainingType,
     };
     use chrono::NaiveDate;
+
+    #[test]
+    fn fitness_coaching_changes_only_conditioning() {
+        let mut coach = StaffStub::build();
+        coach.staff_attributes.coaching.fitness = 4;
+        let points = |s: &Staff, kind| PlayerTraining::calculate_coach_effectiveness(s, &kind);
+        let passing = points(&coach, TrainingType::Passing);
+        let fitness = points(&coach, TrainingType::Strength);
+        coach.staff_attributes.coaching.fitness = 18;
+        assert!(points(&coach, TrainingType::Strength) > fitness);
+        assert_eq!(points(&coach, TrainingType::Passing), passing);
+    }
 
     fn d(y: i32, m: u32, day: u32) -> chrono::NaiveDateTime {
         NaiveDate::from_ymd_opt(y, m, day)

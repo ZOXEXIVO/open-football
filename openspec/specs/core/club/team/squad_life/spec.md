@@ -31,3 +31,52 @@ The club SHALL use the same observed position-group ranking and club-level ceili
 
 - **WHEN** observed role performances place an assessed goalkeeper fourth in a group that already holds three goalkeepers
 - **THEN** his projected arrival status is NotNeeded
+
+### Requirement: Mentoring continues while partners work together
+
+A mentoring pair SHALL remain eligible for repeated interactions while they share appropriate work. The club SHALL distinguish assignment, attended help, absence and completion. Each actual interaction SHALL count once toward the relationship, the mentor's coaching aim and any permitted development effect. Only Determination can change among visible skills through mentoring. Missed weeks SHALL give no credit. The club SHALL review prolonged inactivity and close completed or separated pairings, releasing both participants for reassignment.
+
+Mentors SHALL have a recorded development objective and a review date. Repeated work on positioning, decision-making or preparation SHALL be able to change practice habits and tactical familiarity. Any resulting visible technical or tactical skill gains SHALL follow normal coaching and development limits.
+
+#### Scenario: A midfielder teaches positioning
+
+- **WHEN** a young midfielder repeatedly works on receiving under pressure with a trusted senior teammate
+- **THEN** his role familiarity and choice of practice can change with the attended work and there is no immediate increase to his passing attribute
+
+#### Scenario: An experienced player teaches a youngster
+
+- **WHEN** a pair works together once in each of twelve weeks except two weeks missed through injury
+- **THEN** ten interactions are recognised, the second attended week can satisfy a two-session aim and repeating a weekly review adds nothing
+- **AND** the youngster gains no match minutes from mentoring
+
+#### Scenario: The mentor leaves
+
+- **WHEN** the senior player departs and another suitable mentor is available
+- **THEN** the former pair stops accruing effects and the youngster can be paired again without erasing their history
+
+### Requirement: The host squad includes its loanees
+
+Social contact, chemistry, mentoring and standing SHALL include players training or playing with the squad regardless of ownership. Current influence SHALL depend on actual involvement. Parent and borrower SHALL retain distinct histories, with no simultaneous credit for the same contact.
+
+#### Scenario: A borrowed starter settles
+
+- **WHEN** a loanee shares training, matches and repeated conversations at the borrower
+- **THEN** both he and his teammates can develop local bonds and affect host chemistry
+- **AND** his parent records no shared sessions in his absence and the borrower stops accruing contact on return
+
+### Requirement: Informal leaders influence their own groups
+
+A squad SHALL recognise influential teammates beyond its appointed captains from sustained service, trust and support. Leaders SHALL be able to mediate a dispute or influence how teammates receive a decision according to the actual links involved. Loss of regular support SHALL be distinct from the later assessment of a sale and its sporting replacement. The same departure SHALL NOT generate duplicate grievances.
+
+Influence SHALL distinguish tactical organisers, trusted veterans, academy representatives, prominent starters, mentors and emerging leaders wherever the squad provides evidence. A player can hold multiple responsibilities and the armband remains a separate appointment.
+
+#### Scenario: A respected reserve leaves
+
+- **WHEN** a respected veteran leaves a group of young players he regularly supported and an equally capable player fills the position
+- **THEN** his former group loses that support and may need a new leader while unrelated players receive no automatic morale penalty
+- **AND** matching his playing level satisfies the separate sporting replacement review
+
+#### Scenario: A trusted teammate intervenes
+
+- **WHEN** an informal leader trusted by both parties helps resolve a selection dispute
+- **THEN** the relationship can improve more than after the same intervention by an unfamiliar teammate without changing the minutes owed

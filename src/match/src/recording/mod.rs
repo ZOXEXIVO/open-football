@@ -6,6 +6,8 @@
 //! the clock: every position, pose, camera move and label in the crate is
 //! drawn from the time it holds.
 
+#[cfg(test)]
+pub(crate) mod fixtures;
 pub(crate) mod keeper;
 pub(crate) mod loader;
 pub(crate) mod playback;

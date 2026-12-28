@@ -9,7 +9,10 @@ pub struct AcceptContractHandler;
 
 impl AcceptContractHandler {
     pub fn process(player: &mut Player, proposal: PlayerContractProposal, now: NaiveDate) {
-        if player.future_purchase.is_some() {
+        if player.future_purchase.is_some()
+            || player.pending_pre_contract().is_some()
+            || !player.permits_contract(now, proposal.years)
+        {
             return;
         }
         let expiration = now
@@ -183,8 +186,8 @@ impl AcceptContractHandler {
 
         if let Some(release) = p.release_clause {
             clauses.push(ContractClause::new(
-                release as i32,
-                ContractClauseType::MinimumFeeRelease,
+                release.min(i32::MAX as u32) as i32,
+                p.release_scope.clause(),
             ));
         }
         if let Some(release) = p.relegation_release {

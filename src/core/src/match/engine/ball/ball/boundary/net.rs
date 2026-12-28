@@ -12,11 +12,9 @@
 //!
 //! # The net is a physical volume, not a plane
 //!
-//! A goal is a box behind the line: 7.32 m wide, 2.44 m at the crossbar, ~1.9 m
-//! deep, with the roof netting sloping back to about waist height at the back
-//! bar. This module models that box and the netting that closes four of its
-//! faces, so a ball that goes in behaves the way one does — it stretches the
-//! mesh, gets thrown back a little, drops, and rolls to a stop inside the goal.
+//! Both side panels are rectangular. The roof stays at crossbar height
+//! for the full 1.9 m depth of the goal. The ball can stretch each panel,
+//! recoil, drop and roll to a stop inside the goal.
 //!
 //! ## The netting is compliant, which is the whole visual
 //!
@@ -45,7 +43,7 @@ use crate::r#match::ball::events::GoalSide;
 use crate::r#match::engine::ball::ball::frame::GoalFrame;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::frame_trace::FrameTrace;
-use crate::r#match::engine::ball::ball::{Ball, GoalOrigin};
+use crate::r#match::engine::ball::ball::{Ball, GoalOrigin, ProvisionalSave};
 use crate::r#match::engine::goal::{GOAL_HEIGHT, GOAL_WIDTH, GoalPosition};
 
 /// The ball is in the goal. Set the instant it crosses the line and held
@@ -60,8 +58,12 @@ pub struct BallInNet {
     /// Player credited with the goal, and whether it was into his own net.
     /// Carried here so the celebration knows who to mob without the flow
     /// layer having to re-derive it from the event stream.
-    pub scorer_id: u32,
+    pub scorer_id: Option<u32>,
     pub auto_goal: bool,
+    /// A pass or cross which went in without a separate shot. The scorer
+    /// needs an attempt as well as on-target credit at goal settlement.
+    pub(crate) unrecorded_attempt_tick: Option<u64>,
+    pub(crate) provisional_save: Option<ProvisionalSave>,
     /// Where the goal is filed, read before the dead-ball clear drops the
     /// set-piece phase it came from.
     pub origin: GoalOrigin,
@@ -107,10 +109,8 @@ impl GoalNet {
     /// ball settles somewhere the netting isn't.
     pub const DEPTH: f32 = 15.2;
 
-    /// Height of the netting at the BACK bar, in metres. A goal's roof net
-    /// slopes down from the 2.44 m crossbar to roughly waist height at the
-    /// back, which is why a ball driven in under the bar dips as it goes.
-    pub const BACK_HEIGHT: f32 = 1.15;
+    /// The two rear suspension points are level with the crossbar.
+    pub const BACK_HEIGHT: f32 = GOAL_HEIGHT;
 
     /// How far the netting lets the ball travel past its nominal panel, at
     /// the point where it is slackest.
@@ -272,12 +272,10 @@ impl GoalNet {
         (x - self.line_x) * self.inward
     }
 
-    /// Height of the roof netting `depth` units into the goal — the slope
-    /// from the crossbar down to the back bar.
+    /// Resting roof height in metres, constant at every depth.
     #[inline]
-    pub fn roof_at(&self, depth: f32) -> f32 {
-        let t = (depth / Self::DEPTH).clamp(0.0, 1.0);
-        GOAL_HEIGHT + (Self::BACK_HEIGHT - GOAL_HEIGHT) * t
+    pub fn roof_at(&self, _depth: f32) -> f32 {
+        Self::BACK_HEIGHT
     }
 
     /// Keep `ball` inside the netting for one tick, spending the energy it
@@ -342,12 +340,8 @@ impl GoalNet {
         let on_side = over_side > -Self::CONTACT_SKIN;
         if over_side > 0.0 {
             let outward = across.signum();
-            // Same rule as the back panel, over this panel's own height:
-            // the side netting runs from the ground to the sloping roof, so
-            // the height the ball met it at decides how much of the give it
-            // has.
-            let panel_height = self.roof_at(depth.max(0.0));
-            let live = Self::GIVE_SIDE * Self::slack_at(ball.position.z, panel_height);
+            // The sides and back share the full height of the goal.
+            let live = Self::GIVE_SIDE * Self::slack_at(ball.position.z, GOAL_HEIGHT);
             let held = mesh.give_side.get_or_insert(live);
             *held = Self::relax(*held, live, Self::RELAX_RATE);
             let give = *held;
@@ -360,9 +354,8 @@ impl GoalNet {
             mesh.give_side = None;
         }
 
-        // Roof netting, sloping back from the crossbar.
-        let roof_plane =
-            self.roof_at(self.depth_at(ball.position.x).max(0.0)) - GoalFrame::BALL_RADIUS;
+        // The ball reaches the horizontal roof one radius below the bar.
+        let roof_plane = self.roof_at(depth) - GoalFrame::BALL_RADIUS;
         let over_roof = ball.position.z - roof_plane;
         let on_roof = over_roof > -Self::CONTACT_SKIN_METRES;
         if over_roof > 0.0 {
@@ -460,7 +453,7 @@ impl Ball {
     /// not been dispatched against yet (`last_shot_xgot`, the pending error
     /// and failed-claim charges), which the goal handler reads a few
     /// microseconds later.
-    pub(crate) fn enter_net(&mut self, side: GoalSide, scorer_id: u32, auto_goal: bool) {
+    pub(crate) fn enter_net(&mut self, side: GoalSide, scorer_id: Option<u32>, auto_goal: bool) {
         #[cfg(feature = "match-logs")]
         if FrameTrace::captures_goals() {
             FrameTrace::open(format!(
@@ -473,12 +466,26 @@ impl Ball {
                 self.velocity.z,
             ));
         }
-        let origin = self.goal_origin(auto_goal);
+        let deflection = self
+            .shot_met
+            .filter(|met| !auto_goal && met.on_frame && Some(met.shooter) == scorer_id);
+        // A glove on a penalty that goes in does not turn it into open play.
+        let origin = deflection.map_or_else(|| self.goal_origin(auto_goal), |met| met.origin);
+        // Check the actual touch before the restart clears it. An earlier
+        // shot by this same player may still be the last shot on the ball.
+        let unrecorded_attempt_tick = scorer_id.and_then(|id| {
+            let shot = self.last_shot_shooter_id == Some(id)
+                && self.last_touch_player_id == Some(id)
+                && self.last_touch_tick == self.last_shot_struck_tick;
+            (!auto_goal && !shot && deflection.is_none()).then_some(self.last_touch_tick)
+        });
         self.clear_for_dead_ball();
         self.in_net = Some(BallInNet {
             side,
             scorer_id,
             auto_goal,
+            unrecorded_attempt_tick,
+            provisional_save: deflection.and_then(|met| met.save),
             origin,
             give_back: None,
             give_side: None,
@@ -530,7 +537,7 @@ mod tests {
         // A whisker over the left-hand goal line, dead centre of the mouth.
         ball.position = Vector3::new(-0.5, 545.0 / 2.0, z);
         ball.velocity = velocity;
-        ball.enter_net(GoalSide::Home, 1, false);
+        ball.enter_net(GoalSide::Home, Some(1), false);
         ball
     }
 
@@ -594,14 +601,23 @@ mod tests {
         }
     }
 
-    /// The roof net slopes, so a ball driven in just under the bar drops as
-    /// it travels — it cannot stay at crossbar height at the back of the goal.
     #[test]
-    fn the_roof_netting_slopes_back_from_the_crossbar() {
-        let net = GoalNet::for_side(GoalSide::Home, &goals());
-        assert!((net.roof_at(0.0) - GOAL_HEIGHT).abs() < 1.0e-6);
-        assert!(net.roof_at(GoalNet::DEPTH) < GOAL_HEIGHT * 0.6);
-        assert!(net.roof_at(GoalNet::DEPTH * 0.5) < net.roof_at(0.0));
+    fn a_high_finish_reaches_the_back_without_meeting_a_lower_roof() {
+        let goals = goals();
+        for side in [GoalSide::Home, GoalSide::Away] {
+            let net = GoalNet::for_side(side, &goals);
+            let mut ball = Ball::with_coord(840., 545.);
+            ball.enter_net(side, Some(1), false);
+            let height = GOAL_HEIGHT - GoalFrame::BALL_RADIUS - 0.02;
+            for depth in [0.1, GoalNet::DEPTH * 0.5, GoalNet::DEPTH] {
+                assert_eq!(net.roof_at(depth), GOAL_HEIGHT);
+                ball.position = Vector3::new(net.line_x + net.inward * depth, net.centre_y, height);
+                net.contain(&mut ball);
+                assert_eq!(ball.position.z, height);
+                assert!(ball.in_net.unwrap().give_roof.is_none());
+            }
+            assert!(ball.in_net.unwrap().give_back.is_some());
+        }
     }
 
     /// **Where the ball ENDS UP is the whole of what a viewer sees**, and it
@@ -702,17 +718,9 @@ mod tests {
                     moved.x,
                     expected.x.abs(),
                 );
-                // Plus two allowances that are not the ball being moved.
-                // The rolling threshold: `update_velocity` settles a ball
-                // below 10 cm onto the deck, a long-standing simplification
-                // worth half a ball radius. And the ROOF SLOPE: a ball
-                // running back under the roof netting follows it down, and
-                // at 3.5 u/tick along a panel falling 8.5 cm a unit that is
-                // 30 cm of honest descent in a tick. The drop this guards
-                // against was 2.24 m with the ball standing still.
-                let slope = (GOAL_HEIGHT - GoalNet::BACK_HEIGHT) / GoalNet::DEPTH;
-                let vertical_allowance =
-                    expected.z.abs() + GRAVITY_PER_TICK * 2.0 + 0.11 + slope * moved.x.abs();
+                // The rolling threshold can settle a ball below 10 cm onto
+                // the grass. Horizontal travel cannot lower a level roof.
+                let vertical_allowance = expected.z.abs() + GRAVITY_PER_TICK * 2.0 + 0.11;
                 assert!(
                     moved.z.abs() <= vertical_allowance,
                     "launched at {launch:?} from {height}m, tick {tick}: the ball fell {:.3}m in \

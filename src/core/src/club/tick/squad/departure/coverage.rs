@@ -74,6 +74,9 @@ impl<'a> FormationCover<'a> {
                 players
                     .iter()
                     .map(|p| {
+                        if index == vacancy {
+                            return SeniorRole::for_vacancy(p, shirt, main, date);
+                        }
                         let fit = RoleFamiliarity::level_for_slot(&p.positions, slot);
                         let same_line = PitchLine::of(slot).is_some_and(|l| l.is_covered_by(p));
                         if fit < 12.0 && !(same_line && fit >= 9.0) {
@@ -82,7 +85,7 @@ impl<'a> FormationCover<'a> {
                         let direct = level_at(p, slot);
                         // A documented senior can carry his level to another familiar shirt.
                         let level = direct.or_else(|| level_at(p, p.position()))?;
-                        (index == vacancy || level.saturating_add(15) >= required).then_some(level)
+                        (level.saturating_add(15) >= required).then_some(level)
                     })
                     .collect()
             })

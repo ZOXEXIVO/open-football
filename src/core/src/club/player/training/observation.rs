@@ -15,6 +15,7 @@ pub struct TrainingPlace {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum TrainingAvailability {
+    InternationalDuty,
     Eligible,
     Injury,
     LowCondition,

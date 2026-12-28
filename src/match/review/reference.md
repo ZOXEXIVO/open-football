@@ -1,6 +1,6 @@
 # Desktop reference, 14 December 2026
 
-The original viewer at `d8e6e8bbf22e583621821614223117e7f5562242` produced release `20574cdb`. Rust 1.100.0, the locked release build, wasm-opt -Oz and gzip level 9 produced the same bytes through both hosts. The compressed Wasm SHA-256 is `978266941915f46027a0144d1c15d56f04b3429762e04e43289a9a535de8d980`. The frozen input manifest digest is `a2b3107244a9382d4a14ea17f9dbb9915128ed22ae60c061ea50dd27639657c9`.
+The original viewer at `d8e6e8bbf22e583621821614223117e7f5562242` produced release `20574cdb`. Rust 1.101.0, the locked release build, wasm-opt -Oz and gzip level 9 produced the same bytes through both hosts. The compressed Wasm SHA-256 is `978266941915f46027a0144d1c15d56f04b3429762e04e43289a9a535de8d980`. The frozen input manifest digest is `a2b3107244a9382d4a14ea17f9dbb9915128ed22ae60c061ea50dd27639657c9`.
 
 Chrome 158.0.8127.108 ran headless with hardware rendering on Windows 11 build 26300, Ryzen 9 9950X3D and RTX 4090 via ANGLE D3D11. Each cold visit used a fresh browser, loopback HTTP, the embedded page, a 1920 × 1080 surface at scale 1, the large recording with 22 players at 1× and performance diagnostics enabled. All runs used the roomy tier, four samples and a 4096 × 4096 shadow map. Each measured 3,600 frames in 60 seconds after five seconds of warmup, then exercised pause, seeks across chunks, camera motion and a resize to 1366 × 768 and back.
 

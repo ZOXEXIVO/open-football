@@ -20,7 +20,7 @@ use crate::club::ClubResult;
 use crate::context::GlobalContext;
 use crate::country::country::Country;
 use crate::league::LeagueResult;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use chrono::NaiveDate;
 
 /// The country-local half of a tick: fixture windows, club simulation, and
@@ -34,32 +34,30 @@ impl CountryTicks {
         current_date: NaiveDate,
         league_results: &[LeagueResult],
     ) -> Vec<ClubResult> {
-        let country_name = country.name.clone();
-        PerformanceProfiler::stage_labelled(
-            "country_fixture_windows",
+        let country_name = SimulationProfiler::capture_label(&country.name);
+        SimulationProfiler::stage_labelled(
+            "Set fixture windows",
             2,
             || country_name.clone(),
             || country.refresh_team_fixture_windows(current_date),
         );
 
         let ctx = Self::with_country_economics(ctx, country);
-        let clubs_results = PerformanceProfiler::stage_labelled(
-            "country_club_simulation",
+        let clubs_results = SimulationProfiler::stage_labelled(
+            "Simulate clubs",
             2,
             || country_name.clone(),
             || country.simulate_clubs(&ctx),
         );
 
-        let stage = PerformanceProfiler::stage_scope("country_local_results", 2)
+        let stage = SimulationProfiler::stage_scope("Apply local results", 2)
             .labelled(|| country_name.clone());
         country.on_media_coverage(league_results);
         country.on_end_of_period(current_date, &clubs_results);
-        country.on_country_reputation();
+        country.on_country_reputation(current_date);
         country.on_international_competitions(current_date);
         country.on_economic_factors(current_date);
-        if country.season_dates().is_off_season(current_date) {
-            country.on_preseason_activities();
-        }
+        country.on_preseason_activities(current_date);
         drop(stage);
 
         clubs_results

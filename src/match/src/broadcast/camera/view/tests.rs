@@ -145,6 +145,59 @@ fn the_ring_stays_with_a_moving_target_until_he_leaves_the_picture() {
 }
 
 #[test]
+fn tv_camera_tracks_both_wings_from_the_same_sideline_with_a_fixed_lens() {
+    let mut view = View::default();
+    let mut squad = Squad::default();
+    squad.ball.on_pitch = true;
+    for (x, slide) in [
+        (-Field::HALF_LENGTH, -36.75),
+        (20., 16.),
+        (Field::HALF_LENGTH, 36.75),
+    ] {
+        for z in [-Field::HALF_WIDTH, Field::HALF_WIDTH] {
+            squad.ball.position = Vec3::new(x, 0., z);
+            view.follow(0., true, &squad);
+            let eye = Vec3::new(slide, 18., -Field::HALF_WIDTH - 48.);
+            let aim = Vec3::new(x, 0., z * 0.3 - 1.);
+            assert!(view.eye().distance(eye) < 1e-4);
+            assert!(view.forward().distance((aim - eye).normalize()) < 1e-5);
+            assert_eq!(view.fov, 0.265);
+
+            let grounded = view.clip;
+            squad.ball.position.y = 15.;
+            view.follow(1. / 30., false, &squad);
+            assert_eq!(view.clip, grounded);
+        }
+    }
+}
+
+#[test]
+fn a_lofted_switch_of_play_keeps_the_tv_camera_in_the_stand_on_every_frame() {
+    let mut replay = Recording::new(Playback::new(10_000.));
+    replay.playback.playing = true;
+    let mut squad = Squad::default();
+    squad.ball.on_pitch = true;
+    let mut view = View::default();
+    view.resize(Vec2::new(1600., 900.), 1600, 900);
+    for frame in 0..=90 {
+        let t = frame as f32 / 90.;
+        replay.playback.time_ms = f64::from(frame) * 1000. / 30.;
+        replay.playback.seeked = frame == 0;
+        squad.ball.position = Vec3::new(40. * t - 20., 60. * t * (1. - t), 60. * t - 30.);
+        view.frame(1. / 30., &replay, &squad);
+
+        assert!((view.eye().y - 18.).abs() < 1e-4);
+        assert!((view.eye().z + Field::HALF_WIDTH + 48.).abs() < 1e-4);
+        assert_eq!(view.fov, 0.265);
+        assert!(!view.flight.airborne());
+    }
+    assert!(
+        view.eye().x > 0.,
+        "the camera should follow play past halfway"
+    );
+}
+
+#[test]
 fn the_broadcast_view_settles_exactly_over_still_play_even_at_variable_frame_intervals() {
     let mut view = View::default();
     let mut squad = Squad::default();

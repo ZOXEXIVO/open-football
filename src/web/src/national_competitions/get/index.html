@@ -19,6 +19,8 @@
         <h3>{{ comp.name }} <span class="fm-badge">{{ comp.confederation }}</span> <span class="fm-badge">{{ i18n.t(comp.level_key) }}</span> — {{ comp.phase }}</h3>
     </div>
 
+    {% if let Some(champion) = comp.champion %}<p>{{ i18n.t("champion") }} · {{ champion }}</p>{% endif %}
+    {% for name in comp.byes %}<p>{{ i18n.t("qualified") }} · {{ name }}</p>{% endfor %}
     {% if !comp.groups.is_empty() %}
     <div class="row g-3">
         {% for group in comp.groups %}
@@ -42,7 +44,7 @@
                     </thead>
                     <tbody>
                         {% for row in group.rows %}
-                        <tr class="{% if loop.index <= 1 %}zone-ucl{% endif %}">
+                        <tr class="{% if loop.index <= comp.direct %}zone-ucl{% else if comp.conditional && loop.index == comp.direct + 1 %}zone-uel{% endif %}">
                             <td class="st-pos">{{ loop.index }}</td>
                             <td class="st-club">
                                 <a href="/{{ lang }}/countries/{{ row.country_slug }}{{ comp.team_suffix }}">{{ row.country_name }}</a>
@@ -92,7 +94,7 @@
                         <div class="fx-away"><a href="/{{ lang }}/countries/{{ fix.away_slug }}{{ comp.team_suffix }}">{{ fix.away_name }}</a></div>
                     </div>
                     {% if let Some(winner) = fix.winner_name %}
-                    <div class="fm-matchday-hd">{{ i18n.t("winner") }}: {{ winner }}</div>
+                    <div class="fm-matchday-hd">{{ i18n.t("winner") }} · {{ winner }}{% if fix.penalties %} ({{ i18n.t("penalties") }}){% endif %}</div>
                     {% endif %}
                     {% endfor %}
                 </div>

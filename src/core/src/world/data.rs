@@ -4,6 +4,7 @@ use super::FreeAgentPool;
 use crate::club::board::manager::ManagerApproach;
 use crate::club::staff::coach::standing::CoachStanding;
 use crate::competitions::GlobalCompetitions;
+use crate::competitions::rules::FootballRules;
 use crate::continent::Continent;
 use crate::country::result::transfers::GlobalFreeAgentSummary;
 use crate::league::MatchStorage;
@@ -16,9 +17,12 @@ use chrono::{Duration, NaiveDateTime};
 use rayon::join;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 pub struct SimulatorData {
+    /// Ordered annual shortlists. A missing continent denotes the world award.
+    pub annual_awards: BTreeMap<(u16, Option<u32>), Vec<u32>>,
     pub continents: Vec<Continent>,
 
     pub date: NaiveDateTime,
@@ -44,6 +48,7 @@ pub struct SimulatorData {
     pub pending_manager_approaches: Vec<ManagerApproach>,
 
     pub global_competitions: GlobalCompetitions,
+    pub football_rules: Arc<FootballRules>,
 
     /// All countries by id (for nationality lookups — includes countries without active leagues)
     pub country_info: FxHashMap<u32, CountryInfo>,
@@ -125,6 +130,8 @@ impl Clone for SimulatorData {
             retired_coach_standings: self.retired_coach_standings.clone(),
             pending_manager_approaches: self.pending_manager_approaches.clone(),
             global_competitions: self.global_competitions.clone(),
+            football_rules: Arc::clone(&self.football_rules),
+            annual_awards: self.annual_awards.clone(),
             country_info: self.country_info.clone(),
             market_map: Arc::clone(&self.market_map),
             match_store: self.match_store.clone(),
@@ -226,6 +233,8 @@ impl SimulatorData {
             retired_coach_standings: FxHashMap::default(),
             pending_manager_approaches: Vec::new(),
             global_competitions,
+            football_rules: Arc::default(),
+            annual_awards: Default::default(),
             country_info,
             market_map: Arc::new(MarketMap::default()),
             match_store: MatchStorage::new(),

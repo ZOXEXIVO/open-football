@@ -3,7 +3,7 @@ use crate::club::team::squad::ContractRenewalManager;
 use crate::competitions::simulation::GlobalCompetitionSimulator;
 use crate::country::result::transfers::free::audit::FreeAgentMarketAuditor;
 use crate::r#match::MatchResult;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::world::free_agents::LoanWageSettlement;
 use chrono::Datelike;
@@ -15,32 +15,34 @@ use chrono::Datelike;
 pub struct WorldPass;
 
 impl WorldPass {
-    pub fn run(data: &mut SimulatorData, games: &[MatchResult]) {
+    pub fn run(data: &mut SimulatorData, games: &mut Vec<MatchResult>) {
         let today = data.date.date();
-        let phase = PerformanceProfiler::phase_scope("D0_registration_and_loan_reviews", 0);
-        PerformanceProfiler::phase("D0_registrations", 1, || {
+        let phase = SimulationProfiler::phase_scope("Review registrations and loans", 0);
+        SimulationProfiler::phase("Expire registrations", 1, || {
             data.expire_external_registrations(today)
         });
-        PerformanceProfiler::phase("D0_campaigns", 1, || {
+        SimulationProfiler::phase("Update campaigns", 1, || {
             data.account_for_campaigns(today, games)
         });
-        PerformanceProfiler::phase("D0_loan_reviews", 1, || data.review_placements(today));
+        SimulationProfiler::phase("Review loan placements", 1, || {
+            data.review_placements(today)
+        });
         drop(phase);
 
         // Order within the manager market is load-bearing — see
         // `ManagerMarketTick::run` for the dependency rationale.
-        let phase = PerformanceProfiler::phase_scope("D1_manager_market", 0);
+        let phase = SimulationProfiler::phase_scope("Update the manager market", 0);
         ManagerMarketTick::run(data, today);
         drop(phase);
 
-        let phase = PerformanceProfiler::phase_scope("D2_monthly_loan_wages_fa", 0);
+        let phase = SimulationProfiler::phase_scope("Monthly loan wages and free agents", 0);
         if today.day() == 1 {
             Self::monthly(data);
         }
         drop(phase);
 
-        let _phase = PerformanceProfiler::phase_scope("D3_global_competitions", 0);
-        GlobalCompetitionSimulator::simulate(data);
+        let _phase = SimulationProfiler::phase_scope("Run global competitions", 0);
+        GlobalCompetitionSimulator::simulate(data, games);
     }
 
     /// First of the month: settle what the borrowers did not cover,

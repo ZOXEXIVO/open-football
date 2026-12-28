@@ -14,6 +14,7 @@
 use crate::transfers::pipeline::trace::MarketSwitches;
 
 use super::access::CareerHistory;
+use super::ambitions::Ambitions;
 use super::anchors::{
     AnchorView, CareerAnchors, CareerChapter, CareerDreamReview, CareerSummit, ChapterKind,
     DreamDestination, DreamKind,
@@ -27,6 +28,7 @@ use super::plan::{CareerArc, CareerPlan, CareerPlanView, CareerPlanner, PlanStag
 use super::situation::MindSituation;
 use super::submind::{MindOption, MindView, MoodContribution, ReasonSet, SubMind};
 use crate::club::player::happiness::LoanSpellVerdict;
+use crate::club::player::lifecycle::CompetitiveInvolvement;
 use crate::club::player::mailbox::RenewingClub;
 
 /// Where a player is in his working life. Held rather than derived, so
@@ -97,6 +99,8 @@ pub struct CareerMind {
     pub plan: Option<CareerPlan>,
     pub objective: Option<Objective>,
     pub football: FootballEvidence,
+    pub ambitions: Ambitions,
+    pub(crate) involvement: CompetitiveInvolvement,
     pub history: CareerHistory,
     pub international: InternationalEvidence,
     pub invitation: Option<(EpochDay, u32)>,
@@ -216,6 +220,9 @@ impl SubMind for CareerMind {
             | EpisodeKind::WonDomesticCup
             | EpisodeKind::NationalTeamGlory => {
                 if self.honours == 0 && !MarketSwitches::career_anchors_off() {
+                    self.anchors
+                        .first_honour
+                        .get_or_insert((episode.when, episode.where_club));
                     self.anchors.tell(CareerChapter {
                         kind: ChapterKind::FirstMajorHonour,
                         on: episode.when,
@@ -235,6 +242,7 @@ impl SubMind for CareerMind {
                 self.football.lost_captaincy = Some(MindClock::date(episode.when));
             }
             EpisodeKind::CaptaincyAwarded => {
+                self.ambitions.first_captaincy.get_or_insert(episode.when);
                 self.football.lost_captaincy = None;
                 if self
                     .objective

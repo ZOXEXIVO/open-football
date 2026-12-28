@@ -12,9 +12,9 @@
 //! −1 (hold on to what the side has) … +1 (throw everything forward) and
 //! bent by his temperament.
 
-use crate::r#match::MatchContext;
 use crate::r#match::engine::environment::MatchEnvironment;
 use crate::r#match::engine::teamplay::coach::card::Temperament;
+use crate::r#match::{MatchContext, MatchTie};
 use std::cmp::Ordering;
 
 /// What the result is worth on this occasion.
@@ -24,8 +24,12 @@ pub enum Occasion {
     League,
     /// Level at the whistle goes to extra time and penalties.
     Knockout,
+    FirstLeg,
+    Penalties,
     /// League stakes, scaled by how much the fixture matters.
-    Friendly { importance: f32 },
+    Friendly {
+        importance: f32,
+    },
 }
 
 /// Each side's chance of scoring, in goals a minute.
@@ -85,7 +89,14 @@ impl Outlook {
             (environment.crowd_intensity * environment.home_advantage / Self::REFERENCE_HOME_EDGE)
                 .clamp(0.0, 1.5)
         };
-        let occasion = if knockout {
+        let occasion = if environment.tie == Some(MatchTie::FirstLeg) {
+            Occasion::FirstLeg
+        } else if environment
+            .tie
+            .is_some_and(|t| t.deciding() && !t.extra_time())
+        {
+            Occasion::Penalties
+        } else if knockout {
             Occasion::Knockout
         } else if friendly {
             Occasion::Friendly {
@@ -152,11 +163,19 @@ impl Outlook {
 
     /// What the match is worth to the side from here.
     pub fn value(&self, difference: i32, minutes: f32, rates: ScoringRates) -> f32 {
-        let [win, draw, _] = Self::outcome(difference, minutes, rates);
+        // The return fixture is still to play. A draw at the end of a
+        // first leg earns no league point and triggers no decider.
+        let horizon = if self.occasion == Occasion::FirstLeg {
+            minutes + 90.0
+        } else {
+            minutes
+        };
+        let [win, draw, _] = Self::outcome(difference, horizon, rates);
         match self.occasion {
             Occasion::League => 3.0 * win + draw,
             Occasion::Friendly { importance } => (3.0 * win + draw) * importance,
-            Occasion::Knockout => win + self.knockout_share(rates) * draw,
+            Occasion::FirstLeg | Occasion::Knockout => win + self.knockout_share(rates) * draw,
+            Occasion::Penalties => win + 0.5 * draw,
         }
     }
 

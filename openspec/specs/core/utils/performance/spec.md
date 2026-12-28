@@ -6,10 +6,10 @@ Provides an opt-in wall/CPU profiler for the daily world-simulation tick, measur
 ## Requirements
 
 ### Requirement: Opt-in wall/CPU performance profiling for the simulation tick
-The system SHALL provide an opt-in profiler, enabled only via an environment flag, that measures both wall time and process CPU time for named regions of the daily simulation tick, and SHALL leave zero measurable overhead when disabled.
+The system SHALL provide an opt-in profiler, enabled by the `profile-simulation` Cargo feature, that measures both wall time and process CPU time for named regions of the daily simulation tick, and SHALL leave zero measurable overhead when disabled.
 
 #### Scenario: Profiling is disabled
-- **WHEN** the enabling environment variable is not set
+- **WHEN** the build omits `profile-simulation`
 - **THEN** profiling calls execute the wrapped work directly without recording any timing data or starting a background sampling thread
 
 #### Scenario: Profiling is enabled for a driving-thread region
@@ -19,6 +19,19 @@ The system SHALL provide an opt-in profiler, enabled only via an environment fla
 #### Scenario: Profiling is enabled for a parallel region
 - **WHEN** a region running inside a parallel worker pool is profiled as a "stage"
 - **THEN** the summed time across every worker and the single slowest item are recorded, so the ratio of the sum to the maximum indicates the widest that stage could ever run
+
+### Requirement: Independent simulation and match profiles
+The profiling commands SHALL enable their respective Cargo features without requiring a second runtime switch. Ordinary builds SHALL omit both profilers.
+
+#### Scenario: Profile the simulation
+- **WHEN** a developer runs `cargo profile-simulation`
+- **THEN** the runner uses `match-stub` and reports named simulation phases and worker stages, CPU use and allocations
+- **AND** the runner defaults to five seasons and omits the match profiler
+
+#### Scenario: Profile the match engine
+- **WHEN** a developer runs `cargo profile-match`
+- **THEN** the benchmark reports named match tick phases and allocator traffic
+- **AND** each match starts with fresh phase counters and the simulation sampler stays disabled
 
 ### Requirement: Per-phase busy-core width reporting
 When profiling is enabled, the system SHALL sample the process's CPU cycle consumption at a fixed interval and SHALL report, per profiled phase, how much of its wall time ran at each range of busy-core counts, distinguishing a phase that is uniformly wide from one with a long single-core straggler tail.
@@ -46,5 +59,5 @@ Without a probe, or with profiling disabled, the profiler SHALL read no allocati
 - **THEN** the report shows wall and CPU time only, and no region reads an allocation counter
 
 #### Scenario: Profiling is disabled
-- **WHEN** the profiling environment variable is not set, whether or not a probe is installed
+- **WHEN** the build omits `profile-simulation`, even if a probe is installed
 - **THEN** no allocation counter is read by the profiler

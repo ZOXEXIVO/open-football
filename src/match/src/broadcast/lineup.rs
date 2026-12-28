@@ -770,7 +770,7 @@ impl Lineup {
 
     /// How the lens is held, as a multiple of the wheel's own factor. One when
     /// the ceremony is not on, which is the identity
-    /// [`TvCamera::follow_play`](crate::broadcast::camera::TvCamera::follow_play)
+    /// [`TvCamera::frame`](crate::broadcast::camera::TvCamera::frame)
     /// multiplies through.
     pub fn magnification(&self) -> f32 {
         self.shot.map_or(1.0, |shot| shot.lens)

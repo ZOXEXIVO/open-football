@@ -890,7 +890,7 @@ impl DefensiveLine {
         if ctx.team().tactical().in_possession && !MatchContext::shape_fix_off() {
             Self::DEPTH_STEP_UP_ATTACKING
         } else {
-            Self::DEPTH_STEP_UP
+            Self::DEPTH_STEP_UP * (1.0 + ctx.context.chemistry.line_sync(ctx.player.id))
         }
     }
 

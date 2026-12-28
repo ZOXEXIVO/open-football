@@ -3,6 +3,7 @@ use super::assurance::{
     ReviewEvidence,
 };
 use super::pledge::RecruitmentPledge;
+use super::registration::PlayingRecord;
 use super::usage::PlayerUsage;
 use crate::PlayerSquadStatus;
 use crate::TeamType;
@@ -11,6 +12,7 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::builder::PlayerBuilder;
 use crate::club::player::calculators::FreeAgentReleaseReason;
 use crate::club::player::development::PlayerDevelopment;
+use crate::club::player::events::discipline::DisciplinaryRecord;
 use crate::club::player::growth::PlayerGrowth;
 use crate::club::player::happiness::HappinessEvent;
 use crate::club::player::happiness::{
@@ -282,6 +284,8 @@ pub struct Player {
     pub(crate) last_transfer_date: Option<NaiveDate>,
     /// Local to this player. Zero covers the initial (including imported) registration.
     pub(crate) registration: u32,
+    pub playing_record: PlayingRecord,
+    pub disciplinary_record: DisciplinaryRecord,
     pub future_purchase: Option<PurchaseCommitment>,
     /// A later legal registration while playing for the same club.
     pub(crate) registered_in_place: Option<NaiveDate>,
@@ -320,6 +324,7 @@ pub struct Player {
     /// Verified weekly — kept promises reinforce the manager relationship,
     /// broken ones erode it and tank morale.
     pub promises: Vec<ManagerPromise>,
+    pub service: super::duties::ServiceRecord,
 
     /// Bounded log of recent manager-player conversations. Drives
     /// per-topic cooldowns, credibility, and "stop telling me the same
@@ -509,6 +514,8 @@ impl Player {
             languages: Vec::new(),
             last_transfer_date: None,
             registration: 0,
+            playing_record: PlayingRecord::default(),
+            disciplinary_record: DisciplinaryRecord::default(),
             future_purchase: None,
             registered_in_place: None,
             plan: None,
@@ -520,6 +527,7 @@ impl Player {
             is_force_match_selection: false,
             rapport: PlayerRapport::new(),
             promises: Vec::new(),
+            service: Default::default(),
             interactions: ManagerInteractionLog::new(),
             pending_signing: None,
             matchday_assignment: None,
@@ -832,6 +840,35 @@ impl PromiseReview<'_> {
         }
         if self.date < promise.deadline {
             return PromiseVerdict::Keep;
+        }
+        if let super::assurance::AssuranceSource::Agreement(duty) = promise.origin.source {
+            let Some((delivered, required)) =
+                promise.origin.evidence.review(duty, promise.target_value)
+            else {
+                evidence.report(promise, AssuranceReview::Unobservable);
+                return PromiseVerdict::Drop;
+            };
+            let kept = delivered >= required;
+            evidence.report(
+                promise,
+                if kept {
+                    AssuranceReview::Kept
+                } else {
+                    AssuranceReview::Missed
+                },
+            );
+            let id = super::settlement::AssuranceId::ordinary(evidence.player, promise);
+            return PromiseVerdict::Settled(
+                super::settlement::AssuranceOutcome::new(
+                    id,
+                    self.date,
+                    promise.deadline,
+                    required,
+                    Some((delivered, required)),
+                    kept,
+                ),
+                promise.outcome_weight(),
+            );
         }
         let since_promise = promise.usage_since_promise(self.usage);
         if promise
@@ -1333,7 +1370,9 @@ impl Player {
                 offer.source,
                 super::assurance::AssuranceSource::SignedPledge { .. }
             );
-            p.kind == kind
+            let scoped = |s| matches!(s, super::assurance::AssuranceSource::Agreement(_));
+            (!scoped(p.origin.source) && !scoped(offer.source) || p.origin.source == offer.source)
+                && p.kind == kind
                 && p.made_by_staff_id == offer.speaker
                 && p.origin.club == offer.club
                 && p.origin.registration == self.registration
@@ -1428,6 +1467,7 @@ impl Player {
         if let Some(speaker) = made_by_staff_id {
             let topic = super::settlement::AssuranceSubject::Manager(kind);
             if let Some(day) = date {
+                score += self.testimony_for(speaker, day);
                 for r in &self.decision_history.assurance_outcomes {
                     if r.id.speaker == Some(speaker)
                         && r.id.subject == topic
@@ -1722,6 +1762,7 @@ impl Player {
         MindSituation {
             starter_ratio: self.happiness.starter_ratio,
             appearances_tracked: self.happiness.appearances_tracked,
+            senior_gap: self.mind.career.involvement.gap(),
             in_first_team,
             knows_countries,
             is_abroad: knows_countries && self.country_id != club_country_id,
@@ -1915,6 +1956,8 @@ impl Player {
         // reviewed, and the monthly consolidation banks what recent episodes
         // meant while they are still there to learn from.
         let mind_ctx = self.mind_context(now.date(), ctx.club.as_ref().map(|c| c.id));
+        self.happiness_mut().project_credibility =
+            ctx.club.as_ref().map_or(0.0, |c| c.project_credibility);
         let country_code = ctx.country.as_ref().map(|c| c.code.as_str()).unwrap_or("");
         let club_country_id = ctx.country.as_ref().map(|c| c.id).unwrap_or(0);
         let situation =
@@ -2147,7 +2190,19 @@ impl Player {
 
     /// His club has accepted a bid for him, or his transfer is agreed.
     pub fn move_is_agreed(&self) -> bool {
-        self.statuses.has(PlayerStatusType::Bid) || self.statuses.has(PlayerStatusType::Trn)
+        self.playing_record.imminent_abroad
+            || self.statuses.has(PlayerStatusType::Bid)
+            || self.statuses.has(PlayerStatusType::Trn)
+    }
+
+    /// A signed future move is visible in the market without triggering
+    /// the precaution that protects an imminent departure.
+    pub fn immediate_departure(&self) -> bool {
+        self.playing_record.imminent_abroad
+            || self.statuses.has(PlayerStatusType::Bid)
+            || (self.statuses.has(PlayerStatusType::Trn)
+                && self.pending_pre_contract.is_none()
+                && self.future_purchase.is_none())
     }
 
     /// Days his own ask to make a loan permanent still counts as recent.

@@ -28,6 +28,8 @@ impl TransferRequest {
             age: player.age(date),
         });
         self.handover = Some(Handover {
+            team_id: team.id,
+            duty: self.duty,
             incumbent: player.id,
             owned_since: plan
                 .map(|p| p.started)

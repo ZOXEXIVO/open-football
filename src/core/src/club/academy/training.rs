@@ -84,6 +84,19 @@ impl ClubAcademy {
         };
 
         for player in &mut self.players.players {
+            if player.development.academy_practice == Some(date) {
+                continue;
+            }
+            player.development.academy_practice = Some(date);
+            let status = if player.statuses.is_on_international_duty() {
+                TrainingAvailability::InternationalDuty
+            } else if player.player_attributes.is_injured {
+                TrainingAvailability::Injury
+            } else if player.player_attributes.is_in_recovery() {
+                TrainingAvailability::Recovery
+            } else {
+                TrainingAvailability::Eligible
+            };
             let phase = AcademyPlayerPhase::from_age(player.age(date));
             let sessions = tier.sessions_for_phase(phase.index());
             if let Some(reader) = reader {
@@ -95,15 +108,11 @@ impl ClubAcademy {
                         day: TrainingDay::default(),
                         session: None,
                         count: sessions,
-                        status: if player.player_attributes.is_injured {
-                            TrainingAvailability::Injury
-                        } else {
-                            TrainingAvailability::Eligible
-                        },
+                        status,
                     },
                 );
             }
-            if player.player_attributes.is_injured {
+            if status != TrainingAvailability::Eligible {
                 continue;
             }
             let group = player.position().position_group();
@@ -124,9 +133,7 @@ impl ClubAcademy {
 
             for _ in 0..sessions {
                 let mut delivered = work;
-                if !player.player_attributes.is_in_recovery() {
-                    delivered.distribute(player, None);
-                }
+                delivered.distribute(player, None);
                 if let Some(reader) = reader {
                     reader.delivered(
                         player,
@@ -567,6 +574,42 @@ mod tests {
                 GlobalContext::new(SimulationContext::new(date.and_hms_opt(0, 0, 0).unwrap()));
             academy.train_academy_players(&ctx);
         }
+    }
+
+    #[test]
+    fn academy_to_club_or_pool_carries_one_week_of_maturation_during_rehab() {
+        use crate::club::academy::result::ClubAcademyResult;
+        use crate::club::academy::system::{
+            AcademySystem, AcademyTickContext, AcademyTrainingSystem,
+        };
+        let day = NaiveDate::from_ymd_opt(2026, 8, 3).unwrap();
+        let global = GlobalContext::new(SimulationContext::new(day.and_hms_opt(0, 0, 0).unwrap()));
+        let mut prospect = boy(
+            1,
+            PlayerPositionType::MidfielderCenter,
+            NaiveDate::from_ymd_opt(2010, 1, 1).unwrap(),
+            150,
+            80,
+        );
+        prospect.player_attributes.recovery_days_remaining = 5;
+        let mut peer = prospect.clone();
+        peer.process_development(day);
+        let mut academy = ClubAcademy::new(12);
+        academy.players.add(prospect);
+        let ctx = AcademyTickContext::prepare(global);
+        use crate::PlayerCollectionResult;
+        let mut out = ClubAcademyResult::new(PlayerCollectionResult::new(Vec::new()));
+        AcademyTrainingSystem.run(&mut academy, &ctx, &mut out);
+        let mut graduate = academy.players.players.pop().unwrap();
+        assert_eq!(graduate.development.last_week, Some(day));
+        assert_eq!(graduate.development.football.share(), 0.0);
+        graduate.process_development(day);
+        graduate.recover_unattached(day);
+        graduate.reset_on_club_change();
+        graduate.recover_unattached(day);
+        graduate.process_development(day);
+        assert_eq!(graduate.player_attributes.recovery_days_remaining, 4);
+        assert_eq!(attributes(&graduate), attributes(&peer));
     }
 
     /// A PA 150 keeper of 18 whose goalkeeping sits just under the

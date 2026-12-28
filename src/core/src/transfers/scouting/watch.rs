@@ -899,23 +899,27 @@ impl FormWatch {
                 // exists on no roster the recommendation processor can
                 // walk — and for a domestic find it is simply the same
                 // institutional memory every scouting pass keeps.
-                plan.remember_known_player(KnownPlayerMemory {
-                    projection: action.role.projection(),
-                    evidence: action.observed,
-                    player_id: action.player_id,
-                    last_known_club_id: action.player_club_id,
-                    last_known_country_id: action.player_country_id,
-                    position: action.position,
-                    position_group: action.position_group,
-                    age: action.age,
-                    assessed_ability: action.assessed_ability,
-                    assessed_potential: action.assessed_potential,
-                    confidence: action.confidence,
-                    estimated_fee: action.estimated_value,
-                    last_seen: observed,
-                    official_appearances_seen: action.appearances,
-                    friendly_appearances_seen: 0,
-                });
+                plan.remember_observation(
+                    KnownPlayerMemory {
+                        projection: action.role.projection(),
+                        evidence: action.observed,
+                        player_id: action.player_id,
+                        last_known_club_id: action.player_club_id,
+                        last_known_country_id: action.player_country_id,
+                        position: action.position,
+                        position_group: action.position_group,
+                        age: action.age,
+                        assessed_ability: action.assessed_ability,
+                        assessed_potential: action.assessed_potential,
+                        confidence: action.confidence,
+                        estimated_fee: action.estimated_value,
+                        last_seen: observed,
+                        official_appearances_seen: action.appearances,
+                        friendly_appearances_seen: 0,
+                    },
+                    Some(action.recommender_staff_id),
+                    action.role.played_duty,
+                );
 
                 // A meeting-ready file still dies without a positional
                 // request to attach to — the meeting drops promotions

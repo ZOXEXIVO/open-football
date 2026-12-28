@@ -7,11 +7,13 @@ use crate::PlayerFieldPositionGroup;
 use crate::PlayerPositionType;
 use crate::TeamType;
 use crate::club::mind::organs::memory::ActorRef;
+use crate::club::mind::organs::memory::MindClock;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::contract::ContractBonusType;
 use crate::club::player::events::discipline::{CompetitionFamily, YELLOW_CARD_BAN_THRESHOLD};
 use crate::club::player::events::{MatchOutcome, MatchParticipation, MatchTeamRef};
 use crate::club::player::mind::access::follow_up::Selection;
+use crate::club::player::model::duties::Opportunity;
 use crate::club::player::model::usage::DevelopmentGame;
 use crate::club::player::personality::adaptation::AdaptationSquadContext;
 use crate::club::player::player::Player;
@@ -33,13 +35,15 @@ use crate::club::{
     RelationshipChange, TeammateConflictContext, TeammateConflictReason,
 };
 use crate::club::{Staff, StaffPosition};
+use crate::competitions::rules::Discipline;
+use crate::competitions::{CompetitionId, FixtureId};
 use crate::continent::competitions::{
     CHAMPIONS_LEAGUE_ID, CONFERENCE_LEAGUE_ID, COPA_LIBERTADORES_ID, EUROPA_LEAGUE_ID,
 };
 use crate::league::Season;
 use crate::r#match::PlayerMatchEndStats;
 use crate::r#match::engine::rating::{EngineVolumeCalibration, RatingContext};
-use crate::r#match::engine::result::MatchResultRaw;
+use crate::r#match::engine::result::{CardEvent, CardKind, MatchResultRaw};
 use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::r#match::squad::selection::model::{EligibilityEvaluator, FixtureEligibility};
@@ -56,12 +60,12 @@ use std::cmp::Ordering;
 use std::slice::from_mut;
 use std::sync::Arc;
 
-use crate::Team;
 use crate::club::player::contract::ContractBonus;
 use crate::club::player::statistics::MatchPerformance;
 use crate::club::staff::mind::organs::judgements::Judgements;
 use crate::club::staff::{CoachMatchObservation, CoachProfile};
-use crate::r#match::engine::flow::result::SubstitutionReason;
+use crate::r#match::engine::flow::result::{GoalDetail, RoleStint, SubstitutionReason};
+use crate::{Club, Team};
 
 /// Match-level facts resolved once and shared by every post-match pass.
 struct MatchEventFacts {
@@ -83,7 +87,6 @@ struct MatchEventFacts {
 struct SidePlayer {
     id: u32,
     group: PlayerFieldPositionGroup,
-    position: PlayerPositionType,
     temperament: f32,
     controversy: f32,
     professionalism: f32,
@@ -96,6 +99,7 @@ struct SidePlayer {
 /// mutation phase.
 struct SideRelationshipSnapshot {
     players: Vec<SidePlayer>,
+    stints: Vec<RoleStint>,
     scorer_goals: FxHashMap<u32, u8>,
     red_carded: Vec<u32>,
     appeared: Vec<u32>,
@@ -105,6 +109,10 @@ struct SideRelationshipSnapshot {
 }
 
 impl SideRelationshipSnapshot {
+    fn scorer(d: &GoalDetail) -> bool {
+        d.stat_type == MatchStatisticType::Goal && !d.is_auto_goal
+    }
+
     fn build<D: LeagueProcessAccess>(
         side: &FieldSquad,
         result: &MatchResult,
@@ -150,7 +158,6 @@ impl SideRelationshipSnapshot {
                 players.push(SidePlayer {
                     id: *pid,
                     group: p.position().position_group(),
-                    position: p.position(),
                     temperament: p.attributes.temperament,
                     controversy: p.attributes.controversy,
                     professionalism: p.attributes.professionalism,
@@ -172,7 +179,7 @@ impl SideRelationshipSnapshot {
                 continue;
             }
             match d.stat_type {
-                MatchStatisticType::Goal => {
+                _ if Self::scorer(d) => {
                     *scorer_goals.entry(d.player_id).or_insert(0) += 1;
                 }
                 MatchStatisticType::RedCard => {
@@ -182,8 +189,16 @@ impl SideRelationshipSnapshot {
             }
         }
 
+        let stints = result
+            .details
+            .iter()
+            .flat_map(|r| &r.participation.stints)
+            .filter(|s| s.team_id == side.team_id && appeared.contains(&s.player_id))
+            .copied()
+            .collect();
         SideRelationshipSnapshot {
             players,
+            stints,
             scorer_goals,
             red_carded,
             appeared,
@@ -617,7 +632,7 @@ impl LeagueResult {
             facts.is_friendly,
             facts.is_derby || facts.is_continental_cup,
         );
-        Self::apply_post_match_physical_effects(details, data, facts.is_friendly);
+        Self::apply_post_match_physical_effects(result, details, data, facts.is_friendly, now_date);
         Self::apply_post_match_reputation(result, data, facts.is_friendly, facts.is_cup);
         Self::apply_post_match_reporting(result, details, data, facts, now_date);
     }
@@ -1393,7 +1408,7 @@ impl LeagueResult {
         best_player_id: Option<u32>,
     ) -> Vec<RelationshipUpdate> {
         let mut updates: Vec<RelationshipUpdate> = Vec::new();
-        Self::clean_sheet_updates(&snapshot.players, snapshot.conceded, &mut updates);
+        Self::clean_sheet_updates(&snapshot.stints, snapshot.conceded, &mut updates);
         Self::heavy_defeat_updates(&snapshot.players, snapshot.heavy_defeat, &mut updates);
         Self::red_card_updates(&snapshot.players, &snapshot.red_carded, data, &mut updates);
         Self::player_of_the_match_updates(
@@ -1408,64 +1423,47 @@ impl LeagueResult {
 
     /// ── Clean sheet bonds: GK ↔ CBs, CB ↔ CB ────────────────
     fn clean_sheet_updates(
-        players: &[SidePlayer],
+        stints: &[RoleStint],
         conceded: u8,
         updates: &mut Vec<RelationshipUpdate>,
     ) {
         if conceded != 0 {
             return;
         }
-        let gk_ids: Vec<u32> = players
-            .iter()
-            .filter(|p| p.group == PlayerFieldPositionGroup::Goalkeeper)
-            .map(|p| p.id)
-            .collect();
-        let cb_ids: Vec<u32> = players
-            .iter()
-            .filter(|p| {
-                matches!(
-                    p.position,
-                    PlayerPositionType::DefenderCenter
-                        | PlayerPositionType::DefenderCenterLeft
-                        | PlayerPositionType::DefenderCenterRight
-                )
-            })
-            .map(|p| p.id)
-            .collect();
-        for &gk in &gk_ids {
-            for &cb in &cb_ids {
-                updates.push(RelationshipUpdate {
-                    from: gk,
-                    to: cb,
-                    change_type: ChangeType::MatchCooperation,
-                    magnitude: 0.12,
-                    event: None,
-                });
-                updates.push(RelationshipUpdate {
-                    from: cb,
-                    to: gk,
-                    change_type: ChangeType::MatchCooperation,
-                    magnitude: 0.12,
-                    event: None,
-                });
-            }
-        }
-        for i in 0..cb_ids.len() {
-            for j in (i + 1)..cb_ids.len() {
-                updates.push(RelationshipUpdate {
-                    from: cb_ids[i],
-                    to: cb_ids[j],
-                    change_type: ChangeType::MatchCooperation,
-                    magnitude: 0.15,
-                    event: None,
-                });
-                updates.push(RelationshipUpdate {
-                    from: cb_ids[j],
-                    to: cb_ids[i],
-                    change_type: ChangeType::MatchCooperation,
-                    magnitude: 0.15,
-                    event: None,
-                });
+        let central = |p| {
+            matches!(
+                p,
+                PlayerPositionType::DefenderCenter
+                    | PlayerPositionType::DefenderCenterLeft
+                    | PlayerPositionType::DefenderCenterRight
+            )
+        };
+        let mut credited = FxHashSet::default();
+        for (i, a) in stints.iter().enumerate() {
+            for b in &stints[i + 1..] {
+                if a.player_id == b.player_id || a.from_ms.max(b.from_ms) >= a.to_ms.min(b.to_ms) {
+                    continue;
+                }
+                let magnitude = if central(a.position) && central(b.position) {
+                    0.15
+                } else if (a.position.is_goalkeeper() && central(b.position))
+                    || (b.position.is_goalkeeper() && central(a.position))
+                {
+                    0.12
+                } else {
+                    continue;
+                };
+                for (from, to) in [(a.player_id, b.player_id), (b.player_id, a.player_id)] {
+                    if credited.insert((from, to)) {
+                        updates.push(RelationshipUpdate {
+                            from,
+                            to,
+                            change_type: ChangeType::MatchCooperation,
+                            magnitude,
+                            event: None,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1858,6 +1856,12 @@ impl LeagueResult {
             .map(|l| l.regulations.yellow_card_ban_threshold)
             .unwrap_or(YELLOW_CARD_BAN_THRESHOLD);
 
+        if let Some(fixture) = details.fixture.and_then(|f| f.identity) {
+            Self::adjudicate_cards(result, details, data, fixture, yellow_threshold);
+            return;
+        }
+
+        // Compatibility path for results produced before fixture identities.
         // 1) Process cards for every player who has stats this match.
         let card_entries: Vec<(u32, u8, u8)> = details
             .player_stats
@@ -1927,6 +1931,119 @@ impl LeagueResult {
                 let _ = league.regulations.record_suspension_served(pid);
             }
         }
+    }
+
+    fn adjudicate_cards<D: LeagueProcessAccess>(
+        result: &MatchResult,
+        details: &MatchResultRaw,
+        data: &mut D,
+        fixture: FixtureId,
+        threshold: u8,
+    ) {
+        let policy = match fixture.edition.competition {
+            CompetitionId::National(_) => return,
+            CompetitionId::DomesticLeague(id) => data
+                .league(id)
+                .map_or(Discipline::League, |l| l.regulations.discipline),
+            CompetitionId::DomesticCup(_) => Discipline::DomesticCup,
+            CompetitionId::Continental(_) => Discipline::Continental,
+        };
+        let day = details.fixture.expect("identified fixture").date;
+        let mut ledger = Vec::new();
+        for side in [&details.left_team_players, &details.right_team_players] {
+            let Some(club_id) = data.team(side.team_id).map(|team| team.club_id) else {
+                continue;
+            };
+            let Some(club) = data.club_mut(club_id) else {
+                continue;
+            };
+            let Some(game) = club
+                .disciplinary_matches
+                .complete(fixture, policy, threshold)
+            else {
+                continue;
+            };
+            let continental = club.continental_squads.for_match(&result.league_slug, day);
+            for team in &mut club.teams.teams {
+                for player in &mut team.players.players {
+                    let id = player.id;
+                    let named = side.main.contains(&id)
+                        || side.substitutes.contains(&id)
+                        || side.substitutes_used.contains(&id);
+                    if !named && team.id != side.team_id {
+                        continue;
+                    }
+                    let eligible = match policy {
+                        Discipline::League | Discipline::EnglishLeague => club
+                            .domestic_squad
+                            .as_ref()
+                            .is_none_or(|s| s.admits(player, club_id, day)),
+                        Discipline::Continental => continental.is_none_or(|s| s.admits(player)),
+                        Discipline::DomesticCup => true,
+                    };
+                    let book = &mut player.disciplinary_record;
+                    let served = !named && eligible && book.serve(fixture);
+                    let cards = Self::cards(details, side.team_id, id);
+                    if cards.is_empty() && !served {
+                        continue;
+                    }
+                    book.record(game, &cards);
+                    let remaining = book
+                        .sanctions
+                        .iter()
+                        .filter(|s| {
+                            s.applies(fixture.edition.competition, fixture.edition.association)
+                        })
+                        .fold(0u8, |n, s| n.saturating_add(s.remaining()));
+                    ledger.push((id, book.count(fixture.edition) as u8, remaining));
+                }
+            }
+        }
+        if let Some(league) = data.league_mut(result.league_id) {
+            for (id, count, pending) in ledger {
+                league
+                    .regulations
+                    .yellow_card_accumulation
+                    .insert(id, count);
+                if pending > 0 {
+                    league.regulations.suspended_players.insert(id, pending);
+                } else {
+                    league.regulations.suspended_players.remove(&id);
+                }
+            }
+        }
+    }
+
+    fn cards(details: &MatchResultRaw, team_id: u32, player_id: u32) -> Vec<CardEvent> {
+        let mut cards: Vec<_> = details
+            .participation
+            .cards
+            .iter()
+            .filter(|c| c.player_id == player_id && c.team_id == team_id)
+            .copied()
+            .collect();
+        if cards.is_empty()
+            && let Some(stats) = details.player_stats.get(&player_id)
+        {
+            let kind = if stats.yellow_cards > 1 {
+                CardKind::SecondYellow
+            } else if stats.red_cards > 0 {
+                CardKind::DirectRed
+            } else if stats.yellow_cards == 1 {
+                CardKind::Caution
+            } else {
+                return cards;
+            };
+            cards.push(CardEvent {
+                player_id,
+                team_id,
+                time_ms: 0,
+                kind,
+                source: None,
+                severity: None,
+            });
+        }
+        cards
     }
 
     fn process_loan_match_fees<D: LeagueProcessAccess>(
@@ -2738,19 +2855,7 @@ impl MatchOutcomeDispatcher {
         let Some(club) = data.club_mut(state.player_club_id) else {
             return;
         };
-        let fixture = FixtureEligibility {
-            continental: club
-                .continental_squads
-                .for_match(ctx.competition_slug, state.today_date)
-                .cloned(),
-            opponent_club_id: state.opponent_club_id,
-            cup_slug: ctx.is_cup.then(|| ctx.competition_slug.to_owned()),
-            cup_edition: context.cup_edition,
-            club_id: context.club_id,
-            family: LeagueResult::competition_family(ctx.is_continental),
-            team_slug: context.side.slug.clone(),
-            team_id: side.team_id,
-        };
+        let fixture = Self::opportunity_rules(side, ctx, state, context, club);
         let development = context.youth_league(&context.competition_slug)
             || !ctx.is_friendly
                 && context
@@ -2767,31 +2872,28 @@ impl MatchOutcomeDispatcher {
                     || (registered == side.team_id && invited.is_none())
                     || side.main.contains(&player.id)
                     || side.substitutes_used.contains(&player.id));
-            if !senior && !considered && !player.is_on_loan() {
+            if !senior && !considered && !player.is_on_loan() && registered != side.team_id {
                 continue;
             }
-            let started = side.main.contains(&player.id);
-            let played = started || side.substitutes_used.contains(&player.id);
-            let appearance = played.then(|| {
-                let minutes = ctx
-                    .details
-                    .player_stats
-                    .get(&player.id)
-                    .map(|s| s.minutes_played)
-                    .or_else(|| {
-                        ctx.details
-                            .minutes_from_sheet(side.team_id, player.id, started)
-                    })
-                    .unwrap_or(0);
-                (started, minutes)
-            });
+            let appearance = Self::side_appearance(side, ctx.details, player.id);
             let eligible = EligibilityEvaluator::loan_opportunity(
                 player,
                 &fixture,
                 state.today_date,
                 ctx.is_friendly,
             );
+            if registered == side.team_id || considered || senior || appearance.is_some() {
+                player.observe_duty(Self::opportunity(player, side, ctx, state, eligible));
+            }
             if senior {
+                player.mind.career.involvement.observe(
+                    context.season,
+                    state.player_club_id,
+                    state.today_date,
+                    ctx.is_cup || ctx.is_continental,
+                    eligible && !player.player_attributes.is_in_recovery(),
+                    appearance,
+                );
                 #[cfg(feature = "career-census")]
                 LoanLook::detail(format_args!(
                     "chance {} {} {} {} {registered} {eligible} {} {} {:?}",
@@ -2821,7 +2923,7 @@ impl MatchOutcomeDispatcher {
                     club: state.player_club_id,
                     team: side.team_id,
                     guest: registered != side.team_id,
-                    started,
+                    started: appearance.is_some_and(|(started, _)| started),
                     minutes: appearance.map_or(0, |(_, m)| m),
                 });
             }
@@ -2829,6 +2931,93 @@ impl MatchOutcomeDispatcher {
                 player.observe_loan_role_fixture(context, eligible, appearance);
             }
         }
+    }
+
+    fn opportunity_rules(
+        side: &FieldSquad,
+        ctx: &MatchDispatchContext<'_>,
+        state: &SideDispatchState,
+        context: &AppearanceContext,
+        club: &Club,
+    ) -> FixtureEligibility {
+        FixtureEligibility {
+            competition: ctx
+                .details
+                .fixture
+                .and_then(|f| f.identity)
+                .map(|f| f.edition.competition),
+            domestic: club.domestic_squad.clone().filter(|_| {
+                !ctx.is_cup
+                    && !ctx.is_continental
+                    && club.teams.main_team_id() == Some(side.team_id)
+            }),
+            continental: club
+                .continental_squads
+                .for_match(ctx.competition_slug, state.today_date)
+                .cloned(),
+            opponent_club_id: state.opponent_club_id,
+            cup_slug: ctx.is_cup.then(|| ctx.competition_slug.to_owned()),
+            cup_edition: context.cup_edition,
+            club_id: context.club_id,
+            family: LeagueResult::competition_family(ctx.is_continental),
+            team_slug: context.side.slug.clone(),
+            team_id: side.team_id,
+        }
+    }
+
+    fn opportunity(
+        player: &Player,
+        side: &FieldSquad,
+        ctx: &MatchDispatchContext<'_>,
+        state: &SideDispatchState,
+        eligible: bool,
+    ) -> Opportunity {
+        let detail = ctx.details;
+        let team = side.team_id;
+        let selection = side
+            .selection_omissions
+            .iter()
+            .find(|o| o.player_id == player.id);
+        let reason = selection
+            .map(|o| o.context.reason)
+            .or_else(|| (!eligible).then_some(SelectionOmissionReason::EligibilityRuleBlock));
+        Opportunity {
+            date: state.today_date,
+            fixture: detail.fixture.and_then(|f| f.identity),
+            team,
+            club: state.player_club_id,
+            manager: detail
+                .fixture
+                .and_then(|f| f.managers[usize::from(detail.left_team_players.team_id != team)]),
+            eligible,
+            friendly: ctx.is_friendly,
+            started: side.main.contains(&player.id),
+            reason,
+            stints: detail
+                .participation
+                .stints
+                .iter()
+                .filter(|s| s.player_id == player.id && s.team_id == team)
+                .copied()
+                .collect(),
+            commitments: Vec::new(),
+        }
+    }
+
+    fn side_appearance(
+        side: &FieldSquad,
+        details: &MatchResultRaw,
+        player: u32,
+    ) -> Option<(bool, u16)> {
+        let started = side.main.contains(&player);
+        if !started && !side.substitutes_used.contains(&player) {
+            return None;
+        }
+        let minutes = details
+            .minutes_from_sheet(side.team_id, player, started)
+            .or_else(|| details.player_stats.get(&player).map(|s| s.minutes_played))
+            .unwrap_or(0);
+        Some((started, minutes))
     }
 
     fn record_selection(
@@ -3065,6 +3254,18 @@ impl MatchOutcomeDispatcher {
             club: Some(team.club_id),
             team: Some(team.id),
         };
+        let debutants: Vec<_> = coach_observations
+            .iter()
+            .filter_map(|obs| {
+                let p = data.player(obs.player_id)?;
+                p.mind
+                    .career
+                    .anchors
+                    .first_debut
+                    .filter(|&(day, club)| MindClock::date(day) == obs.date && club == team.club_id)
+                    .map(|_| (p.id, p.age(obs.date), obs.date))
+            })
+            .collect();
         let readings = coach_observations
             .iter()
             .filter_map(|obs| {
@@ -3085,6 +3286,9 @@ impl MatchOutcomeDispatcher {
                 &readings,
             )
         {
+            for (id, age, day) in debutants {
+                coach.handed_debut(id, team.club_id, age, day);
+            }
             CoachObservationBuilder::apply(team, coach_observations, &readings);
         }
     }
@@ -3210,6 +3414,9 @@ impl MatchOutcomeDispatcher {
         // his policy omissions before the squad goes up, converting the
         // silent-snub grievance into an understood rest. Resolved once per
         // side; applied to every omission context consumed below.
+        if friendly {
+            return;
+        }
         let rotation_brief = RotationBriefGate::for_team(data, side.team_id);
         for &pid in &side.substitutes {
             if side.substitutes_used.contains(&pid) {
@@ -3242,6 +3449,9 @@ impl MatchOutcomeDispatcher {
         date: NaiveDate,
         data: &mut D,
     ) {
+        if friendly {
+            return;
+        }
         let rotation_brief = RotationBriefGate::for_team(data, side.team_id);
         for omitted in &side.selection_omissions {
             if side.main.contains(&omitted.player_id)
@@ -3568,7 +3778,9 @@ impl CoachObservationBuilder {
             .players
             .players
             .iter()
-            .filter(|player| !player.is_on_loan() && player.is_ready_for_match())
+            .filter(|player| {
+                !player.is_loaned_out_from(team.club_id) && player.is_ready_for_match()
+            })
             .count();
         let ages: FxHashMap<u32, u8> = match date {
             Some(date) => team
@@ -3864,6 +4076,7 @@ mod canonical_rating_tests {
                 standard_of_football: 0.6630,
                 penalty_saves: Vec::new(),
                 penalty_misses: Vec::new(),
+                participation: Default::default(),
             }
         }
     }
@@ -4088,5 +4301,49 @@ mod morale_shaper_tests {
             (-0.25..=-0.10).contains(&s),
             "concern-band morale 30 should drag ~-0.18, got {s:.3}"
         );
+    }
+}
+
+#[cfg(test)]
+mod recognition_tests {
+    use super::*;
+    use crate::r#match::engine::flow::result::ExitReason;
+
+    #[test]
+    fn only_credited_goals_and_overlapping_defenders_earn_recognition() {
+        let mut goal = GoalDetail {
+            player_id: 1,
+            stat_type: MatchStatisticType::Goal,
+            is_auto_goal: true,
+            time: 23,
+            origin: Default::default(),
+        };
+        assert!(!SideRelationshipSnapshot::scorer(&goal));
+        goal.is_auto_goal = false;
+        assert!(SideRelationshipSnapshot::scorer(&goal));
+        let defender = RoleStint {
+            player_id: 1,
+            team_id: 8,
+            position: PlayerPositionType::DefenderCenter,
+            from_ms: 0,
+            to_ms: 50,
+            exit: ExitReason::Substitution,
+        };
+        let replacement = RoleStint {
+            player_id: 2,
+            from_ms: 50,
+            to_ms: 90,
+            ..defender
+        };
+        let keeper = RoleStint {
+            player_id: 3,
+            position: PlayerPositionType::Goalkeeper,
+            to_ms: 90,
+            ..defender
+        };
+        let mut changes = vec![];
+        LeagueResult::clean_sheet_updates(&[defender, replacement, keeper], 0, &mut changes);
+        assert_eq!(changes.len(), 4);
+        assert!(changes.iter().all(|c| c.from == 3 || c.to == 3));
     }
 }

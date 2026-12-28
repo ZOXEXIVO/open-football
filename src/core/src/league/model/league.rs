@@ -1,18 +1,32 @@
 use crate::MatchRuntime;
 use crate::context::{GlobalContext, SimulationContext};
+use crate::league::PlayoffPurpose;
 use crate::league::season::SeasonCalendar;
+use crate::league::simulation::TableDecider;
 use crate::league::simulation::matchday::MatchdayCommitments;
 use crate::league::{
     CompetitionLevel, LeagueAwards, LeagueBuildOutput, LeagueDynamics, LeagueMatch,
     LeagueMilestones, LeagueNewsroom, LeaguePendingState, LeaguePlayoff, LeagueRegulations,
     LeagueResult, LeagueStatistics, LeagueTable, LeagueTableResult, LeagueTableRow, MatchStorage,
-    PlayerOfTheWeekHistory, Schedule, ScheduleItem, TableLine,
+    PlayerOfTheWeekHistory, Schedule, ScheduleItem, SeasonAwardsSnapshot, TableLine,
 };
-use crate::r#match::MatchResult;
+use crate::r#match::{MatchResult, MatchTie};
 use crate::{Club, PlayerFieldPositionGroup, PlayerStatistics, Team};
 use chrono::Duration;
 use chrono::{Datelike, NaiveDate};
 use log::debug;
+
+/// Frozen evidence for qualification and history after division exchanges
+/// consume the temporary final table and the next season starts.
+#[derive(Debug, Clone)]
+pub struct LeagueSettlement {
+    pub opening_year: u16,
+    pub closed_on: NaiveDate,
+    pub champion: Option<u32>,
+    pub table: Vec<LeagueTableRow>,
+    pub statistics: LeagueStatistics,
+    pub awards: SeasonAwardsSnapshot,
+}
 
 #[derive(Debug, Clone)]
 pub struct League {
@@ -22,9 +36,20 @@ pub struct League {
     pub country_id: u32,
     pub schedule: Schedule,
     pub table: LeagueTable,
+    pub deciders: Vec<TableDecider>,
+    pub unschedulable: Vec<String>,
     pub settings: LeagueSettings,
+    pub profile_version: u16,
+    /// Reserved out of the places allocated by the ladder.
+    pub contested_promotions: u8,
+    /// Eligible finishers below the automatic places invited to the bracket.
+    pub playoff_entrants: u8,
     pub matches: MatchStorage,
     pub reputation: u16,
+    pub seeding_table: Option<Vec<LeagueTableRow>>,
+    pub last_settlement: Option<LeagueSettlement>,
+    pub(crate) awards_paid: bool,
+    pub(crate) title_playoff: bool,
     pub final_table: Option<Vec<LeagueTableRow>>,
     /// Split-season leagues (Argentine Apertura/Clausura): the first
     /// tournament's final table, frozen when the second tournament kicks
@@ -89,13 +114,15 @@ impl LeagueFinancials {
 
 impl League {
     pub(crate) fn playoff_crowned(&self, playoffs: &[LeaguePlayoff]) -> bool {
-        self.settings
-            .league_group
-            .as_ref()
-            .is_some_and(|g| g.playoff.is_some())
-            || playoffs
-                .iter()
-                .any(|p| p.group_league_ids.contains(&self.id))
+        self.title_playoff
+            || self
+                .settings
+                .league_group
+                .as_ref()
+                .is_some_and(|g| g.playoff.is_some())
+            || playoffs.iter().any(|p| {
+                p.purpose == PlayoffPurpose::Championship && p.group_league_ids.contains(&self.id)
+            })
     }
 
     pub fn new(
@@ -117,9 +144,18 @@ impl League {
             country_id,
             schedule: Schedule::default(),
             table: LeagueTable::default(),
+            deciders: Vec::new(),
+            unschedulable: Vec::new(),
             matches: MatchStorage::new(),
             settings,
+            contested_promotions: 0,
+            profile_version: 1,
+            playoff_entrants: 0,
             reputation,
+            seeding_table: None,
+            last_settlement: None,
+            awards_paid: false,
+            title_playoff: false,
             final_table: None,
             split_first_table: None,
             dynamics: LeagueDynamics::new(),
@@ -176,7 +212,7 @@ impl League {
             .flat_map(|c| c.teams.with_league(self.id))
             .collect();
 
-        let schedule_result = self.schedule.simulate(
+        let mut schedule_result = self.schedule.simulate(
             &self.settings,
             self.competition_level(),
             ctx.with_league(
@@ -191,12 +227,27 @@ impl League {
             schedule_result.generated && self.table.rows.iter().any(|r| r.played > 0);
 
         if schedule_result.generated {
-            self.table = LeagueTable::new(&league_teams);
+            self.table = LeagueTable::with_policy(&league_teams, self.table.tie_break.clone());
+            self.milestones.season_milestones.clear();
+            self.seeding_table = None;
+            self.final_table = None;
+            self.awards_paid = false;
+            self.deciders.clear();
+            self.unschedulable.clear();
             self.matches = MatchStorage::new();
             self.split_first_table = None;
             debug!("📊 League table reset for new season: {}", self.name);
         }
 
+        schedule_result
+            .scheduled_matches
+            .retain(|game| !self.unschedulable.contains(&game.id));
+        for game in &mut schedule_result.scheduled_matches {
+            if let Some(decider) = self.deciders.iter().find(|d| d.fixture == game.id) {
+                game.cup_round = Some(decider.round);
+                game.cup_total_rounds = Some(decider.round);
+            }
+        }
         OpenedMatchday {
             scheduled_matches: schedule_result.scheduled_matches,
             table_result,
@@ -221,14 +272,20 @@ impl League {
         } = opened;
 
         if !scheduled_matches.is_empty() {
-            let matches = self.build_matchday_matches(
+            let mut matches = self.build_matchday_matches(
                 &scheduled_matches,
                 clubs,
                 ctx,
                 self.friendly,
-                false,
+                scheduled_matches[0].cup_round.is_some(),
                 commitments,
             );
+            if scheduled_matches[0].cup_round.is_some() {
+                for game in &mut matches {
+                    game.fixture = game.fixture.with_tie(MatchTie::Single { extra_time: true });
+                    game.fixture.neutral = true;
+                }
+            }
             return LeagueBuildOutput {
                 matches,
                 pending: Some(LeaguePendingState {
@@ -240,7 +297,8 @@ impl League {
             };
         }
 
-        self.process_non_matchday(clubs, ctx);
+        self.regulations
+            .process_pending_cases(ctx.simulation.date.date());
         let mut result = LeagueResult::new(self.id, table_result);
         result.new_season_started = new_season_started;
         LeagueBuildOutput {
@@ -257,7 +315,7 @@ impl League {
     /// [`LeagueResult`] for the day.
     pub fn simulate_process(
         &mut self,
-        match_results: Vec<MatchResult>,
+        mut match_results: Vec<MatchResult>,
         pending: LeaguePendingState,
         clubs: &[Club],
         ctx: &GlobalContext<'_>,
@@ -269,6 +327,7 @@ impl League {
             new_season_started,
         } = pending;
 
+        match_results.retain(|result| self.accept_result(result));
         self.apply_matchday_results(&mut scheduled_matches, &match_results);
         self.process_match_day_results(&match_results, clubs, ctx, current_date);
 
@@ -286,13 +345,16 @@ impl League {
         let current_date = ctx.simulation.date.date();
         let output = self.simulate_build(clubs, &ctx);
         if let Some(immediate) = output.immediate {
+            self.close_campaign(clubs, &[], current_date);
             return immediate;
         }
         let match_results = MatchRuntime::engine_pool().play(output.matches);
         let pending = output
             .pending
             .expect("simulate_build with matches must produce a pending state");
-        self.simulate_process(match_results, pending, clubs, &ctx, current_date)
+        let result = self.simulate_process(match_results, pending, clubs, &ctx, current_date);
+        self.close_campaign(clubs, &[], current_date);
+        result
     }
 
     #[allow(dead_code)]
@@ -414,7 +476,13 @@ impl League {
         if !self.settings.split_season || self.schedule.tours.is_empty() {
             return None;
         }
-        Some(self.schedule.tours.len() / 2)
+        Some(
+            self.schedule
+                .tours
+                .len()
+                .saturating_sub(self.deciders.len())
+                / 2,
+        )
     }
 
     /// True once every fixture of the first (Apertura) tournament has a
@@ -446,7 +514,8 @@ impl League {
         }
         let team_ids: Vec<u32> = self.table.rows.iter().map(|r| r.team_id).collect();
         self.split_first_table = Some(self.table.rows.clone());
-        self.table = LeagueTable::new(&team_ids);
+        self.table = LeagueTable::with_policy(&team_ids, self.table.tie_break.clone());
+        self.milestones.season_milestones.clear();
         debug!(
             "📊 Split season: first-stage table frozen and reset for {}",
             self.name
@@ -460,6 +529,9 @@ impl League {
     /// both read this.
     pub fn annual_table_rows(&self) -> Vec<LeagueTableRow> {
         let mut rows: Vec<LeagueTableRow> = self.table.rows.clone();
+        if self.split_first_table.is_none() {
+            return rows;
+        }
         if let Some(first) = &self.split_first_table {
             for f in first {
                 if let Some(row) = rows.iter_mut().find(|r| r.team_id == f.team_id) {
@@ -476,9 +548,17 @@ impl League {
                 }
             }
         }
-        let policy = self.table.tie_break.clone();
-        rows.sort_by(|a, b| policy.compare(a, b));
-        rows
+        let mut aggregate = LeagueTable::with_policy(&[], self.table.tie_break.clone());
+        aggregate.rows = rows;
+        for item in self.schedule.tours.iter().flat_map(|t| &t.items) {
+            if !self.deciders.iter().any(|d| d.fixture == item.id)
+                && let Some(score) = &item.result
+            {
+                aggregate.record_meeting(score);
+            }
+        }
+        aggregate.resort();
+        aggregate.rows
     }
 }
 
@@ -940,30 +1020,5 @@ mod split_season_tests {
         assert_eq!(annual.len(), 2);
         assert_eq!(annual[0].team_id, 1);
         assert_eq!(annual[0].points, 30);
-    }
-}
-
-impl League {
-    /// Point-spread reading of how open this league's table is, from -1
-    /// (dominated) to 1 (very competitive).
-    pub(crate) fn competitiveness(&self) -> f32 {
-        if self.table.rows.is_empty() {
-            return 0.0;
-        }
-
-        let rows = &self.table.rows;
-        let total = rows.len() as f32;
-        if total < 2.0 {
-            return 0.0;
-        }
-
-        let max_points = rows.iter().map(|row| row.points).max().unwrap_or(0) as f32;
-        let min_points = rows.iter().map(|row| row.points).min().unwrap_or(0) as f32;
-        if max_points <= 0.0 {
-            return 0.0;
-        }
-
-        let spread = (max_points - min_points) / max_points;
-        (1.0 - spread * 2.0).clamp(-1.0, 1.0)
     }
 }

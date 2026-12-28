@@ -9,9 +9,7 @@ use std::collections::HashMap;
 
 use crate::DatabaseEntity;
 use crate::generators::PlayerGenerator;
-use crate::generators::convert::{
-    CountryTransferProfileConverter, NationalCompetitionConverter, UefaU21Championship,
-};
+use crate::generators::convert::CountryTransferProfileConverter;
 use crate::generators::world_start::WorldStart;
 use chrono::NaiveDateTime;
 use core::competitions::GlobalCompetitions;
@@ -22,6 +20,7 @@ use core::{
     CompetitionScope, NationalCompetitionConfig, NationalTeam, PlayerIdSequence, SimulatorData,
 };
 use rayon::prelude::*;
+use std::sync::Arc;
 
 pub struct DatabaseGenerator;
 
@@ -46,10 +45,7 @@ impl DatabaseGenerator {
 
         let current_date = NaiveDateTime::new(WorldStart::date(), NaiveTime::default());
 
-        // Convert all national competition entities to runtime configs.
-        // The compiled database predates the `team_level` field, so the
-        // bundled UEFA U21 Championship is appended here to give the U21
-        // layer a competition to contest until the database ships one.
+        // The loader has already reconciled historic and generated editions.
         let all_configs = Self::national_competition_configs(data);
 
         // Separate global configs for GlobalCompetitions
@@ -62,6 +58,17 @@ impl DatabaseGenerator {
         NationalTeam::select_world_squads(&mut continents, current_date.date());
 
         let mut simulator_data = SimulatorData::new(current_date, continents, global_competitions);
+        simulator_data.football_rules = Arc::clone(&data.football_rules);
+        for record in &data.football_rules.opening.rivalries {
+            let [first, second] = record.clubs;
+            for (id, opponent) in [(first, second), (second, first)] {
+                if let Some(club) = simulator_data.club_mut(id)
+                    && !club.rivals.contains(&opponent)
+                {
+                    club.rivals.push(opponent);
+                }
+            }
+        }
 
         if simulator_data.country_info.len() < data.countries.len() {
             Self::register_country_info(&mut simulator_data, data);
@@ -89,6 +96,7 @@ impl DatabaseGenerator {
         // released players, so the existing free-agent matching pipeline
         // can sign them without any new plumbing.
         Self::hydrate_free_agents(&mut simulator_data, data);
+        simulator_data.initialize_registration();
 
         // Final seed: walk the fully-populated world and bump the counter
         // past the highest id we actually placed. ODB ids, procedurally
@@ -102,13 +110,11 @@ impl DatabaseGenerator {
     }
 
     fn national_competition_configs(data: &DatabaseEntity) -> Vec<NationalCompetitionConfig> {
-        let mut all_configs: Vec<NationalCompetitionConfig> = data
-            .national_competitions
-            .iter()
-            .map(NationalCompetitionConverter::convert)
-            .collect();
-        all_configs.push(UefaU21Championship::config());
-        all_configs
+        let year = WorldStart::season_start_year() + 2;
+        data.football_rules
+            .national_configs(year)
+            .cloned()
+            .collect()
     }
 
     fn global_competitions(all_configs: &[NationalCompetitionConfig]) -> GlobalCompetitions {

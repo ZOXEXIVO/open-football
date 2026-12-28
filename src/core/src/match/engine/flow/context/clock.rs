@@ -18,6 +18,16 @@ pub const MATCH_TIME_INCREMENT_MS: u64 = 10;
 const MAX_STOPPAGE_PER_PERIOD_MS: u64 = 15 * 60 * 1000;
 
 impl MatchContext {
+    pub fn minutes_left(&self) -> f32 {
+        // Standalone coaching evaluations may have an elapsed clock only.
+        if self.state.match_state == MatchState::Initial {
+            return (90.0 - self.total_match_time as f32 / 60_000.0).max(0.0);
+        }
+        self.state
+            .match_state
+            .minutes_left(self.time.time, self.period_stoppage_time_ms)
+    }
+
     pub fn increment_time(&mut self) -> bool {
         let new_time = self.time.increment(MATCH_TIME_INCREMENT_MS);
 
@@ -129,5 +139,35 @@ impl MatchContext {
             return false;
         }
         self.current_tick().saturating_sub(last) < window_ticks
+    }
+}
+
+impl MatchState {
+    /// Previous periods' added time has already been played. In particular
+    /// it cannot consume any part of the two extra periods.
+    pub fn minutes_left(self, elapsed: u64, added: u64) -> f32 {
+        let (period, scheduled, later) = match self {
+            Self::FirstHalf => (MATCH_HALF_TIME_MS, 45.0, 45.0),
+            Self::SecondHalf => (MATCH_HALF_TIME_MS, 45.0, 0.0),
+            Self::ExtraTimeFirst => (MATCH_EXTRA_TIME_MS, 15.0, 15.0),
+            Self::ExtraTimeSecond => (MATCH_EXTRA_TIME_MS, 15.0, 0.0),
+            Self::HalfTime => return 45.0,
+            Self::ExtraTimeInterval => return 15.0,
+            Self::Initial => return 90.0,
+            _ => return 0.0,
+        };
+        later + (period + added).saturating_sub(elapsed) as f32 * scheduled / period as f32
+    }
+}
+
+#[cfg(test)]
+mod period_tests {
+    use super::*;
+    #[test]
+    fn extra_time_uses_only_the_current_period_clock() {
+        let five = MATCH_EXTRA_TIME_MS / 3;
+        assert!((MatchState::ExtraTimeFirst.minutes_left(five, 0) - 25.0).abs() < 0.001);
+        assert!((MatchState::ExtraTimeSecond.minutes_left(five, 0) - 10.0).abs() < 0.001);
+        assert!(MatchState::SecondHalf.minutes_left(MATCH_HALF_TIME_MS, 60000) > 0.0);
     }
 }

@@ -14,12 +14,14 @@ pub use data_access::{
 
 pub use types::*;
 
+use crate::club::board::{LongTermGoal, SupporterResult};
 use crate::league::LeagueTableResult;
+use crate::r#match::CompetitionKind;
 use crate::r#match::MatchResult;
 use crate::r#match::TeamScore;
 use crate::world::SimulatorData;
 use crate::{MatchHistoryItem, SimulationResult};
-use chrono::{NaiveDateTime, NaiveTime};
+use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
 use std::sync::Arc;
 
 /// Which half of a fixture a history entry is written for.
@@ -151,7 +153,7 @@ impl LeagueResult {
         let home_team_id = result.score.home_team.team_id;
         let away_team_id = result.score.away_team.team_id;
 
-        Self::credit_home_gate(result, data, update, home_team_id);
+        Self::observe_club_results(result, data, update, now.date());
 
         let home_item = Self::history_item(
             result,
@@ -172,24 +174,81 @@ impl LeagueResult {
         away_team.match_history.record_result(away_item, update);
     }
 
-    /// Credit a home match against the club's matchday counter so the monthly
-    /// finance pass can scale the gate by actual fixtures rather than a
-    /// hardcoded `* 2`. Friendlies don't draw paying crowds for the model, so
-    /// they're skipped.
-    fn credit_home_gate<D: data_access::LeagueProcessAccess>(
+    /// Fixture history owns replay detection. A late lineup can add its
+    /// performance sample, while the crowd and supporter story are posted once.
+    fn observe_club_results<D: data_access::LeagueProcessAccess>(
         result: &MatchResult,
         data: &mut D,
         update: bool,
-        home_team_id: u32,
+        date: NaiveDate,
     ) {
-        if update || result.friendly {
+        if result.friendly {
             return;
         }
-        let home_club_id = data.team(home_team_id).map(|t| t.club_id);
-        if let Some(club_id) = home_club_id
-            && let Some(home_club) = data.club_mut(club_id)
-        {
-            home_club.finance.record_home_match();
+        let fixture = result.details.as_ref().and_then(|d| d.fixture);
+        for home in [true, false] {
+            let (own, other) = if home {
+                (result.home_team_id, result.away_team_id)
+            } else {
+                (result.away_team_id, result.home_team_id)
+            };
+            let Some(team) = data.team(own) else { continue };
+            let id = team.club_id;
+            let Some(opponent) = data.team(other) else {
+                continue;
+            };
+            let rival = opponent.club_id;
+            let strength = opponent.reputation.overall_score();
+            let Some(club) = data.club_mut(id) else {
+                continue;
+            };
+            let Some(main) = club.teams.main().filter(|t| t.id == own) else {
+                continue;
+            };
+            let reputation = main.reputation.overall_score();
+            club.board.style.observe(main, result, date, strength);
+            if update {
+                continue;
+            }
+            if home && !fixture.is_some_and(|f| f.neutral) {
+                club.finance.record_home_match();
+                if let Some(f) = fixture {
+                    let ordinary = f.rivalry < 0.6
+                        && matches!(f.competition, CompetitionKind::League)
+                        && !f.knockout;
+                    club.board.gates.record(
+                        date,
+                        club.facilities.capacity_or_estimate(reputation),
+                        f.demand.unwrap_or(f.gate),
+                        ordinary,
+                    );
+                }
+            }
+            if let Some(f) = fixture {
+                let contentious = result
+                    .details
+                    .as_ref()
+                    .is_some_and(|raw| raw.player_stats.values().any(|stats| stats.red_cards > 0));
+                if f.importance >= 0.8 || f.knockout || contentious {
+                    let intensity = if contentious {
+                        f.importance.max(0.7)
+                    } else {
+                        f.importance
+                    };
+                    club.board.rivalries.contest(rival, date, intensity);
+                }
+                club.board.pressure.fixture(
+                    f,
+                    SupporterResult {
+                        home,
+                        strength_gap: reputation - strength,
+                        result: i8::from(result.score.won_by(own))
+                            - i8::from(result.score.won_by(other)),
+                        cup_ambition: club.board.vision.long_term_goal
+                            == Some(LongTermGoal::WinDomesticCup),
+                    },
+                );
+            }
         }
     }
 
@@ -246,6 +305,20 @@ impl LeagueResult {
 
         if let Some((starting_tactic, final_tactic, change_minute)) = tactic {
             item = item.with_tactic_summary(starting_tactic, final_tactic, change_minute);
+        }
+        if let Some(raw) = details {
+            let team = if is_home {
+                result.score.home_team.team_id
+            } else {
+                result.score.away_team.team_id
+            };
+            item.stints = raw
+                .participation
+                .stints
+                .iter()
+                .filter(|s| s.team_id == team)
+                .copied()
+                .collect();
         }
         item.lineups_applied = details.is_some();
         item

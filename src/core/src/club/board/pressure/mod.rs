@@ -23,6 +23,9 @@ pub enum SupporterEvent {
     LongWinlessRun,
     HumiliatingCupExit,
     YouthProspectBreakthrough,
+    ProjectProgress,
+    MissedObjective,
+    Survival,
 }
 
 impl SupporterEvent {
@@ -39,6 +42,9 @@ impl SupporterEvent {
             SupporterEvent::LongWinlessRun => 12,
             SupporterEvent::HumiliatingCupExit => 20,
             SupporterEvent::YouthProspectBreakthrough => -8,
+            SupporterEvent::ProjectProgress => -10,
+            SupporterEvent::MissedObjective => 14,
+            SupporterEvent::Survival => -18,
         }
     }
 
@@ -55,6 +61,7 @@ impl SupporterEvent {
 
 #[derive(Debug, Clone, Default)]
 pub struct BoardPressure {
+    active_stories: u16,
     pub supporter_pressure: u8,
     pub media_pressure: u8,
     pub dressing_room_pressure: u8,
@@ -63,6 +70,18 @@ pub struct BoardPressure {
 }
 
 impl BoardPressure {
+    /// Persistent table states create one story on entry. Leaving the
+    /// condition allows a fresh event in a later race.
+    pub fn story(&mut self, event: SupporterEvent, active: bool) {
+        let bit = 1 << (event as u16);
+        if active && self.active_stories & bit == 0 {
+            self.apply_event(event);
+            self.active_stories |= bit;
+        } else if !active {
+            self.active_stories &= !bit;
+        }
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -83,7 +102,7 @@ impl BoardPressure {
         self.regulatory_pressure = self.regulatory_pressure.saturating_sub(8);
     }
 
-    fn apply_signed(gauge: &mut u8, delta: i16) {
+    pub(super) fn apply_signed(gauge: &mut u8, delta: i16) {
         let v = (*gauge as i16 + delta).clamp(0, 100);
         *gauge = v as u8;
     }

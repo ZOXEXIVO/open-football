@@ -39,6 +39,37 @@ fn left_outfielder(field: &MatchField) -> u32 {
         .unwrap()
 }
 
+#[test]
+fn pressure_respects_the_spot_until_the_free_kick_or_throw_is_taken() {
+    for (throw, distance) in [(false, RestartShape::RETREAT), (true, 16.0)] {
+        let (mut field, context) = pitch();
+        let taker = left_outfielder(&field);
+        let y = if throw { 0.0 } else { 181.4 };
+        field.ball.position = Vector3::new(213.5, if throw { 7.9 } else { y }, 0.);
+        field.ball.kickoff_taker = None;
+        let mut tick = GameTickContext::new(&field, &context.players);
+        tick.ball.pass_origin_restart = PassOriginRestart::IndirectFreeKick;
+        tick.ball.set_piece_kicker = (!throw).then_some(taker);
+        tick.ball.throw_taker = throw.then_some(taker);
+        tick.ball.held_in_hands = throw;
+        let rival = field
+            .players
+            .iter_mut()
+            .find(|p| p.side == Some(PlayerSide::Right))
+            .unwrap();
+        rival.position = Vector3::new(213.5 + distance + 0.2, y, 0.);
+        rival.velocity = Vector3::new(-0.4, 0.1, 0.);
+        RestartShape::hold_opponent(rival, &context, &tick);
+        assert!((rival.velocity.x + 0.1).abs() < 0.001);
+        assert_eq!(rival.velocity.y, 0.1);
+        tick.ball.held_in_hands = false;
+        tick.ball.set_piece_kicker = None;
+        rival.velocity.x = -0.4;
+        RestartShape::hold_opponent(rival, &context, &tick);
+        assert_eq!(rival.velocity.x, -0.4);
+    }
+}
+
 /// Everybody on the Right side crowded round a spot.
 fn crowd_round(field: &mut MatchField, spot: Vector3<f32>) {
     for (i, p) in field
@@ -103,6 +134,41 @@ fn a_free_kick_in_range_gets_a_wall_and_everyone_else_steps_back() {
             p.id,
             (at - spot).norm()
         );
+    }
+}
+
+#[test]
+fn retreat_near_a_byline_is_reachable_without_encroaching() {
+    let (mut field, _) = pitch();
+    let taker = left_outfielder(&field);
+    for (x, y, dx, dy) in [
+        (815.3, 434.9, 24.7, 22.8),
+        (24.7, 110.1, -24.7, -22.8),
+        (815.2, 498.8, 24.8, 46.2),
+        (24.8, 46.2, -24.8, -46.2),
+    ] {
+        let spot = Vector3::new(x, y, 0.0);
+        let man = field
+            .players
+            .iter_mut()
+            .find(|p| {
+                p.side == Some(PlayerSide::Right)
+                    && !p.tactical_position.current_position.is_goalkeeper()
+            })
+            .unwrap();
+        let id = man.id;
+        man.position = spot + Vector3::new(dx, dy, 0.0);
+        let stations = RestartShape::restraint(
+            PassOriginRestart::DirectFreeKick,
+            &field.players,
+            taker,
+            spot,
+            W,
+            H,
+        );
+        let at = station_of(&stations, id).unwrap();
+        assert!(at.x > 0.0 && at.x < W && at.y > 0.0 && at.y < H, "{at:?}");
+        assert!((at - spot).norm() >= RestartShape::RETREAT);
     }
 }
 

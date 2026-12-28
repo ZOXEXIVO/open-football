@@ -6,11 +6,15 @@ Assembles and simulates global international tournaments (e.g. a World Cup) by a
 ## Requirements
 
 ### Requirement: Tournament assembly is date-gated to a single annual trigger
-The system SHALL only attempt to assemble a global tournament on June 1st of the tournament's cycle year.
+An edition SHALL open assembly once on June 1 of its tournament year. A blocked draw SHALL retain that specific assembly attempt for correction before play. Retrying it SHALL require a corrected field and leave no duplicate fixtures.
 
 #### Scenario: Non-trigger date
-- **WHEN** the simulated date is any day other than June 1
-- **THEN** no tournament assembly is attempted for that day
+- **WHEN** a date other than June 1 is processed with no pending assembly
+- **THEN** no new tournament is assembled
+
+#### Scenario: Correction before kickoff
+- **WHEN** an allocation rejected on June 1 is corrected before the first match
+- **THEN** the original assembly can complete once, using that edition's own qualification records
 
 ### Requirement: Tournament year is derived from a fixed qualifying lead time
 The system SHALL treat a competition configuration as due for assembly only when its qualifying cycle started exactly two years before the candidate tournament year.
@@ -27,15 +31,23 @@ The system SHALL NOT create a new tournament instance for a competition/year com
 - **THEN** assembly for that configuration is skipped
 
 ### Requirement: Global tournament fields qualified teams from every continent
-When assembling a tournament, the system SHALL collect qualified teams for the competition from all continents and combine them into a single qualified-teams list.
+Global assembly SHALL collect only completed qualifying outcomes for the requested competition, level and cycle. It SHALL reconcile automatic hosts, direct confederation places and intercontinental playoff winners, counting each country once. The field SHALL match the configured size before any draw. Invalid or incomplete allocations SHALL identify the edition, missing or conflicting routes and affected places. A corrected submission SHALL be safe to retry without generating duplicate tournaments.
 
 #### Scenario: No continent has qualified teams
-- **WHEN** every continent reports zero qualified teams for a competition
-- **THEN** the tournament is not assembled for that year
+- **WHEN** no qualifying campaign has produced results for the requested cycle
+- **THEN** no empty competition is assembled and an older completed edition contributes no entrants
 
 #### Scenario: Qualified teams exceed the tournament capacity
-- **WHEN** the aggregated qualified teams exceed the competition's configured total team count
-- **THEN** the qualified list is truncated to that total before the tournament is created
+- **WHEN** more distinct countries are supplied than the tournament permits
+- **THEN** the conflicting allocations are reported and no input-order truncation occurs
+
+#### Scenario: Underfilled global competition
+- **WHEN** only 28 eligible countries are supplied to a 32-team edition
+- **THEN** the draw identifies four missing places and creates no partial groups
+
+#### Scenario: Host already counted
+- **WHEN** a host also reaches a direct qualifying position
+- **THEN** the published replacement rule fills that place with a distinct eligible team
 
 ### Requirement: Newly assembled tournaments start in the group stage
 A tournament created by assembly SHALL begin in the group stage phase with its groups drawn for the given year.
@@ -56,19 +68,19 @@ The system SHALL determine each active tournament's fixtures scheduled for a giv
 - **THEN** those knockout fixtures are included in today's matches
 
 ### Requirement: Knockout draws are resolved via penalty shootout, with a deterministic fallback
-For a knockout fixture level on aggregate score after regulation, the system SHALL take the winner from the engine's penalty shootout result when one was played; if no shootout was played, it SHALL fall back to a reputation-weighted random outcome.
+A level knockout after the prescribed playing periods SHALL advance only the country that wins a valid penalty shootout. The fallback for an invalid response SHALL be to retain the unresolved fixture for recovery, report the failure and resume the required decision without duplicating any match consequences.
 
 #### Scenario: Shootout was played
-- **WHEN** a knockout fixture ends level and the match engine recorded penalty shootout scores
-- **THEN** the side with more shootout goals is recorded as the winner
+- **WHEN** the away country wins the shootout
+- **THEN** the away country advances and the kicks stay outside its football goal total
 
 #### Scenario: Shootout scores are also tied
-- **WHEN** a knockout fixture's shootout scores are equal
-- **THEN** the home side is recorded as the winner rather than the match being left unresolved
+- **WHEN** a tied shootout is submitted as complete
+- **THEN** no home win is assumed and the bracket waits for a decision
 
 #### Scenario: No shootout was played on a level knockout fixture
-- **WHEN** a knockout fixture ends level and no shootout result is present
-- **THEN** the winner is chosen by a reputation-weighted random draw between the two sides, biased toward the higher-reputation country but bounded so no side's win chance falls outside a fixed range
+- **WHEN** the result lacks the required shootout
+- **THEN** the fixture is flagged for recovery and neither reputation nor randomness awards a winner
 
 ### Requirement: Match results are recorded against the originating tournament and phase
 Recording a fixture result SHALL update only the specific tournament, phase, group or bracket, and fixture slot that the fixture was drawn from.
@@ -91,3 +103,18 @@ After matches for the day are simulated, the system SHALL check every active tou
 #### Scenario: Knockout round complete
 - **WHEN** a tournament in the knockout phase has results for its current round
 - **THEN** the knockout bracket is progressed toward the next round
+
+### Requirement: The contemporary World Cup starts with 48 countries
+The shipped 2026 format SHALL fill twelve four-team groups. Each group’s first two and the best eight thirds under published comparison rules SHALL enter a round of 32 using the edition’s group-to-bracket mapping. Historical 32-team editions SHALL retain eight groups and a round of 16.
+
+#### Scenario: A full modern cycle
+- **WHEN** all 48 places are settled and the group stage finishes
+- **THEN** 144 team appearances produce 72 group matches and 32 distinct qualifiers, including eight thirds
+
+#### Scenario: The hosts use their confederation's places
+- **WHEN** the 2026 field is assembled
+- **THEN** 46 direct places include the three automatic hosts within their confederation's allocation and two intercontinental playoff winners take the remaining places
+
+#### Scenario: Subsequent cycle
+- **WHEN** a country missed qualification after reaching the previous finals
+- **THEN** it does not reappear via the old qualifying record

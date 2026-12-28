@@ -1,8 +1,15 @@
-use crate::continent::CompetitionTier;
+use crate::continent::{CompetitionTier, ContinentalAllocation};
 use rustc_hash::FxHashMap;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone)]
 pub struct ContinentalRankings {
+    /// The published order remains fixed through qualifying and the finals.
+    pub allocation_order: Vec<u32>,
+    pub initial_order: Vec<u32>,
+    pub coefficient_window: usize,
+    pub seasons: BTreeMap<u16, FxHashMap<u32, f32>>,
+    pub allocations: Vec<ContinentalAllocation>,
     pub country_rankings: Vec<(u32, f32)>, // country_id, coefficient
     pub club_rankings: Vec<(u32, f32)>,    // club_id, points
     pub qualification_spots: FxHashMap<u32, QualificationSpots>,
@@ -17,6 +24,11 @@ impl Default for ContinentalRankings {
 impl ContinentalRankings {
     pub fn new() -> Self {
         ContinentalRankings {
+            allocation_order: Vec::new(),
+            initial_order: Vec::new(),
+            coefficient_window: 5,
+            seasons: BTreeMap::new(),
+            allocations: Vec::new(),
             country_rankings: Vec::new(),
             club_rankings: Vec::new(),
             qualification_spots: FxHashMap::default(),

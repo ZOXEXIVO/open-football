@@ -7,7 +7,7 @@
 //! priority order, and a state takes the doors above its own level and does
 //! its own work at it.
 
-use crate::r#match::engine::ball::ball::BallRoll;
+use crate::r#match::engine::ball::ball::{BallRoll, LOOSE_CLAIM_DISTANCE};
 use crate::r#match::goalkeepers::states::GoalkeeperPunchingState;
 use crate::r#match::goalkeepers::states::shared::{
     KeeperAerialClaim, KeeperBallClaim, KeeperDebug, KeeperDelivery, KeeperFeetDecision,
@@ -294,7 +294,12 @@ impl KeeperRead {
     }
 
     fn within_reach(ctx: &StateProcessingContext) -> bool {
-        ctx.ball().distance() < Self::GATHER_REACH
+        let reach = if ctx.ball().handling_verdict().is_legal() {
+            Self::GATHER_REACH
+        } else {
+            LOOSE_CLAIM_DISTANCE
+        };
+        ctx.ball().distance() < reach
             && ctx.tick_context.positions.ball.position.z <= KeeperAerialClaim::UPRIGHT_CONTACT
             && ctx.tick_context.positions.ball.velocity.norm() < Self::DRIVEN
     }
@@ -365,8 +370,7 @@ impl KeeperRead {
         } else {
             0.0
         };
-        if ctx.ball().distance() > Self::RACE * 1.3 + Self::PURSUIT_MARGIN + settle
-            || ball.position.z > KeeperAerialClaim::MIN_HEIGHT
+        if ball.position.z > KeeperAerialClaim::MIN_HEIGHT
             || !Self::his_loose_ball(ctx)
             || KeeperSetPieceStance::pending(ctx).is_some()
         {
@@ -379,14 +383,39 @@ impl KeeperRead {
         );
         let margin = if chasing { Self::PURSUIT_MARGIN } else { 0.0 };
         let reach = Self::RACE * (1.0 + prof.command_of_area * 0.3) + margin + settle;
-        if ctx.ball().distance() > reach || !KeeperSweepLimit::covers(ctx, ball.position, &prof) {
+        // A through ball can start well beyond the ground he defends. Keep
+        // running across the area line if the original race is still his.
+        let incoming = (chasing || !ctx.ball().in_own_penalty_area())
+            && ball.position.z < Self::GROUND_BALL
+            && ctx
+                .player
+                .side
+                .is_some_and(|side| ball.velocity.x * side.forward_dir_x() < -BallRoll::STOPPED)
+            && ctx.ball().is_towards_player_with_angle(0.6);
+        if !incoming
+            && (ctx.ball().distance() > reach
+                || !KeeperSweepLimit::covers(ctx, ball.position, &prof))
+        {
             return false;
         }
         let (point, reachable) = KeeperMotion::ground_interception(ctx);
-        if !reachable
-            || (point - ctx.player.position).norm() > reach
-            || !KeeperSweepLimit::covers(ctx, point, &prof)
-        {
+        if !reachable || !KeeperSweepLimit::covers(ctx, point, &prof) {
+            return false;
+        }
+        if incoming {
+            // Use the time to get a boot there, including the turn and stop.
+            // Other players can cut the ball out *before* that meeting point.
+            // Cost already includes reaction time. A runner waiting to
+            // react this tick can still arrive well before the keeper.
+            let mine = KeeperMotion::arrival(ctx.player, point, LOOSE_CLAIM_DISTANCE);
+            return ctx
+                .tick_context
+                .chase
+                .rows()
+                .iter()
+                .all(|other| other.id == ctx.player.id || other.cost > mine);
+        }
+        if (point - ctx.player.position).norm() > reach {
             return false;
         }
         // A defender with time to play it can deal with it without

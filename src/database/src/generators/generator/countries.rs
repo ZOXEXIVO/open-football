@@ -4,6 +4,7 @@ use crate::DatabaseEntity;
 use crate::generators::convert::CountryTransferProfileConverter;
 use crate::generators::{PlayerGenerator, StaffGenerator};
 use crate::loaders::{ContinentEntity, CountryEntity};
+use core::CompetitionId;
 use core::continent::Continent;
 use core::league::{DomesticCup, LeagueCollection, LeaguePlayoff};
 use core::transfers::{CountryTransferProfile, ScoutingRegion};
@@ -114,7 +115,16 @@ impl CountryFactory<'_> {
         // Build the domestic cup from the real leagues (before youth
         // sub-leagues are appended) so the tier-1 season window is
         // picked up cleanly.
-        let domestic_cup = DatabaseGenerator::generate_domestic_cup(country, &leagues);
+        let mut domestic_cup = DatabaseGenerator::generate_domestic_cup(country, &leagues);
+        if let Some(cup) = &mut domestic_cup
+            && let Some(profiles) = self
+                .data
+                .football_rules
+                .club_profiles
+                .get(&CompetitionId::DomesticCup(cup.id()))
+        {
+            cup.profiles.clone_from(profiles);
+        }
         // Playoffs for grouped competitions (MLS Cup, …), also built
         // from the real leagues before youth sub-leagues are added.
         let playoffs = DatabaseGenerator::generate_playoffs(country, &leagues);

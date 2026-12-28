@@ -22,39 +22,27 @@
 //!
 //! # The model
 //!
-//! On the tick he first sees the strike he hops. The rise is a few
-//! centimetres and the hang about a fifth of a second — [`Self::APEX_HEAVY`]
-//! to [`Self::APEX_SPRING`] by his agility — so he is coming down as his
-//! reaction time runs out, which is what the real timing is: a keeper
-//! lands on the strike and goes from the landing.
-//!
-//! ⚠ **It changes nothing about the save.** The hop lives on the same
-//! vertical axis as the leap ([`MatchPlayer::hop`]) but is not a leap: a
-//! dive may push off from it ([`MatchPlayer::leap`] accepts a keeper on a
-//! hop), the physics reads a hopping keeper as on his feet
-//! ([`MatchPlayer::is_launched`]), and the horizontal shuffle the reaction
-//! model allows is untouched. Every calibrated number — reaction, shuffle,
-//! reach, the roll — is where it was; the recording simply now carries a
-//! keeper who visibly reacts.
+//! The split step starts when the strike is seen. Size it so both feet
+//! can land before this keeper's first directional response. A high hop
+//! must never make a quick reader change direction in midair.
 //!
 //! Real timing is a fraction earlier still — the hop is cued off the
 //! striker's plant foot, not off the ball — but this engine strikes on the
 //! tick the decision is made (there is no wind-up on a shot), so the
 //! strike is the earliest signal there is.
 
+use super::KeeperShotReaction;
+use crate::r#match::engine::ball::ball::GRAVITY_PER_TICK;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
-use crate::r#match::{GameTickContext, MatchPlayer};
+use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
+use crate::r#match::{Ball, GameTickContext, MatchPlayer, StateProcessingContext};
 use std::env::var;
 
 pub struct KeeperSplitStep;
 
 impl KeeperSplitStep {
-    /// Apex of the hop, in metres, for a heavy-footed keeper and for a
-    /// springy one. A split-step is two to six centimetres in real life;
-    /// the floor is set where the recorder still sees it — samples are
-    /// quantised to a centimetre and the viewer's own feet-off-the-ground
-    /// bar is two — so a hop that happens is a hop that is drawn.
+    /// Maximum height in metres, subject to time available to land.
     const APEX_HEAVY: f32 = 0.04;
     const APEX_SPRING: f32 = 0.06;
 
@@ -113,15 +101,18 @@ impl KeeperSplitStep {
         };
         let flight = &tick_context.positions.ball;
         let speed = flight.velocity.norm();
-        // Same clock `KeeperShotReaction::since_strike` reads: the ground
-        // already flown, over the pace it is flying at.
+        // This hop follows the kick itself. A wall delays the directional
+        // response but the keeper can still see the striker plant his foot.
         speed >= 1e-3
             && (flight.position - target.struck_from).magnitude() / speed < Self::STRIKE_WINDOW
     }
 
     /// The apex to hop to, if this is the tick to hop on; `None` on every
     /// other tick of the match.
-    pub fn apex(player: &MatchPlayer, tick_context: &GameTickContext) -> Option<f32> {
+    /// Called only in the strike window, after recording the approach speed.
+    pub fn apex(ctx: &StateProcessingContext) -> Option<f32> {
+        let player = ctx.player;
+        let tick_context = ctx.tick_context;
         if !Self::armed() {
             return None;
         }
@@ -131,9 +122,6 @@ impl KeeperSplitStep {
         }
         let ball = &tick_context.ball;
         if ball.is_owned || ball.held_in_hands {
-            return None;
-        }
-        if !Self::in_strike_window(player, tick_context) {
             return None;
         }
         let flight = &tick_context.positions.ball;
@@ -152,6 +140,10 @@ impl KeeperSplitStep {
         }
 
         let spring = ((player.skills.physical.agility - 1.0) / 19.0).clamp(0.0, 1.0);
-        Some(Self::APEX_HEAVY + (Self::APEX_SPRING - Self::APEX_HEAVY) * spring)
+        let cap = Self::APEX_HEAVY + (Self::APEX_SPRING - Self::APEX_HEAVY) * spring;
+        let reaction = KeeperShotReaction::reaction_ticks(&GoalkeeperSkillProfile::from_ctx(ctx));
+        let hang = (reaction - KeeperShotReaction::since_strike(ctx)).max(0.);
+        let rise = 0.5 * GRAVITY_PER_TICK * hang;
+        Some(cap.min(Ball::apex_for_launch(rise)))
     }
 }

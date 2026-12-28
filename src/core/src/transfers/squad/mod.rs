@@ -8,6 +8,7 @@
 
 pub(crate) mod arrival;
 pub mod bands;
+pub mod depth;
 pub(crate) mod development;
 mod handover;
 pub mod ledger;
@@ -577,7 +578,6 @@ impl SuccessionAudit {
             let projected = f32::from(p.observed_ability)
                 + growth * (0.5 + 0.5 * p.potential_confidence) * ((handover + 2.0) / 3.0).min(1.0);
             p.player_id != incumbent.player_id
-                && p.primary_position.position_group() == group
                 && !matches!(p.asset_class, SquadAssetClass::TrueSurplus)
                 && service * (1.0 - f32::from(p.recovery_days) / 365.0).max(0.0) >= 2.5
                 && projected + 8.0 >= target
@@ -2878,14 +2878,18 @@ mod goalkeeper_prospect_tests {
                 Self::player(1, PlayerPositionType::Goalkeeper, SENIOR, 28),
                 Self::player(2, PlayerPositionType::Goalkeeper, SENIOR, 28),
             ];
-            // DEF: 4 senior + 2 young = 6 (== depth req 6 → no need).
-            for i in 0..4u32 {
-                players.push(Self::player(
-                    10 + i,
-                    PlayerPositionType::DefenderCenter,
-                    SENIOR,
-                    27,
-                ));
+            // The club has a genuine starter for each outfield shirt in its 4-4-2.
+            let tactics = Tactics::new(MatchTacticType::T442);
+            for (id, &shirt) in [10, 11, 12, 13, 30, 31, 32, 33, 40, 42]
+                .into_iter()
+                .zip(&tactics.positions()[1..])
+            {
+                let (level, age) = if matches!(id, 32 | 33 | 42) {
+                    (YOUNG, 19)
+                } else {
+                    (SENIOR, 27)
+                };
+                players.push(Self::player(id, shirt, level, age));
             }
             players.push(Self::player(
                 20,
@@ -2899,35 +2903,7 @@ mod goalkeeper_prospect_tests {
                 YOUNG,
                 19,
             ));
-            // MID: 2 senior + 2 young = 4 (< depth req 5 → DepthCover seed).
-            players.push(Self::player(
-                30,
-                PlayerPositionType::MidfielderCenter,
-                SENIOR,
-                27,
-            ));
-            players.push(Self::player(
-                31,
-                PlayerPositionType::MidfielderCenter,
-                SENIOR,
-                27,
-            ));
-            players.push(Self::player(
-                32,
-                PlayerPositionType::MidfielderCenter,
-                YOUNG,
-                19,
-            ));
-            players.push(Self::player(
-                33,
-                PlayerPositionType::MidfielderCenter,
-                YOUNG,
-                19,
-            ));
-            // FWD: 1 senior + 2 young = 3 (== depth req 3 → no need).
-            players.push(Self::player(40, PlayerPositionType::Striker, SENIOR, 27));
             players.push(Self::player(41, PlayerPositionType::Striker, YOUNG, 19));
-            players.push(Self::player(42, PlayerPositionType::Striker, YOUNG, 19));
 
             let main = TeamBuilder::new()
                 .id(10)
@@ -2940,7 +2916,7 @@ mod goalkeeper_prospect_tests {
                 .staffs(StaffCollection::new(Vec::new()))
                 // home·0.2 + national·0.3 + world·0.5 = 0.70 → Continental.
                 .reputation(TeamReputation::new(7000, 7000, 7000))
-                .tactics(Some(Tactics::new(MatchTacticType::T442)))
+                .tactics(Some(tactics))
                 .training_schedule(TrainingSchedule::new(
                     NaiveTime::from_hms_opt(9, 0, 0).unwrap(),
                     NaiveTime::from_hms_opt(15, 0, 0).unwrap(),

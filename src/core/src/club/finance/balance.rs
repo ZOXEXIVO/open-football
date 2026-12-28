@@ -1,3 +1,4 @@
+use super::RegistrationLedger;
 use super::debt::DebtProfile;
 use super::revenue::ParachuteEntitlement;
 use super::system::{FinanceSchedule, FinanceTickContext};
@@ -14,6 +15,9 @@ use log::debug;
 
 #[derive(Debug, Clone)]
 pub struct ClubFinances {
+    pub registrations: RegistrationLedger,
+    /// Inclusive start and exclusive end of the bar on new registrations.
+    pub registration_embargo: Option<(NaiveDate, NaiveDate)>,
     pub development: super::DevelopmentAccounts,
     /// Signing obligations whose contract ended before the next payroll.
     pub(crate) signing_bonuses_due: Vec<(u32, NaiveDate, i64)>,
@@ -93,6 +97,8 @@ impl SeasonTransferFees {
 /// length so each month the buying club's P&L recognises its share.
 #[derive(Debug, Clone)]
 pub struct TransferObligation {
+    pub purchase: Option<usize>,
+    pub remainder: i64,
     pub monthly_amount: i64,
     pub months_remaining: u32,
 }
@@ -154,6 +160,7 @@ impl ClubFinances {
         outstanding_bonus: i64,
     ) {
         self.development.sold(player, day, received);
+        self.dispose_registration(player, day, received);
         if outstanding_bonus > 0 {
             self.signing_bonuses_due
                 .push((player, day, outstanding_bonus));
@@ -162,6 +169,8 @@ impl ClubFinances {
 
     pub fn new(amount: i64, sponsorship_contract: Vec<ClubSponsorshipContract>) -> Self {
         ClubFinances {
+            registrations: Default::default(),
+            registration_embargo: None,
             development: Default::default(),
             signing_bonuses_due: Vec::new(),
             balance: ClubFinancialBalance::new(amount),
@@ -185,6 +194,8 @@ impl ClubFinances {
         wage_budget: Option<CurrencyValue>,
     ) -> Self {
         ClubFinances {
+            registrations: Default::default(),
+            registration_embargo: None,
             development: Default::default(),
             signing_bonuses_due: Vec::new(),
             balance: ClubFinancialBalance::new(amount),
@@ -278,7 +289,22 @@ impl ClubFinances {
             if ob.months_remaining == 0 {
                 continue;
             }
-            total += ob.monthly_amount;
+            total += if let Some(index) = ob.purchase {
+                let cost = &mut self.registrations.purchases[index];
+                // Rounding is cumulative so every full year reconciles.
+                let left = i64::from(ob.months_remaining - 1);
+                let next = cost.guaranteed * left / i64::from(cost.months);
+                let expense = cost.book_value - next;
+                cost.book_value = next;
+                expense
+            } else {
+                ob.monthly_amount
+                    + if ob.months_remaining == 1 {
+                        ob.remainder
+                    } else {
+                        0
+                    }
+            };
             ob.months_remaining -= 1;
         }
         self.transfer_obligations.retain(|o| o.months_remaining > 0);
@@ -312,21 +338,29 @@ impl ClubFinances {
             }
             budget.amount -= amount;
         }
-        self.book_purchase_cash(amount, contract_years);
+        self.book_purchase(amount, amount, contract_years, None);
         true
     }
 
     /// Common buying-side ledger entries: the committed fee, the immediate
     /// cash outflow and the monthly amortization schedule.
-    fn book_purchase_cash(&mut self, amount: f64, contract_years: u8) {
+    pub(super) fn book_purchase(
+        &mut self,
+        amount: f64,
+        paid: f64,
+        contract_years: u8,
+        purchase: Option<usize>,
+    ) {
         self.season_fees.committed += amount;
-        self.balance.push_cash_outflow(amount as i64);
-        self.season_fees.paid += amount;
+        self.balance.push_cash_outflow(paid as i64);
+        self.season_fees.paid += paid;
         let years = contract_years.max(1) as u32;
         let months = years * 12;
         let monthly = (amount as i64) / months as i64;
-        if monthly > 0 {
+        if amount >= 1.0 {
             self.transfer_obligations.push(TransferObligation {
+                purchase,
+                remainder: amount as i64 % months as i64,
                 monthly_amount: monthly,
                 months_remaining: months,
             });
@@ -350,7 +384,7 @@ impl ClubFinances {
         if let Some(ref mut budget) = self.transfer_budget {
             budget.amount = (budget.amount - amount).max(0.0);
         }
-        self.book_purchase_cash(amount, contract_years);
+        self.book_purchase(amount, amount, contract_years, None);
     }
 
     /// Set `amount` aside from the transfer budget the moment a permanent
@@ -1183,6 +1217,8 @@ mod finance_tests {
     fn tick_amortization_drops_finished_obligations() {
         let mut f = ClubFinances::new(0, vec![]);
         f.transfer_obligations.push(TransferObligation {
+            purchase: None,
+            remainder: 0,
             monthly_amount: 100,
             months_remaining: 1,
         });

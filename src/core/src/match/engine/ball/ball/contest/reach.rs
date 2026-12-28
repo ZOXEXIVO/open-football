@@ -52,6 +52,7 @@
 //! for every caller, so the answer cannot drift.
 
 use crate::r#match::MatchPlayer;
+use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::{
     AerialReach, Ball, KICKABLE_DISTANCE, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
 };
@@ -188,7 +189,7 @@ impl PlayerReach {
             && Self::within(position, player.position, KICKABLE_DISTANCE)
     }
 
-    /// **Can he head this ball, where it is?** Above the highest ball a
+    /// **Could he contest this header?** Above the highest ball a
     /// boot can strike, at or below his own jumping ceiling, and within a
     /// head's reach measured across the grass — the ball's height is not a
     /// distance from him.
@@ -198,6 +199,14 @@ impl PlayerReach {
             && position.z > AerialReach::VOLLEY
             && position.z <= Self::ceiling(player)
             && Self::within(position, player.position, Self::HEAD_REACH)
+    }
+
+    /// The contest can use his full jump. For contact the bottom of the
+    /// ball must have reached his head at this point in his actual leap.
+    #[inline]
+    pub fn can_head_now(position: Vector3<f32>, player: &MatchPlayer) -> bool {
+        Self::can_head(position, player)
+            && position.z <= AerialReach::HEAD + player.height + GoalFrame::BALL_RADIUS
     }
 
     /// **May he get a body to this ball, right now?** — the block

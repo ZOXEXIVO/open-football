@@ -3,7 +3,7 @@ use crate::awards::{
     WeeklyAwardsTick, WorldPlayerOfYearTick, YoungTeamOfTheWeekTick, YoungWeeklyAwardsTick,
 };
 use crate::news::{ClubNewsroomTick, LeagueNewsroomTick};
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use chrono::{Datelike, Duration, Weekday};
 
@@ -22,13 +22,13 @@ impl Honours {
     pub fn run(data: &mut SimulatorData) {
         let today = data.date.date();
 
-        let phase = PerformanceProfiler::phase_scope("F1_monday_awards", 0);
+        let phase = SimulationProfiler::phase_scope("Monday awards", 0);
         if today.weekday() == Weekday::Mon {
             Self::monday(data, today);
         }
         drop(phase);
 
-        let _phase = PerformanceProfiler::phase_scope("F2_periodic_awards", 0);
+        let _phase = SimulationProfiler::phase_scope("Periodic awards", 0);
         Self::periodic(data);
     }
 

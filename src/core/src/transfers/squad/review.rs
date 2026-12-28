@@ -24,7 +24,9 @@ use std::slice::from_ref;
 use crate::club::board::mandate::{MandateIncumbent, MandatePurpose, MinutesCurve};
 use crate::club::staff::Staff;
 use crate::club::staff::goalkeeping::{KeeperAdvice, KeeperUrgency};
-use crate::club::staff::perception::{AbilityEstimator, EstimationContext, PotentialEstimator};
+use crate::club::staff::perception::{
+    AbilityEstimator, EstimationContext, PotentialEstimator, SeniorRole,
+};
 use crate::club::team::squad::{MIN_FIRST_TEAM_SQUAD, SquadAssetContext};
 use crate::transfers::loan::home::SquadHomeContext;
 use crate::transfers::pipeline::processor::SquadPlayerInfo;
@@ -38,6 +40,7 @@ use crate::{
     PlayerPositionType, PlayerSquadStatus, ReputationLevel, RoleFamiliarity, TacticsSelector, Team,
 };
 
+use super::depth::RoleDepth;
 use super::needs::{EmergencyGroupSlot, FirstTeamSquadNeeds};
 use super::outlook::DepartureOutlook;
 use super::plan::{PlanInputs, RecruitmentBrief, SquadPlanner};
@@ -229,7 +232,7 @@ impl<'a> SquadReview<'a> {
         // Get the 11 positions required by this formation
         let formation_positions = SquadReviewPass::get_formation_positions(formation);
 
-        let position_coverage = Self::map_formation(&squad, formation_positions);
+        let position_coverage = Self::map_formation(&squad, formation_positions, team, date);
 
         let rep_score = team.reputation.overall_score();
         SquadReviewOpening::Review(SquadReview {
@@ -360,6 +363,8 @@ impl<'a> SquadReview<'a> {
     fn map_formation(
         squad: &[SquadPlayerInfo],
         formation_positions: &'static [PlayerPositionType; 11],
+        team: &Team,
+        date: NaiveDate,
     ) -> Vec<(PlayerPositionType, Option<MandateIncumbent>, u8)> {
         // For each formation position, find the best available player
         // A position has "coverage" if at least one player can play there adequately
@@ -377,33 +382,14 @@ impl<'a> SquadReview<'a> {
                 // small clubs).
                 .filter(|p| !(p.is_injured && p.recovery_days > 30))
                 .filter_map(|p| {
-                    // Can he play in this part of the pitch at all, and how
-                    // good is he there?
-                    //
-                    // The quality is read off the best role he holds IN THE
-                    // SLOT'S GROUP, not off the exact shirt. Which of a
-                    // group's shirts a man wears is a shape decision, not a
-                    // recruitment one: a centre-midfielder asked to fill in
-                    // wide is still the midfielder the club has, and pricing
-                    // him as out-of-position there would have every side in
-                    // the world reading its own formation as a hole to be
-                    // bought out of. What the familiarity DOES price is the
-                    // player who only nominally covers the group — a winger
-                    // who lists centre-forward at eight is not a
-                    // centre-forward, and must not paper over a missing one.
                     let exact = p.position_levels.get(&formation_pos).copied().unwrap_or(0);
-                    let group = formation_pos.position_group();
-                    let in_group = p
-                        .position_levels
-                        .iter()
-                        .filter(|(pos, _)| pos.position_group() == group)
-                        .map(|(_, level)| *level)
-                        .max()
-                        .unwrap_or(0);
-                    if in_group == 0 {
-                        return None;
-                    }
-                    let effective = RoleFamiliarity::effective_ability(p.current_ability, in_group);
+                    let effective =
+                        if RoleFamiliarity::conversion(p.primary_position, formation_pos) >= 0.8 {
+                            p.current_ability
+                        } else {
+                            let player = team.players.find(p.player_id)?;
+                            SeniorRole::for_vacancy(player, formation_pos, team, date)?
+                        };
                     Some((
                         MandateIncumbent {
                             player_id: p.player_id,
@@ -822,48 +808,44 @@ impl<'a> SquadReview<'a> {
             ReputationLevel::Elite | ReputationLevel::Continental
         );
         if does_succession {
-            let mut successors = rustc_hash::FxHashSet::default();
+            let mut successors = Vec::new();
             for player_info in squad {
                 if budget_used >= available_budget {
                     break;
                 }
-                let group = player_info.primary_position.position_group();
                 // How much first-choice career is left in him?
                 let Some(urgency) = SuccessionAudit::urgency(player_info) else {
                     continue;
                 };
-                // Only genuine first-choice players need an heir lined
-                // up — an aging backup is depth churn, not succession.
-                //
-                // The comparison is deliberately WITHIN the position
-                // group. It used to be against the squad's top-eleven
-                // ability average, which no goalkeeper passes: keepers
-                // score below outfield players on the unified ability
-                // scale by construction, so every club's number one was
-                // silently skipped and keeper succession never once ran.
-                let best_in_group = squad
+                let best_for_shirt = squad
                     .iter()
-                    .filter(|p| p.primary_position.position_group() == group)
+                    .filter(|p| p.primary_position == player_info.primary_position)
                     .map(|p| p.current_ability)
                     .max()
-                    .unwrap_or(0);
-                if player_info.current_ability + 4 < best_in_group {
+                    .unwrap_or_default();
+                if player_info.current_ability.saturating_add(4) < best_for_shirt {
                     continue;
                 }
+                let Some(depth) = RoleDepth::read(
+                    self.club,
+                    player_info.player_id,
+                    player_info.primary_position,
+                    player_info.current_ability,
+                    &successors,
+                    self.date,
+                ) else {
+                    continue;
+                };
                 if let Some(heir) = squad.iter().find(|heir| {
-                    !successors.contains(&heir.player_id)
-                        && self.team.players.find(heir.player_id).is_some_and(|p| {
-                            !p.is_on_loan()
-                                && !p.move_is_agreed()
-                                && !p.player_attributes.is_injured
-                                && RoleFamiliarity::level_for_slot(
-                                    &p.positions,
-                                    player_info.primary_position,
-                                ) >= 14.0
-                        })
+                    depth.rotation.contains(&heir.player_id)
+                        && self
+                            .team
+                            .players
+                            .find(heir.player_id)
+                            .is_some_and(|p| !p.is_on_loan())
                         && SuccessionAudit::heir_in_place(from_ref(*heir), player_info)
                 }) {
-                    successors.insert(heir.player_id);
+                    successors.push(heir.player_id);
                     continue;
                 }
 
@@ -971,15 +953,13 @@ impl<'a> SquadReview<'a> {
                 continue;
             }
             let group = player_info.primary_position.position_group();
-            // Only a genuine first-choice (best or near-best in his group) is
-            // worth pre-replacing — an expiring backup simply leaves.
-            let best_in_group = squad
+            let best_for_shirt = squad
                 .iter()
-                .filter(|p| p.primary_position.position_group() == group)
+                .filter(|p| p.primary_position == player_info.primary_position)
                 .map(|p| p.current_ability)
                 .max()
-                .unwrap_or(0);
-            if player_info.current_ability + 4 < best_in_group {
+                .unwrap_or_default();
+            if player_info.current_ability.saturating_add(4) < best_for_shirt {
                 continue;
             }
             if requests
@@ -1320,31 +1300,58 @@ impl<'a> SquadReview<'a> {
             if ledger.budget_used >= ledger.available_budget {
                 break;
             }
-            // In-batch dedup: the injury usually IS why step 3 already emitted
-            // a gap/depth request for this group — a second request would give
-            // the same hole two pursuit tracks.
-            let group = injured.primary_position.position_group();
-            if ledger
-                .requests
-                .iter()
-                .any(|r| r.position.position_group() == group)
-            {
+            let Some(depth) = RoleDepth::read(
+                self.club,
+                injured.player_id,
+                injured.primary_position,
+                injured.current_ability,
+                &[],
+                self.date,
+            ) else {
+                continue;
+            };
+            if !depth.rotation.is_empty() || depth.external.is_some() {
+                continue;
+            }
+            // Temporary cover can bridge an injury while the prospect develops.
+            let slot = ledger.requests.iter_mut().find(|r| {
+                r.position == depth.shirt
+                    && r.duty == depth.duty
+                    && r.handover.is_none()
+                    && matches!(
+                        r.reason,
+                        TransferNeedReason::FormationGap
+                            | TransferNeedReason::QualityUpgrade
+                            | TransferNeedReason::DepthCover
+                    )
+            });
+            let incumbent = MandateIncumbent {
+                player_id: injured.player_id,
+                age: injured.age,
+            };
+            if let Some(request) = slot {
+                request.reason = TransferNeedReason::InjuryCoverLoan;
+                request.incumbent = Some(incumbent);
+                request.internal_cover = depth.emergency.first().copied();
                 continue;
             }
             let alloc = self.padding_allocation(ledger);
             if alloc <= 0.0 {
                 break;
             }
-
-            ledger.requests.push(TransferRequest::new(
+            let mut request = TransferRequest::new(
                 ledger.next_id,
-                injured.primary_position,
+                depth.shirt,
                 TransferNeedPriority::Important,
                 TransferNeedReason::InjuryCoverLoan,
-                self.avg_ability.saturating_sub(15),
-                self.avg_ability.saturating_sub(5),
+                injured.current_ability.saturating_sub(15),
+                injured.current_ability.saturating_sub(5),
                 alloc,
-            ));
+            )
+            .about(incumbent);
+            request.duty = depth.duty;
+            request.internal_cover = depth.emergency.first().copied();
+            ledger.requests.push(request);
             ledger.next_id += 1;
             ledger.budget_used += alloc;
         }

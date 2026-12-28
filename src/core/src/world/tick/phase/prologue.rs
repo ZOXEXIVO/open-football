@@ -1,6 +1,6 @@
 use crate::context::{GlobalContext, HomeLeagueTable, SimulationContext, TournamentClocks};
 use crate::continent::national::world::WorldNationalCompetitions;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::world::tick::SimulationResult;
 
@@ -12,8 +12,18 @@ pub struct Prologue;
 
 impl Prologue {
     pub fn run<'gc>(data: &mut SimulatorData, result: &mut SimulationResult) -> GlobalContext<'gc> {
-        let _phase = PerformanceProfiler::phase_scope("0_prologue", 0);
+        let _phase = SimulationProfiler::phase_scope("Prepare the day", 0);
         let today = data.date.date();
+        data.observe_registrations(false);
+        data.football_rules
+            .refresh_national(today, None, &mut data.global_competitions.configs);
+        for continent in &mut data.continents {
+            data.football_rules.refresh_national(
+                today,
+                Some(continent.id),
+                &mut continent.national_team_competitions.competition_configs,
+            );
+        }
 
         let ctx = Self::global_context(data);
 
@@ -31,7 +41,7 @@ impl Prologue {
         // their club's continent can differ, and BEFORE the national
         // fixtures below — those matches need a populated squad with
         // world visibility.
-        let callups = PerformanceProfiler::phase_scope("0a_callups", 1);
+        let callups = SimulationProfiler::phase_scope("Call up national team players", 1);
         data.process_world_national_team_callups();
         drop(callups);
 
@@ -40,7 +50,12 @@ impl Prologue {
         // out across every continent. Lifted out of the parallel continent
         // phase because squad construction needs read access to clubs in
         // *every* continent.
-        let national_results = WorldNationalCompetitions::simulate(&mut data.continents, today);
+        let national_results = WorldNationalCompetitions::simulate(
+            &mut data.continents,
+            today,
+            &data.global_competitions.tournaments,
+            &data.football_rules,
+        );
         for match_result in &national_results {
             data.match_store
                 .push(match_result.copy_without_data_positions(), today);

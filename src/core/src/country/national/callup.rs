@@ -38,7 +38,7 @@ use crate::{
     Country, InternationalCalendar, Player, PlayerFieldPositionGroup, PlayerPositionType,
     PlayerStatistics, Tactics,
 };
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use log::debug;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -184,22 +184,25 @@ impl NationalTeam {
 
                 for player in &team.players.players {
                     if player.player_attributes.is_injured
-                        || player.player_attributes.is_banned
+                        || player.statuses.is_on_international_duty()
                         || player.player_attributes.condition < min_condition
+                        || player.retired
                         || player.international_retired
                     {
                         continue;
                     }
 
-                    // Age cap (U21: 21-and-under). `age` uses the same
-                    // year-difference convention as `build_candidate`.
-                    if let Some(max_age) = policy.max_age {
-                        let age = date.year() - player.birth_date.year();
-                        if age > max_age {
+                    if let Some(cutoff) = policy.birth_cutoffs.get(&player.country_id) {
+                        if player.birth_date < *cutoff {
                             continue;
                         }
+                    } else if let Some(limit) = policy.max_age
+                        && date
+                            .years_since(player.birth_date)
+                            .is_none_or(|age| age as i32 > limit)
+                    {
+                        continue;
                     }
-
                     // Eligibility check is its own helper so a future
                     // dual-nationality pass can extend it without
                     // touching the candidate-collection skeleton.
@@ -285,7 +288,7 @@ impl NationalTeam {
         let public = AbilityEstimator::on(player, date);
         let ability = public.for_shirt().map_or(0, |r| r.level.round() as u8);
         let potential = public.projection().map_or(0, |r| r.level.round() as u8);
-        let age = date.year() - player.birth_date.year();
+        let age = date.years_since(player.birth_date)? as i32;
         let total_games = player.statistics.total_games();
 
         let (last_season_apps, last_season_rating, last_season_goals) =

@@ -119,6 +119,9 @@ use crate::club::player::mind::objective::Measure;
 impl Player {
     pub(crate) fn attended_work(&mut self, report: &SessionReport, work: &SessionWork) {
         self.record_plan_drill(report, work);
+        if report.coach != 0 && work.total_reps() > 0.0 {
+            self.practise_position(report.date, &report.session, report.grade);
+        }
         self.record_loan_drill(report, work);
         if let Some(aim) = &mut self.mind.career.objective
             && let Measure::Work(skill) = aim.measure

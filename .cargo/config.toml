@@ -3,3 +3,7 @@
 # choosing a different cargo command.
 [build]
 rustc-workspace-wrapper = "clippy-driver"
+
+[alias]
+profile-simulation = "run --locked --release -p database --example profile-simulation --features profile-simulation,match-stub"
+profile-match = "run --locked --release --manifest-path .dev/match/Cargo.toml --features profile-match -- bench"

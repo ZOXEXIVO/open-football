@@ -13,15 +13,18 @@ mod tests;
 
 use self::line::{StubDraw, StubLine};
 use self::performance::{StubFixture, StubPerformance};
+use super::shootout::{Shootout, ShootoutSide};
 use crate::PlayerFieldPositionGroup;
 use crate::PlayerPositionType;
 use crate::club::player::events::{MatchExertionInputs, PositionLoad};
 use crate::r#match::engine::CoachRecord;
 use crate::r#match::engine::coach::TacticalNeed;
-use crate::r#match::engine::context::MatchEngineConfig;
+use crate::r#match::engine::context::{MatchEngineConfig, SubstitutionWindows};
 use crate::r#match::engine::player::injury::{InjuryCause, InjuryGrade, InjuryRisk};
 use crate::r#match::engine::psychology::Psychology;
 use crate::r#match::engine::rating::{MatchRatingPass, RatingVolumes};
+use crate::r#match::engine::result::participation::RoleStint;
+use crate::r#match::engine::result::{CardEvent, CardKind, ExitReason, Participation};
 use crate::r#match::engine::result::{
     FieldSquad, GoalDetail, PenaltyShootoutKick, PlayerMatchEndStats, PlayerMatchPhysicalSnapshot,
     SubstitutionReason,
@@ -59,6 +62,7 @@ struct Stint<'a> {
     player: &'a MatchPlayer,
     is_home: bool,
     group: PlayerFieldPositionGroup,
+    position: PlayerPositionType,
     performance: f32,
     on_ms: u64,
     off_ms: u64,
@@ -78,12 +82,51 @@ impl Stint<'_> {
         ((self.off_ms - self.on_ms) / 60_000) as u16
     }
 
+    fn record(&self, ledger: &mut Participation, full_time: u64) {
+        let player_id = self.player.id;
+        let team_id = self.player.team_id;
+        let exit = if self.sent_off {
+            ExitReason::Dismissal
+        } else if self.off_ms == full_time {
+            ExitReason::FullTime
+        } else if self.injury == Some(InjuryGrade::Serious) {
+            ExitReason::Injury
+        } else {
+            ExitReason::Substitution
+        };
+        ledger.stints.push(RoleStint {
+            player_id,
+            team_id,
+            position: self.position,
+            from_ms: self.on_ms,
+            to_ms: self.off_ms,
+            exit,
+        });
+        for f in self.fouls_committed().filter(|f| f.booked || f.dismissed) {
+            let kind = if !f.dismissed {
+                CardKind::Caution
+            } else if f.booked {
+                CardKind::SecondYellow
+            } else {
+                CardKind::DirectRed
+            };
+            ledger.cards.push(CardEvent {
+                team_id,
+                player_id,
+                time_ms: f.at_ms,
+                kind,
+                source: None,
+                severity: None,
+            });
+        }
+    }
+
     fn scoring_weight(&self) -> f32 {
         // Goals by line read ~10 / 32 / 58 across a world that fields about
         // 4.2 defenders, 4.0 midfielders and 1.8 forwards. The role inside
         // the line matters: a centre-forward is the side's preferred
         // finisher, a wing-back is not.
-        let by_position = match self.player.tactical_position.current_position {
+        let by_position = match self.position {
             PlayerPositionType::Striker | PlayerPositionType::ForwardCenter => 10.0,
             PlayerPositionType::ForwardLeft | PlayerPositionType::ForwardRight => 6.5,
             PlayerPositionType::AttackingMidfielderCenter => 4.5,
@@ -185,6 +228,9 @@ struct SideTimeline<'a> {
     events: Vec<(u64, StintEvent)>,
     bench: Vec<&'a MatchPlayer>,
     substitutions_used: usize,
+    windows: SubstitutionWindows,
+    last_change: Option<u64>,
+    extra: bool,
 }
 
 impl<'a> StubMatch<'a> {
@@ -202,11 +248,9 @@ impl<'a> StubMatch<'a> {
     const MAX_GOAL_RATE: f32 = 5.0;
     /// Extra time is a third of regulation, played tired.
     const EXTRA_TIME_RATE_SHARE: f32 = 0.3;
-    const PENALTY_CONVERSION: f32 = 0.76;
     const ASSISTED_SHARE: f32 = 0.75;
 
-    /// Every side uses three changes when its bench allows — the same
-    /// number a manager gets in the competitions the world plays.
+    /// Ordinary tactical plan. The edition sets the legal ceiling.
     const SUBSTITUTIONS_PER_MATCH: usize = 3;
     const FIRST_SUBSTITUTION_MINUTE: u64 = 55;
     const LAST_SUBSTITUTION_MINUTE: u64 = 89;
@@ -283,7 +327,14 @@ impl<'a> StubMatch<'a> {
         };
 
         let mut full_time = Self::REGULATION_MS;
-        if self.config.is_knockout && home.times.len() == away.times.len() {
+        let tie = self.config.environment.tie_policy(self.config.is_knockout);
+        let (prior_home, prior_away) = tie
+            .and_then(|t| t.prior(self.home.team_id, self.away.team_id))
+            .unwrap_or_default();
+        if tie.is_some_and(|t| t.extra_time())
+            && home.times.len() + usize::from(prior_home)
+                == away.times.len() + usize::from(prior_away)
+        {
             full_time += Self::EXTRA_TIME_MS;
             let share = Self::EXTRA_TIME_RATE_SHARE;
             home.times
@@ -318,7 +369,7 @@ impl<'a> StubMatch<'a> {
         for (time, is_home) in goals {
             self.credit_goal(&mut stints, &mut score, time, is_home);
         }
-        if self.config.is_knockout && score.is_tied() {
+        if tie.is_some_and(|t| t.deciding() && t.level(&score)) {
             let at_whistle = full_time.saturating_sub(1);
             let (home_kicks, away_kicks, kicks) = self.shootout(&stints, at_whistle);
             score.home_shootout = home_kicks;
@@ -327,6 +378,7 @@ impl<'a> StubMatch<'a> {
         }
 
         for stint in &stints {
+            stint.record(&mut result.participation, full_time);
             let against = if stint.is_home { &away } else { &home };
             result
                 .player_stats
@@ -335,6 +387,8 @@ impl<'a> StubMatch<'a> {
                 .physical_snapshots
                 .insert(stint.player.id, stint.physical_snapshot());
         }
+        result.participation.finish(full_time);
+        result.substitutions.sort_by_key(|s| s.match_time_ms);
         result.score = Some(score);
         MatchRatingPass::rate(&mut result, RatingVolumes::RealUnits);
         result.player_of_the_match_id = Self::player_of_the_match(&stints, &result);
@@ -344,6 +398,17 @@ impl<'a> StubMatch<'a> {
     /// What each coach says at the interval, the home side's first: the men
     /// in charge set up as the engine sets them up, each reading the
     /// half-time score, the talk chosen by the same rule and recorded.
+    fn prior_lead(&self) -> i32 {
+        self.config
+            .environment
+            .tie
+            .and_then(|tie| tie.prior(self.home.team_id, self.away.team_id))
+            .map_or(
+                i32::from(self.config.environment.first_leg_lead),
+                |(home, away)| i32::from(home) - i32::from(away),
+            )
+    }
+
     fn half_time_talks(&self, home_goals: &[u64], away_goals: &[u64]) -> [CoachRecord; 2] {
         let at_half = |goals: &[u64]| {
             goals
@@ -351,7 +416,8 @@ impl<'a> StubMatch<'a> {
                 .filter(|&&t| t < Self::REGULATION_MS / 2)
                 .count() as i32
         };
-        let difference = at_half(home_goals) - at_half(away_goals);
+        let lead = self.prior_lead();
+        let difference = at_half(home_goals) - at_half(away_goals) + lead;
         let strengths = [self.home, self.away].map(|squad| {
             MatchStandard::of_side(&TeamSkillAggregates::at_kickoff(squad.main_squad.iter()))
         });
@@ -371,7 +437,13 @@ impl<'a> StubMatch<'a> {
             let mut coach = MatchCoach::new();
             let card =
                 CoachCard::in_charge(pins.coach(home), squad.coach_card, seed, squad.team_id);
-            coach.on_kickoff(card, outlook, &SquadFit::default(), pins.plan);
+            coach.opening_plan(
+                card,
+                outlook,
+                &SquadFit::default(),
+                pins.plan,
+                if home { lead } else { -lead },
+            );
             coach.observe(
                 Situation {
                     difference,
@@ -447,9 +519,17 @@ impl<'a> StubMatch<'a> {
             events: Vec::with_capacity(Self::SUBSTITUTIONS_PER_MATCH + 4),
             bench: squad.substitutes.iter().collect(),
             substitutions_used: 0,
+            windows: SubstitutionWindows::new(self.config.rules().max_windows),
+            last_change: None,
+            extra: false,
         };
         for player in &squad.main_squad {
-            self.enter(&mut side, player, 0);
+            self.enter(
+                &mut side,
+                player,
+                player.tactical_position.current_position,
+                0,
+            );
         }
         let starters = side.stints.len();
 
@@ -469,7 +549,7 @@ impl<'a> StubMatch<'a> {
 
         while let Some(next) = (0..side.events.len()).min_by_key(|i| side.events[*i].0) {
             let (at_ms, event) = side.events.swap_remove(next);
-            let carry = i32::from(self.config.environment.first_leg_lead);
+            let carry = self.prior_lead();
             let difference =
                 Self::difference_at(goals, at_ms) + if is_home { carry } else { -carry };
             match event {
@@ -530,13 +610,19 @@ impl<'a> StubMatch<'a> {
     /// He walks on: how he plays, what he will do to get booked and whether
     /// he gets hurt are drawn for the rest of the match, and whatever falls
     /// after he has already left never happens.
-    fn enter(&self, side: &mut SideTimeline<'a>, player: &'a MatchPlayer, on_ms: u64) {
+    fn enter(
+        &self,
+        side: &mut SideTimeline<'a>,
+        player: &'a MatchPlayer,
+        position: PlayerPositionType,
+        on_ms: u64,
+    ) {
         let opposition = if side.is_home {
             self.away_ability
         } else {
             self.home_ability
         };
-        let group = Self::group_of(player);
+        let group = position.position_group();
         let fouls = self.fouls(player, group, on_ms, side.full_time);
         let index = side.stints.len();
         if let Some(foul) = fouls.iter().find(|f| f.dismissed) {
@@ -549,6 +635,7 @@ impl<'a> StubMatch<'a> {
             player,
             is_home: side.is_home,
             group,
+            position,
             performance: StubPerformance::read(player, opposition, &self.fixture),
             on_ms,
             off_ms: side.full_time,
@@ -576,7 +663,24 @@ impl<'a> StubMatch<'a> {
         reason: SubstitutionReason,
         result: &mut MatchResultRaw,
     ) -> bool {
-        if side.substitutions_used >= Self::SUBSTITUTIONS_PER_MATCH || at_ms >= side.full_time {
+        let rules = self.config.rules();
+        if at_ms >= Self::REGULATION_MS && rules.allow_extra_time_extra_sub && !side.extra {
+            side.extra = true;
+            side.windows.grant_extra_time();
+        }
+        if side.last_change != Some(at_ms) {
+            side.windows.restart();
+            if [45, 90, 105].map(|m| m * 60_000).contains(&at_ms) {
+                side.windows.open_interval();
+            }
+        }
+        if side.substitutions_used
+            >= rules
+                .max_substitutions_per_team
+                .saturating_add(usize::from(side.extra))
+            || !side.windows.available(side.is_home)
+            || at_ms >= side.full_time
+        {
             return false;
         }
         let keeper = PlayerFieldPositionGroup::Goalkeeper;
@@ -635,13 +739,16 @@ impl<'a> StubMatch<'a> {
         let incoming = side.bench.swap_remove(incoming);
 
         side.stints[off].off_ms = at_ms;
+        side.windows.open(side.is_home);
+        side.last_change = Some(at_ms);
         side.substitutions_used += 1;
+        let position = side.stints[off].position;
         let field = if side.is_home {
             &mut result.left_team_players
         } else {
             &mut result.right_team_players
         };
-        field.substitute_entered(incoming.id, incoming.tactical_position.current_position);
+        field.substitute_entered(incoming.id, position);
         result.substitutions.push(SubstitutionInfo {
             team_id: side.team_id,
             player_out_id: side.stints[off].player.id,
@@ -650,7 +757,7 @@ impl<'a> StubMatch<'a> {
             reason,
             break_ms: 0,
         });
-        self.enter(side, incoming, at_ms);
+        self.enter(side, incoming, position, at_ms);
         true
     }
 
@@ -810,105 +917,17 @@ impl<'a> StubMatch<'a> {
     /// death. The kicks are recorded so penalty goals and keeper saves
     /// reach the players' post-match records.
     fn shootout(&self, stints: &[Stint], full_time: u64) -> (u8, u8, Vec<PenaltyShootoutKick>) {
-        let home_takers = Self::shootout_order(stints, true, full_time);
-        let away_takers = Self::shootout_order(stints, false, full_time);
-        let home_keeper = Self::shootout_keeper(stints, true, full_time);
-        let away_keeper = Self::shootout_keeper(stints, false, full_time);
-        let (mut home, mut away) = (0u8, 0u8);
-        let mut kicks = Vec::new();
-        for round in 0..u8::MAX {
-            let home_scored = self.rng.bernoulli(Self::PENALTY_CONVERSION);
-            let away_scored = self.rng.bernoulli(Self::PENALTY_CONVERSION);
-            home += home_scored as u8;
-            away += away_scored as u8;
-            Self::record_kick(
-                &mut kicks,
-                self.home.team_id,
-                &home_takers,
-                away_keeper,
-                round,
-                home_scored,
-            );
-            Self::record_kick(
-                &mut kicks,
-                self.away.team_id,
-                &away_takers,
-                home_keeper,
-                round,
-                away_scored,
-            );
-            if round >= 4 && home != away {
-                return (home, away, kicks);
-            }
-        }
-        let home_wins = self.rng.bernoulli(0.5);
-        if home_wins {
-            home += 1;
-        } else {
-            away += 1;
-        }
-        (home, away, kicks)
-    }
-
-    fn record_kick(
-        kicks: &mut Vec<PenaltyShootoutKick>,
-        team_id: u32,
-        takers: &[u32],
-        goalkeeper_id: Option<u32>,
-        round: u8,
-        scored: bool,
-    ) {
-        let Some(taker_id) = Self::taker(takers, round) else {
-            return;
+        let side = |home: bool, squad: &MatchSquad| {
+            ShootoutSide::from_players(
+                squad.team_id,
+                squad.penalty_taker_id,
+                stints
+                    .iter()
+                    .filter(|s| s.is_home == home && s.on_pitch_at(full_time))
+                    .map(|s| (s.player, s.group == PlayerFieldPositionGroup::Goalkeeper)),
+            )
         };
-        kicks.push(PenaltyShootoutKick {
-            team_id,
-            taker_id,
-            goalkeeper_id,
-            round: round.saturating_add(1),
-            scored,
-            sudden_death: round >= 5,
-        });
-    }
-
-    fn taker(takers: &[u32], round: u8) -> Option<u32> {
-        (!takers.is_empty()).then(|| takers[usize::from(round) % takers.len()])
-    }
-
-    /// The men on the pitch at full time, best penalty first. A keeper is
-    /// allowed to take one only once everyone else has.
-    fn shootout_order(stints: &[Stint], is_home: bool, at_ms: u64) -> Vec<u32> {
-        let mut takers: Vec<&Stint> = stints
-            .iter()
-            .filter(|s| s.is_home == is_home && s.on_pitch_at(at_ms))
-            .collect();
-        takers.sort_by(|a, b| {
-            Self::penalty_preference(b)
-                .total_cmp(&Self::penalty_preference(a))
-                .then_with(|| a.player.id.cmp(&b.player.id))
-        });
-        takers.iter().map(|stint| stint.player.id).collect()
-    }
-
-    fn penalty_preference(stint: &Stint) -> f32 {
-        if stint.group == PlayerFieldPositionGroup::Goalkeeper {
-            return f32::NEG_INFINITY;
-        }
-        let technical = &stint.player.skills.technical;
-        let mental = &stint.player.skills.mental;
-        let ability = stint.player.player_attributes.current_ability as f32;
-        technical.finishing + mental.composure + ability * 0.05
-    }
-
-    fn shootout_keeper(stints: &[Stint], is_home: bool, at_ms: u64) -> Option<u32> {
-        stints
-            .iter()
-            .find(|s| {
-                s.is_home == is_home
-                    && s.group == PlayerFieldPositionGroup::Goalkeeper
-                    && s.on_pitch_at(at_ms)
-            })
-            .map(|stint| stint.player.id)
+        Shootout::play([side(true, self.home), side(false, self.away)], &self.rng)
     }
 
     fn player_of_the_match(stints: &[Stint], result: &MatchResultRaw) -> Option<u32> {

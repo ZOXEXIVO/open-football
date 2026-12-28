@@ -53,7 +53,11 @@ struct RecentInvolvementSample {
 impl RecentInvolvementSample {
     fn of_team(team: &Team, date: NaiveDate) -> Self {
         let current_year = Season::from_date(date).start_year;
-        let own = || team.players.iter().filter(|p| !p.is_on_loan());
+        let own = || {
+            team.players
+                .iter()
+                .filter(|p| !p.is_loaned_out_from(team.club_id))
+        };
         let club_matches_this_season = own().map(Self::official_appearances).max().unwrap_or(0);
         let last_completed_year = own()
             .flat_map(|p| p.statistics_history.items.iter())

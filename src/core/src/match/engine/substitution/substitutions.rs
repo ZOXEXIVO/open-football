@@ -1,3 +1,4 @@
+use crate::r#match::engine::result::ExitReason;
 use chrono::NaiveDate;
 use nalgebra::Vector3;
 use std::cmp::Ordering;
@@ -92,6 +93,18 @@ impl Substitutions {
     ///    all is decided by [`BenchPressure`] — the scoreline, the legs, the
     ///    trouble on the pitch and his own temperament, with no minute
     ///    calendar anywhere in it. See [`urgency`](super::urgency).
+    pub(crate) fn interval(field: &mut MatchField, context: &mut MatchContext) {
+        context.substitution_windows.open_interval();
+        Self::process_medical(field, context);
+        Self::process(
+            field,
+            context,
+            context.max_substitutions_per_pass,
+            context.today,
+        );
+        context.substitution_windows.restart();
+    }
+
     pub fn process(
         field: &mut MatchField,
         context: &mut MatchContext,
@@ -335,6 +348,7 @@ impl Substitutions {
             }
             let updated = p.clone();
             context.players.update_player(player_id, updated);
+            context.sync_roles(field);
         }
         context.invalidate_skill_aggregates();
     }
@@ -461,11 +475,11 @@ impl Substitutions {
             .collect();
         for player_id in unreplaced {
             if let Some(player) = field.get_player(player_id) {
-                context.record_departure(player);
+                context.record_departure(player, ExitReason::Injury);
             }
             field.take_off(player_id, context.coach_for_team(team_id).spare_line());
             context.players.remove_player(player_id);
-            context.invalidate_skill_aggregates();
+            context.sync_roles(field);
         }
     }
 
@@ -680,7 +694,10 @@ impl Substitutions {
             // free and does not spend one. A window already open is
             // ridden by every further change in the same pass, which is
             // exactly how five changes fit into three windows.
-            let riding_open_window = subs_made > 0;
+            let riding_open_window = subs_made > 0
+                || context
+                    .substitution_windows
+                    .charged(pass.team_id == field.home_team_id);
             if !pass.at_half_time
                 && !riding_open_window
                 && pass.windows_spent >= context.substitution_windows.allowance()
@@ -838,7 +855,7 @@ impl Substitutions {
             .map(|p| LiveSubstitutionStats::from_player(p, now, own, opp))
             .collect();
         SubstitutionUrgency::read(
-            (now / 60_000) as u32,
+            (90.0 - context.minutes_left()).max(0.0) as u32,
             goal_diff,
             &starters,
             &live,
@@ -877,13 +894,21 @@ impl Substitutions {
             )
         });
 
-        // Save subbed-out player's stats before they're replaced. Minutes
-        // are computed from the player's entry tick so a 60th-minute sub-
-        // off correctly records ~60 minutes (or less, if the player came
-        // on after kickoff).
-        if let Some(player_out) = field.get_player(player_out_id) {
-            context.record_departure(player_out);
+        let Some(outgoing) = field
+            .get_player(player_out_id)
+            .filter(|p| p.team_id == team_id && !p.off_pitch)
+        else {
+            return false;
+        };
+        if !context.can_substitute(team_id)
+            || !field
+                .substitutes
+                .iter()
+                .any(|p| p.id == player_in_id && p.team_id == team_id)
+        {
+            return false;
         }
+        context.record_departure(outgoing, ExitReason::Substitution);
 
         // Where he stands and waits, if the change is being played out: his
         // own place at the fourth official's shoulder, spaced along from any
@@ -891,7 +916,9 @@ impl Substitutions {
         // the same point — he waits on it and the man he is replacing runs to
         // it — so it is worked out once, here, where the window is in reach.
         let is_home = team_id == field.home_team_id;
-        let waits_at = (!MatchContext::sub_walk_off()).then(|| {
+        let waits_at = (!context.substitution_windows.at_interval()
+            && !MatchContext::sub_walk_off())
+        .then(|| {
             let waiting = context
                 .substitution_break
                 .as_ref()
@@ -937,22 +964,7 @@ impl Substitutions {
             context.seed_psychology(player_in);
         }
 
-        // Charge the side a window if this change is the one that stopped
-        // play for it. A team-mate already changed on this same stoppage
-        // means the window is open and this man rides it — which is what a
-        // double change is, and why five changes fit into three windows.
-        // The interval is free, in the Law and here.
-        if !context.substitution_windows.at_interval() {
-            let now = context.total_match_time;
-            let already_in_window = context
-                .substitutions
-                .iter()
-                .any(|s| s.team_id == team_id && s.match_time == now);
-            if !already_in_window {
-                context.substitution_windows.open(is_home);
-            }
-        }
-
+        context.substitution_windows.open(is_home);
         context.record_substitution(
             team_id,
             player_out_id,
@@ -967,21 +979,12 @@ impl Substitutions {
         // waits for it.
         Self::allow_for_change(field, context, team_id, dawdle);
         context.players.remove_player(player_out_id);
-        // Active XI changed — invalidate cached per-team skill
-        // composites so the next tactical refresh re-walks the
-        // roster.
-        context.invalidate_skill_aggregates();
-
         if let Some(field_player) = field.get_player(player_in_id) {
             context
                 .players
                 .update_player(player_in_id, field_player.clone());
-            let on_pitch: Vec<&MatchPlayer> =
-                field.players.iter().filter(|p| !p.off_pitch).collect();
-            context
-                .chemistry
-                .join(field_player, &on_pitch, field.size.height as f32);
         }
+        context.sync_roles(field);
 
         let slot = field
             .get_player(player_in_id)
@@ -1854,6 +1857,7 @@ mod tests {
         let players: Vec<MatchPlayer> = home_main.into_iter().chain(away_main).collect();
         let substitutes: Vec<MatchPlayer> = home_subs.into_iter().chain(away_subs).collect();
         MatchField {
+            penalty_takers: [None; 2],
             size: MatchFieldSize::new(840, 545),
             ball: Ball::with_coord(840.0, 545.0),
             players,
@@ -2546,6 +2550,7 @@ mod tests {
                 if spent {
                     for _ in 0..context.substitution_windows.allowance() {
                         context.substitution_windows.open(true);
+                        context.substitution_windows.restart();
                     }
                 }
                 let shirt = if attacking_form {

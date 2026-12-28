@@ -76,3 +76,17 @@ Each attended academy session SHALL apply the squad practice rule for weak skill
 - **WHEN** a phase offers no work in a practice group or the player misses the week through injury
 - **THEN** the absent group or missed week supplies no redistributed repetitions
 - **AND** returning to training or graduating grants no accumulated practice or immediate skill increase
+
+### Requirement: Time in the academy advances the player's development
+
+The academy SHALL ensure its prospects receive the same age-dependent maturation, ageing and effects of injury or inactivity as comparable squad players. The shared prospect schedule SHALL keep its natural development step disabled. The academy SHALL arrange equivalent progression once per due period through the player's own development, separately from reporting attended work. The prospect's recovery, banked football and earned progress SHALL continue across graduation, release and reassignment without a gap or duplicate period.
+
+#### Scenario: Comparable seasons before graduation
+
+- **WHEN** two identical prospects receive equivalent dated work, games and rest for a year, one in the academy and one with the youth squad
+- **THEN** the same developmental inputs produce equivalent maturation and skill changes in both settings under the same conditions
+
+#### Scenario: Graduation after rehabilitation
+
+- **WHEN** a prospect cleared after an injury graduates on a day when development and recovery are due
+- **THEN** the day advances recovery once, the due development period is applied once and missed drills add no practice

@@ -354,3 +354,46 @@ The player's own expectations SHALL depend on completed birthdays, the opportuni
 #### Scenario: Turning eighteen
 - **WHEN** a player reaches his eighteenth birthday without an established senior role
 - **THEN** he has time to evaluate a path to minutes and prolonged eligible exclusion can change his choice
+
+### Requirement: Competing football ambitions shape the next decision
+
+Alongside one long-term dream, a player SHALL be able to retain several football aims with distinct evidence, urgency and importance. A review SHALL compare the feasible routes in light of his experience, outlook, relationships, time left and genuine opportunities. At most one aim SHALL lead his actions at a time. Choosing one route SHALL preserve other unresolved aims. A new priority SHALL explain the trade-off and leave the annual dream review intact.
+
+#### Scenario: A favourite club offers a first appearance
+
+- **WHEN** a young regular wants to play for his favourite club but its only credible offer is a single senior cup opportunity
+- **THEN** he can prefer regular football elsewhere and reconsider a later offer with a sustained role
+- **AND** if he accepts and makes his debut, it satisfies the debut aim alone
+
+#### Scenario: Earning a lasting place in club history
+
+- **WHEN** a long-serving starter seeking captaincy and lasting recognition compares staying with an offer to play in the Champions League
+- **THEN** the chance of leading his team, his contribution to the club and the actual prospect of registration and matches abroad can each change the choice
+- **AND** a captaincy appointment, sustained club distinction, a continental appearance and a trophy each require their own recorded evidence
+
+#### Scenario: Following a manager or returning to an old club
+
+- **WHEN** a player considers a credible reunion with a manager who backed him and an equally viable return to a former club
+- **THEN** his separate histories with that coach and that club affect the order of the offers
+- **AND** a vacancy closing can reverse his choice without erasing either attachment or creating another offer
+
+### Requirement: The player weighs his remaining international opportunities
+
+A player SHALL assess a first call, recall, cap and tournament appearance separately against known selection dates, actual squad decisions, qualification prospects and the role he can earn. International retirement SHALL weigh his recent involvement, national prospects, age, physical burden, club role and preferences. A birthday or cap count alone SHALL NOT decide it. These reviews SHALL follow a player on loan. A confirmed withdrawal SHALL end future selection eligibility once and leave his club career intact.
+
+#### Scenario: One final tournament
+
+- **WHEN** a 34-year-old regular with 20 senior caps remains in contention for a tournament his nation has qualified for
+- **THEN** he can defer withdrawal for the tournament and review his decision after it
+- **AND** an otherwise comparable player facing elimination, repeated omissions and heavy workload can step away earlier
+
+#### Scenario: A loanee seeks a recall
+
+- **WHEN** a player competing for a recall is omitted while eligible and a selection deadline approaches
+- **THEN** a route offering relevant starts before selection gains weight over one opening afterwards
+- **AND** a later recall as an unused substitute satisfies the selection aim without crediting a cap or a tournament appearance
+
+#### Scenario: Elimination closes the route
+
+- **WHEN** the national team can no longer qualify for the player's target tournament
+- **THEN** his next review drops the urgency attached to that edition and considers the next realistic opportunity or retirement

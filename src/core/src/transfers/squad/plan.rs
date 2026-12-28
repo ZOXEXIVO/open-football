@@ -40,7 +40,8 @@ use crate::transfers::deal::auction::DeadlineWindow;
 use crate::transfers::market::window::TransferCalendar;
 use crate::transfers::pipeline::processor::SquadPlayerInfo;
 use crate::transfers::pipeline::{
-    TransferNeedPriority, TransferNeedReason, Vacancy, VacancyBrief, VacancyReading,
+    TransferNeedPriority, TransferNeedReason, TransferRequest, Vacancy, VacancyBrief,
+    VacancyReading,
 };
 use crate::transfers::squad::{GroupNeed, GroupNeedScan, NeedKind};
 use crate::transfers::value::wage::WagePower;
@@ -601,16 +602,17 @@ impl RecruitmentBrief {
         }
     }
 
-    /// The brief slot a live request belongs to, matched on the shirt.
     pub fn slot_for(&self, position: PlayerPositionType) -> Option<&BriefSlot> {
-        self.slots
-            .iter()
-            .find(|s| s.position == position)
-            .or_else(|| {
-                self.slots
-                    .iter()
-                    .find(|s| s.group == position.position_group())
-            })
+        self.slots.iter().find(|s| s.position == position)
+    }
+
+    pub(crate) fn for_request(&self, request: &TransferRequest) -> Option<&BriefSlot> {
+        self.slots.iter().find(|s| {
+            s.position == request.position
+                && s.duty == request.duty
+                && request.youth_team().is_none()
+                && s.incumbent.map(|i| i.player_id) == request.incumbent.map(|i| i.player_id)
+        })
     }
 }
 
@@ -710,20 +712,19 @@ impl SquadPlanner {
                 .then_with(|| (a.position as u8).cmp(&(b.position as u8)))
         });
 
-        // One brief slot per position GROUP. A club fixes its centre of
-        // defence with one signing, not with three requests that each fund
-        // themselves out of the same pot.
+        // Two vacancies in a line share the budget. Each has a separate incumbent.
         let mut slots: Vec<BriefSlot> = Vec::new();
         let mut committed = 0.0_f64;
-        let mut seen_groups: Vec<PlayerFieldPositionGroup> = Vec::new();
         for (rank, cand) in candidates.iter().enumerate() {
             if slots.len() >= Self::MAX_SLOTS {
                 break;
             }
-            if seen_groups.contains(&cand.group) {
+            if slots
+                .iter()
+                .any(|s| s.position == cand.position && s.incumbent == cand.incumbent)
+            {
                 continue;
             }
-            seen_groups.push(cand.group);
 
             let tier = Self::tier_for(cand, rank, slack.ratio, roster_full);
             let envelope = (inputs.available_budget * tier.envelope_share())
@@ -1727,17 +1728,45 @@ mod planning_tests {
     }
 
     #[test]
-    fn at_most_one_shirt_per_group_and_one_transformative_search() {
+    fn distinct_defensive_vacancies_share_the_budget_and_only_one_transformative_search() {
         let club = Fx::club(8500, 900_000_000, 200_000_000);
-        let squad: Vec<SquadPlayerInfo> = Vec::new();
-        let coverage = BriefFx::coverage(120, None);
-        let brief = SquadPlanner::plan(&BriefFx::inputs(&club, &coverage, &squad, 80_000_000.0));
-
-        let mut groups: Vec<usize> = brief.slots.iter().map(|s| s.group.index()).collect();
-        let before = groups.len();
-        groups.sort_unstable();
-        groups.dedup();
-        assert_eq!(before, groups.len(), "one shirt per group");
+        let mut coverage = BriefFx::coverage(200, None);
+        coverage[1] = (
+            PlayerPositionType::DefenderLeft,
+            Some(MandateIncumbent {
+                player_id: 2,
+                age: 31,
+            }),
+            91,
+        );
+        coverage[2] = (
+            PlayerPositionType::DefenderCenter,
+            Some(MandateIncumbent {
+                player_id: 3,
+                age: 32,
+            }),
+            104,
+        );
+        let brief = SquadPlanner::plan(&BriefFx::inputs(&club, &coverage, &[], 80_000_000.0));
+        for (position, id, level) in [
+            (PlayerPositionType::DefenderLeft, 2, 91),
+            (PlayerPositionType::DefenderCenter, 3, 104),
+        ] {
+            let slot = brief.slot_for(position).unwrap();
+            assert_eq!(slot.incumbent.unwrap().player_id, id);
+            assert_eq!(slot.incumbent_level, level);
+            assert!(slot.envelope > 0.0);
+        }
+        assert!(brief.slots.iter().map(|s| s.envelope).sum::<f64>() <= 80_000_000.0);
+        let mut only_left = brief.clone();
+        only_left
+            .slots
+            .retain(|s| s.position == PlayerPositionType::DefenderLeft);
+        assert!(
+            only_left
+                .slot_for(PlayerPositionType::DefenderRight)
+                .is_none()
+        );
         assert!(
             brief
                 .slots

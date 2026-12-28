@@ -70,3 +70,17 @@ Only the dreams of reaching the top and playing for a particular club SHALL cont
 - **WHEN** a player on loan at a smaller club receives an offer to extend his contract at a parent that meets his target level
 - **THEN** the borrower’s lower standing supplies no reason to resist that renewal
 - **AND** starts at the borrower cannot earn the reward for a regular place at the parent
+
+### Requirement: A release clause can answer an ambition only when the exit is credible
+
+A player weighing a renewal SHALL compare the release threshold, qualifying destinations and effective dates with the moves his performances, market standing and evidence of interest make attainable during the proposed term. A credible exit SHALL ease only the objection it addresses. Raising the threshold with all else fixed SHALL never make the player's exit more attractive. An unreachable clause SHALL leave his wish to step up or join a named club intact. A sufficiently short term can still preserve his route.
+
+#### Scenario: An ambitious prospect compares two thresholds
+- **WHEN** potential suitors at the player's target level could credibly offer €25 million but none could approach €200 million and he compares otherwise identical long renewals
+- **THEN** the €25 million clause eases his concern about being tied down and the €200 million clause gives no such benefit
+- **AND** neither clause resolves an independent dispute about his playing time
+
+#### Scenario: The named destination is excluded
+- **WHEN** the player's target club is in his current association and a low release threshold applies only to foreign buyers
+- **THEN** the proposed clause gives him no route to that club
+- **AND** a shorter deal that leaves him free when the opportunity arises can still appeal to him

@@ -1,4 +1,9 @@
 {
+  "league_phase": "リーグフェーズ",
+  "goals_for": "得点",
+  "goals_against": "失点",
+  "aggregate": "合計",
+  "penalties": "PK戦",
   "skill_movement_since": "{date}以降に0.10ポイント以上の変化があった場合、または表示値が変わった場合に矢印が付きます。",
   "skill_increased": "上昇",
   "skill_decreased": "低下",

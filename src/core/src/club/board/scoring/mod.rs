@@ -124,13 +124,30 @@ impl BoardComponentScores {
         s += (ctx.recent_goal_difference as f32).clamp(-8.0, 8.0) * 0.6;
         s += (ctx.goal_difference as f32).clamp(-25.0, 25.0) * 0.2;
 
-        // Relegation jeopardy bites; comfortable cushion soothes.
-        if ctx.distance_to_relegation <= 0 {
+        if let Some(line) = ctx.races.safety {
+            s -= 12.0 * line.pressure();
+            if ctx.newly_promoted && line.ahead {
+                s += 8.0 * (1.0 - line.pressure());
+            }
+        } else if ctx.distance_to_relegation <= 0 {
             s -= 10.0;
         } else if ctx.distance_to_relegation <= 2 {
             s -= 4.0;
         }
 
+        let ambition = if targets.expected_position <= 2 {
+            ctx.races.title.or(ctx.races.qualification)
+        } else {
+            ctx.races.qualification
+        };
+        if let Some(line) = ambition {
+            let weight = if targets.expected_position <= line.places {
+                12.0
+            } else {
+                5.0
+            };
+            s += weight * (0.5 - line.pressure());
+        }
         let mut total = s * phase.sporting_scale();
         // An injury crisis softens the blame for poor results — you can't
         // judge a depleted side as harshly. Only pulls negatives towards

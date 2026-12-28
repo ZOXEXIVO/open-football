@@ -19,7 +19,7 @@ use crate::{
     LifeSimulationSeverity, LifeSimulationTrigger, PlayerSquadStatus, TeamType,
 };
 use chrono::NaiveTime;
-use chrono::{NaiveDate, NaiveDateTime};
+use chrono::{Months, NaiveDate, NaiveDateTime};
 
 /// Continent ids matching the values documented in
 /// `transfers::scouting_region`: 1 = Europe, 3 = South America.
@@ -546,7 +546,7 @@ impl Player {
             .statistics_history
             .current_club_career_apps(self.statistics.played, self.statistics.played_subs);
         let caps = self.player_attributes.international_apps;
-
+        let option_limit = self.extension_limit(now.date());
         if let Some(ref mut contract) = self.contract {
             const ONE_YEAR_DAYS: i64 = 365;
 
@@ -571,7 +571,9 @@ impl Player {
             // appearance threshold this season. Helper handles both
             // gates internally.
             let season_apps = self.statistics.total_games();
-            let _ = contract.try_apply_appearance_extension(season_apps, now.date());
+            if option_limit.is_some_and(|max| contract.expiration + Months::new(12) <= max) {
+                let _ = contract.try_apply_appearance_extension(season_apps, now.date());
+            }
         } else if !self.is_on_loan() {
             result.contract.no_contract = true;
         }

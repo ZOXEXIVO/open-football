@@ -532,6 +532,11 @@ fn heads(change: Option<StateChangeResult>) -> bool {
 fn a_header_is_measured_across_the_grass() {
     let mut above = header_at(Vector3::new(780.5, 272.0, 2.4), FL, 1);
     assert!(
+        !heads(above.process(FL, ForwardState::Heading)),
+        "still rising"
+    );
+    above.field.get_player_mut(FL).unwrap().height = 0.6;
+    assert!(
         heads(above.process(FL, ForwardState::Heading)),
         "2.4 m up, above him"
     );

@@ -113,3 +113,18 @@ The system SHALL compute each non-friendly league's weekly aggregate statistics 
 #### Scenario: Reused cache avoids recomputation
 - **WHEN** all four weekly award ticks run for the same Monday
 - **THEN** each league's underlying match aggregation for that week is computed only once, not once per tick
+
+### Requirement: Annual player comparisons cover the award period and role
+Continental and world player awards SHALL use eligible dated performances throughout the declared calendar year, across club moves, league calendars, cups and senior international matches. A player SHALL appear once per shortlist with matches counted once. Compare minutes, strength of opposition, competition stage and role-specific performance with small-sample protection. Include shot prevention, handling and distribution for keepers, defending and progression for backs, recovery, control and creation for midfielders, and movement, chance quality and finishing for forwards. Missing observations SHALL be distinguished from poor performance.
+
+#### Scenario: A midyear transfer
+- **WHEN** a leading player changes clubs across calendars in July and represents his country during the year
+- **THEN** his eligible matches at both clubs and for his country contribute once, without prior-year totals or duplicated nominations
+
+#### Scenario: A goalkeeper competes for the award
+- **WHEN** an outstanding goalkeeper and a routine goalscorer both meet the appearance threshold
+- **THEN** the keeper can outrank the scorer on documented performance without goals or assists
+
+#### Scenario: Final decided before annual review
+- **WHEN** a finalist leaves the club before December
+- **THEN** the final contribution remains attributed to the actual participant in that award year

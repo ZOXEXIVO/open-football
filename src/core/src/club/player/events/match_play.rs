@@ -15,6 +15,7 @@ use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::development::MatchFootball;
 use crate::club::player::mind::{CompetitiveMatchRead, CompetitiveMind};
 use crate::club::player::player::Player;
+use crate::club::player::statistics::AppearanceCompetition;
 use crate::{
     HappinessEventCause, HappinessEventContext, HappinessEventEvidence, HappinessEventFollowUp,
     HappinessEventScope, HappinessEventSeverity, HappinessEventType, ManagerCriticismReason,
@@ -25,7 +26,7 @@ use crate::{
     SelectionOmissionReason, SelectionRole, SupportEventContext, SupportSetting, SupportSource,
     SupportTrigger,
 };
-use crate::{Person, TeamType};
+use crate::{Person, PlayerPositionType, TeamType};
 use chrono::NaiveDate;
 
 impl Player {
@@ -88,6 +89,11 @@ impl Player {
         if self.mind.credited_start_run(o) {
             self.remember_match(EpisodeKind::WonStartingPlace, ActorRef::club(o.club_id), o);
         }
+        if let Some(slot) = o.slot
+            && o.stats.is_rated()
+        {
+            self.trial_minutes(slot, o.date, o.stats.minutes_played, o.effective_rating);
+        }
         self.record_plan_game(o);
         self.record_placement_game(o);
         self.record_match_appearance(o);
@@ -120,16 +126,31 @@ impl Player {
     /// standard it was played at, the slot he filled, and the season he has
     /// had going into it.
     fn develop_from_match(&mut self, o: &MatchOutcome<'_>) {
+        self.develop_from_football(
+            f32::from(o.stats.minutes_played),
+            o.standard_of_football,
+            o.slot.unwrap_or_else(|| self.position()),
+            o.date,
+        );
+    }
+
+    pub(crate) fn develop_from_football(
+        &mut self,
+        minutes: f32,
+        standard: f32,
+        slot: PlayerPositionType,
+        date: NaiveDate,
+    ) {
         let mut official = self.statistics.clone();
         official.merge_from(&self.cup_statistics);
         let football = MatchFootball {
-            minutes: o.stats.minutes_played as f32,
-            standard: o.standard_of_football,
-            slot: o.slot.unwrap_or_else(|| self.position()),
+            minutes,
+            standard,
+            slot,
             season_rating: official.average_rating_realistic(self.position().position_group()),
             season_games: official.total_games(),
         };
-        self.bank_football(&football, o.date);
+        self.bank_football(&football, date);
     }
 
     /// Hand the match to the competitive mind before its episodes are
@@ -182,7 +203,10 @@ impl Player {
     /// start-share sample, and one more official match he was available
     /// for and overlooked.
     pub fn on_match_overlooked(&mut self, is_friendly: bool) -> bool {
-        if is_friendly {
+        if is_friendly
+            || self.player_attributes.is_injured
+            || self.player_attributes.is_in_recovery()
+        {
             return false;
         }
         const ALPHA: f32 = 0.25;
@@ -222,6 +246,8 @@ impl Player {
                 ctx.reason,
                 SelectionOmissionReason::ReturningFromInjury
                     | SelectionOmissionReason::FitnessProtection
+                    | SelectionOmissionReason::MedicalRecurrenceRisk
+                    | SelectionOmissionReason::EligibilityRuleBlock
             );
         let left_out = matches!(ctx.scope, SelectionDecisionScope::LeftOutOfMatchdaySquad);
 
@@ -251,13 +277,21 @@ impl Player {
             event_ctx,
         );
 
+        if !counts_as_opportunity {
+            return false;
+        }
+        self.happiness.note_official_non_appearance(left_out);
+        let rest = matches!(
+            snapshot.reason,
+            SelectionOmissionReason::FatigueManagement
+                | SelectionOmissionReason::LowMatchImportanceRotation
+        ) || snapshot.scope == SelectionDecisionScope::Rested;
+        if rest && !snapshot.repeated {
+            return true;
+        }
         const ALPHA: f32 = 0.25;
         self.happiness.starter_ratio *= 1.0 - ALPHA;
         self.happiness.appearances_tracked = self.happiness.appearances_tracked.saturating_add(1);
-
-        if counts_as_opportunity {
-            self.happiness.note_official_non_appearance(left_out);
-        }
 
         self.evaluate_role_transition(None);
 
@@ -292,6 +326,19 @@ impl Player {
                 matches!(o.participation, MatchParticipation::Starter),
                 o.slot,
             );
+            if o.appearance.as_ref().is_some_and(|a| {
+                a.context.team_type == Some(TeamType::Main)
+                    && a.context.national_side.is_none()
+                    && a.appearances > 0
+            }) {
+                self.ambition_appearance(
+                    o.club_id,
+                    o.date,
+                    o.appearance.as_ref().is_some_and(|a| {
+                        a.context.competition == Some(AppearanceCompetition::ContinentalCup)
+                    }),
+                );
+            }
             SeniorDebut::observe(self, o.date);
             if o.stats.minutes_played > 0
                 && let Some(job) = self.happiness.arrival.as_deref_mut()
@@ -998,6 +1045,7 @@ impl Player {
         // `recent_events` is pruned after 365 days, so the original event was
         // long gone by the time the next season started).
         self.made_senior_debut = true;
+        self.mind.career.anchors.debuted(o.club_id, o.date);
         self.happiness
             .add_event_default(HappinessEventType::SeniorDebut);
         self.remember_match(EpisodeKind::SeniorDebut, ActorRef::NONE, o);

@@ -1,4 +1,5 @@
 //! Isolated runs only. Each configuration owns the process-wide worker pools.
+//! Enable `profile-simulation` for the parallel run with per-phase counters.
 mod spells;
 
 use self::spells::Census;
@@ -6,7 +7,7 @@ use chrono::{Datelike, NaiveDate};
 use database::{DatabaseGenerator, DatabaseLoader, WorldStart};
 use rayon::{ThreadPoolBuilder, current_num_threads};
 use simulator_core::transfers::pool::PoolEvent;
-use simulator_core::utils::PerformanceProfiler;
+use simulator_core::utils::SimulationProfiler;
 use simulator_core::utils::random::engine::RandomEngine;
 use simulator_core::world::{CountryWorkers, SimulatorData};
 use simulator_core::{FootballSimulator, MatchRuntime};
@@ -149,8 +150,7 @@ impl Season {
         WorldStart::pin_generation_date(start).unwrap();
         MatchRuntime::set_recordings_mode(false);
         MatchRuntime::init_engine_pool(16);
-        PerformanceProfiler::init_from_env();
-        assert_eq!(PerformanceProfiler::enabled(), mode == "profile");
+        assert_eq!(SimulationProfiler::enabled(), mode == "profile");
         if mode == "recruitment" {
             PoolEvent::enable();
         }
@@ -168,7 +168,12 @@ impl Season {
     }
 
     async fn run(country: Option<&str>) {
-        let mode = var("FA_MODE").unwrap_or_else(|_| "recruitment".into());
+        let default_mode = if SimulationProfiler::enabled() {
+            "profile"
+        } else {
+            "recruitment"
+        };
+        let mode = var("FA_MODE").unwrap_or_else(|_| default_mode.into());
         let path =
             var("FA_OUT").map_or_else(|_| PathBuf::from("target/free-agents"), PathBuf::from);
         create_dir_all(&path).unwrap();
@@ -207,7 +212,7 @@ impl Season {
                 );
             }
             if anniversary {
-                PerformanceProfiler::report(&through.to_string());
+                SimulationProfiler::report(&through.to_string());
                 if let Some(census) = &mut census {
                     census.report(&world, day, &path);
                 }

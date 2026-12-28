@@ -1,19 +1,22 @@
 use crate::Club;
 use crate::context::GlobalContext;
-use crate::league::League;
 use crate::league::LeagueTableRow;
 use crate::league::awards::CandidateAggregate;
 use crate::league::awards::{
     AwardAggregator, MonthlyAwardSelector, SeasonAwardSelector, SeasonAwardsSnapshot,
     TeamOfTheWeekSelector,
 };
+use crate::league::{FFPSanction, League, LeaguePlayoff, LeagueSettlement, PlayoffStage};
 use crate::r#match::MatchResult;
 use crate::utils::DateUtils;
 use chrono::Duration;
-use chrono::{Datelike, NaiveDate};
+use chrono::NaiveDate;
 use log::debug;
 use rustc_hash::FxHashMap;
 use std::cmp::Ordering;
+
+#[cfg(test)]
+mod tests;
 
 /// Final-table outcomes used by the season awards: winner, top four and
 /// the relegated finishers.
@@ -144,16 +147,20 @@ impl League {
         current_date: NaiveDate,
     ) {
         self.process_match_results(match_results, clubs, ctx);
-        self.table.update_from_results(match_results);
+        if self.deciders.is_empty() {
+            self.table.update_from_results(match_results);
+        }
 
         match_results.iter().for_each(|mr| {
+            self.schedule.update_match_result(&mr.id, &mr.score);
             self.matches
                 .push(mr.copy_without_data_positions(), current_date);
         });
 
+        self.regulations.process_pending_cases(current_date);
+        self.schedule_decider(current_date);
         self.update_league_dynamics(match_results, clubs, current_date);
         self.check_milestones_and_events(clubs, current_date);
-        self.apply_regulatory_actions(clubs, ctx);
     }
 
     fn process_match_results(
@@ -213,7 +220,7 @@ impl League {
     ) {
         let total_teams = self.table.rows.len();
         let matches_played = self.table.rows.first().map(|r| r.played).unwrap_or(0);
-        let total_matches = (total_teams - 1) * 2;
+        let total_matches = (total_teams.saturating_sub(1) * 2).max(1);
         let season_progress = matches_played as f32 / total_matches as f32;
 
         if season_progress > 0.6 {
@@ -222,7 +229,7 @@ impl League {
 
         if season_progress > 0.5 {
             self.dynamics
-                .update_relegation_battle(&self.table, total_teams);
+                .update_relegation_battle(&self.table, usize::from(self.settings.relegation_spots));
         }
 
         if season_progress > 0.7 {
@@ -256,7 +263,7 @@ impl League {
             (self.reputation as i32 + reputation_change as i32).clamp(0, 10000) as u16;
     }
 
-    fn check_milestones_and_events(&mut self, _clubs: &[Club], current_date: NaiveDate) {
+    pub(crate) fn check_milestones_and_events(&mut self, _clubs: &[Club], current_date: NaiveDate) {
         self.milestones.check_records(&self.statistics, &self.table);
 
         let upcoming_matches = self.schedule.get_matches_in_next_days(current_date, 7);
@@ -272,95 +279,99 @@ impl League {
             }
         }
 
-        let matches_played = self.table.rows.first().map(|r| r.played).unwrap_or(0);
+        let table_crown = !self.is_cup
+            && !self.friendly
+            && !self.playoff_crowned(&[])
+            && !self.pending_points_case();
         self.milestones
-            .check_season_milestones(matches_played, &self.table);
+            .check_season_milestones(&self.table, &self.schedule, table_crown);
     }
 
-    fn apply_regulatory_actions(&mut self, clubs: &[Club], ctx: &GlobalContext<'_>) {
-        let today = ctx.simulation.date.date();
-        // FFP is opt-in via the country regulations. We don't have a
-        // direct handle to the country here (`clubs` is the league's
-        // own roster), but the country flag is mirrored on the
-        // continent.regulations during the simulator wiring; for the
-        // moment we always-evaluate cases and let the country gate
-        // happen at the result-handling layer. Cases are still
-        // throttled by the per-club open / cooldown checks inside
-        // `maybe_open_ffp_case`.
-        for club in clubs {
-            self.regulations.maybe_open_ffp_case(club, today);
+    pub(crate) fn pending_points_case(&self) -> bool {
+        self.regulations
+            .ffp_cases
+            .iter()
+            .any(|case| !case.applied && matches!(case.sanction, FFPSanction::PointDeduction(_)))
+    }
+
+    /// Run after all of today's match results, including the dependent
+    /// playoff finals. A postponed match can move closure past the window.
+    pub(crate) fn close_campaign(
+        &mut self,
+        clubs: &[Club],
+        playoffs: &[LeaguePlayoff],
+        current_date: NaiveDate,
+    ) {
+        if self.is_cup
+            || self.awards_paid
+            || self.final_table.is_some()
+            || self.schedule.tours.last().is_none_or(|t| !t.played())
+            || self.pending_points_case()
+            || !self.schedule.fully_played()
+        {
+            return;
         }
-
-        // Resolve any cases whose hearing landed in the past — applies
-        // point deductions to the live table and archives the case
-        // exactly once.
-        let _ = self
-            .regulations
-            .resolve_due_ffp_cases(today, &mut self.table);
-
-        self.regulations.process_pending_cases(today);
-    }
-
-    pub(crate) fn process_non_matchday(&mut self, clubs: &[Club], ctx: &GlobalContext<'_>) {
-        let current_date = ctx.simulation.date.date();
-
-        if self.is_season_end(current_date) {
-            self.process_season_end(clubs, current_date);
+        let calendar = self.settings.season_calendar();
+        let opening_year = calendar
+            .season_of(self.schedule.tours[0].items[0].date.date())
+            .opening_year as u16;
+        if self
+            .last_settlement
+            .as_ref()
+            .is_some_and(|s| s.opening_year == opening_year)
+        {
+            return;
         }
-
-        if self.is_winter_break(current_date) {
-            self.process_winter_break(clubs);
+        self.seeding_table
+            .get_or_insert_with(|| self.table.rows.clone());
+        let related = playoffs
+            .iter()
+            .filter(|p| p.group_league_ids.contains(&self.id));
+        if current_date < calendar.playing_window(opening_year).1
+            || related.clone().any(|p| p.winner().is_none())
+        {
+            return;
         }
-    }
-
-    fn is_season_end(&self, date: NaiveDate) -> bool {
-        let end = &self.settings.season_ending_half;
-        date.day() as u8 == end.to_day && date.month() as u8 == end.to_month
-    }
-
-    fn is_winter_break(&self, date: NaiveDate) -> bool {
-        date.month() == 12 && date.day() >= 20 && date.day() <= 31
-    }
-
-    fn process_season_end(&mut self, clubs: &[Club], current_date: NaiveDate) {
-        debug!("🏆 Season ended for league: {}", self.name);
-
-        let champion_id = self.table.rows.first().map(|r| r.team_id);
-        if let Some(champion) = champion_id {
-            debug!("🥇 Champions: Team {}", champion);
-            self.milestones.record_champion(champion, current_date);
-        }
-
-        // Snapshot season awards BEFORE statistics is archived. The
-        // simulator's `SeasonAwardsTick` drains this on the same
-        // simulation tick to fire player events while the data is fresh.
-        let snapshot = self.snapshot_season_awards(clubs, current_date);
-        self.awards.pending_season_awards = Some(snapshot);
-
-        // Split seasons freeze the ANNUAL aggregate (Apertura + Clausura)
-        // — that's the table that drives prizes, qualification and
-        // relegation in those competitions.
-        self.final_table = Some(if self.settings.split_season {
-            self.annual_table_rows()
+        let table = self.annual_table_rows();
+        let champion = if self.playoff_crowned(playoffs) {
+            let Some(champion) = related
+                .filter(|p| p.stage != PlayoffStage::FirstStage)
+                .find_map(LeaguePlayoff::champion)
+            else {
+                return;
+            };
+            Some(champion)
         } else {
-            self.table.rows.clone()
+            table.first().map(|row| row.team_id)
+        };
+        if let Some(team) = champion.filter(|id| table.iter().any(|r| r.team_id == *id)) {
+            self.milestones.record_champion(team, current_date);
+        }
+        let awards = self.snapshot_season_awards(clubs, current_date, &table, champion);
+        self.last_settlement = Some(LeagueSettlement {
+            opening_year,
+            closed_on: current_date,
+            champion,
+            table: table.clone(),
+            statistics: self.statistics.clone(),
+            awards: awards.clone(),
         });
-
+        self.awards.pending_season_awards = Some(awards);
+        self.final_table = Some(table);
         self.dynamics.reset_for_new_season();
         self.statistics.archive_season_stats();
-
-        self.regulations.suspended_players.clear();
         self.regulations.yellow_card_accumulation.clear();
-        self.regulations.pending_cases.clear();
     }
 
     /// Compute the per-league `SeasonAwardsSnapshot` from this season's
     /// matches, statistics, and clubs. Read-only; does not mutate league
-    /// state. Called during `process_season_end` before stats archive.
+    /// state. Called before stats archive.
     fn snapshot_season_awards(
         &self,
         clubs: &[Club],
         current_date: NaiveDate,
+        table: &[LeagueTableRow],
+        champion: Option<u32>,
     ) -> SeasonAwardsSnapshot {
         // Aggregate every match this season.
         let scores = AwardAggregator::aggregate(self.matches.iter_in_range(
@@ -377,10 +388,9 @@ impl League {
 
         // Final-table outcomes — used for team finish multipliers and to
         // mark the relegated finishers cleanly.
-        let finish = SeasonFinishOutcome::from_table(
-            &self.table.rows,
-            self.settings.relegation_spots as usize,
-        );
+        let mut finish =
+            SeasonFinishOutcome::from_table(table, self.settings.relegation_spots as usize);
+        finish.champion_team_id = champion;
 
         // Build a player-id → (age, position-group, club-team-id) lookup
         // from the league's clubs once so per-candidate filtering doesn't
@@ -425,7 +435,7 @@ impl League {
         // the case where stats has decayed.
         let top_scorer = self.statistics.top_scorer.map(|(id, _)| id);
         let top_assists = self.statistics.top_assists.map(|(id, _)| id);
-        let golden_glove = Self::golden_glove(self.id, clubs);
+        let golden_glove = self.statistics.golden_glove();
 
         let _ = MonthlyAwardSelector::score; // silence unused-in-some-builds
         SeasonAwardsSnapshot {
@@ -462,39 +472,6 @@ impl League {
             }
         }
         player_meta
-    }
-
-    /// Golden glove — most clean sheets among GKs with ≥10 starts.
-    fn golden_glove(league_id: u32, clubs: &[Club]) -> Option<u32> {
-        let mut golden_glove: Option<u32> = None;
-        let mut best_cs: u16 = 0;
-        for club in clubs {
-            for team in &club.teams.teams {
-                if team.league_id != Some(league_id) {
-                    continue;
-                }
-                for player in &team.players.players {
-                    if !player.positions.is_goalkeeper() {
-                        continue;
-                    }
-                    if player.statistics.played < 10 {
-                        continue;
-                    }
-                    let cs = player.statistics.clean_sheets;
-                    if cs > best_cs
-                        || (cs == best_cs && golden_glove.map(|gg| player.id < gg).unwrap_or(false))
-                    {
-                        best_cs = cs;
-                        golden_glove = Some(player.id);
-                    }
-                }
-            }
-        }
-        golden_glove
-    }
-
-    fn process_winter_break(&mut self, _clubs: &[Club]) {
-        debug!("❄️ Winter break for league: {}", self.name);
     }
 
     #[allow(dead_code)]

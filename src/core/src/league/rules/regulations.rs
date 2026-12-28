@@ -1,12 +1,16 @@
+use super::FinancialDecision;
 use crate::Club;
 use crate::club::player::events::discipline::YELLOW_CARD_BAN_THRESHOLD;
+use crate::competitions::rules::Discipline;
 use crate::league::LeagueTable;
 use crate::r#match::MatchResult;
 use chrono::{Duration, NaiveDate};
 use rustc_hash::FxHashMap;
+use serde::Deserialize;
 
 #[derive(Debug, Clone)]
 pub struct LeagueRegulations {
+    pub discipline: Discipline,
     /// player_id → matches still to serve. Mirrors the same counter on
     /// `Player.player_attributes.suspension_matches`; the league copy is
     /// kept for league-level analytics and to surface a "currently
@@ -20,6 +24,8 @@ pub struct LeagueRegulations {
     pub ffp_cases: Vec<FFPCase>,
     /// Concluded FFP cases. Kept around for the financial-history page.
     pub ffp_history: Vec<FFPCase>,
+    pub financial_decisions: Vec<FinancialDecision>,
+    pub ffp_enrolled: Option<bool>,
     pub pending_cases: Vec<DisciplinaryCase>,
     /// Yellow-card threshold for an accumulation ban. Default follows the
     /// FA / FIFA five-yellows rule but the field is configurable per
@@ -35,8 +41,14 @@ pub struct LeagueRegulations {
     pub bench_size: u8,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
 pub struct FFPThresholds {
+    pub window_months: u32,
+    pub points_cap: u8,
+    pub appeal_days: i64,
+    pub stay_days: i64,
+    pub embargo_days: i64,
     /// Rolling deficit (annual) above which a club is warned but not
     /// sanctioned.
     pub warning: i64,
@@ -59,6 +71,11 @@ pub struct FFPThresholds {
 impl Default for FFPThresholds {
     fn default() -> Self {
         FFPThresholds {
+            window_months: 36,
+            points_cap: 12,
+            appeal_days: 14,
+            stay_days: 0,
+            embargo_days: 180,
             warning: 30_000_000,
             fine: 60_000_000,
             points_deduction: 100_000_000,
@@ -104,10 +121,13 @@ impl LeagueRegulations {
 
     pub fn new() -> Self {
         LeagueRegulations {
+            discipline: Discipline::League,
             suspended_players: FxHashMap::default(),
             yellow_card_accumulation: FxHashMap::default(),
             ffp_cases: Vec::new(),
             ffp_history: Vec::new(),
+            financial_decisions: Vec::new(),
+            ffp_enrolled: None,
             pending_cases: Vec::new(),
             yellow_card_ban_threshold: YELLOW_CARD_BAN_THRESHOLD,
             ffp_thresholds: FFPThresholds::default(),
@@ -127,6 +147,11 @@ impl LeagueRegulations {
             return actions;
         };
 
+        // Identified matches are adjudicated once with the players, after
+        // appearances and loan opportunities have been recorded.
+        if details.fixture.and_then(|f| f.identity).is_some() {
+            return actions;
+        }
         for (pid, stats) in &details.player_stats {
             let pid = *pid;
             // The engine promotes a second yellow into a red, so a
@@ -181,7 +206,14 @@ impl LeagueRegulations {
     /// the warning band. Detection is country-FFP-gated by the
     /// caller.
     pub fn check_ffp_violation(&self, club: &Club) -> bool {
-        self.club_rolling_deficit(club) > self.ffp_thresholds.warning
+        self.deficit_on(
+            club,
+            club.finance
+                .history
+                .iter()
+                .next()
+                .map_or(NaiveDate::default(), |(d, _)| *d),
+        ) > self.ffp_thresholds.warning
     }
 
     /// Open a new FFP case if this club is over the warning band and
@@ -189,7 +221,7 @@ impl LeagueRegulations {
     /// case. Idempotent — calling twice on the same matchday only
     /// opens one case.
     pub fn maybe_open_ffp_case(&mut self, club: &Club, today: NaiveDate) {
-        let deficit = self.club_rolling_deficit(club);
+        let deficit = self.deficit_on(club, today);
         if deficit <= self.ffp_thresholds.warning {
             return;
         }
@@ -214,6 +246,7 @@ impl LeagueRegulations {
         let hearing_date = today + Duration::days(self.ffp_thresholds.hearing_offset_days);
         self.ffp_cases.push(FFPCase {
             club_id: club.id,
+            team_id: club.teams.main_team_id().unwrap_or(club.id),
             violation_type: FFPViolationType::ExcessiveDeficit,
             sanction,
             opened_date: today,
@@ -234,40 +267,13 @@ impl LeagueRegulations {
             .retain(|case| case.hearing_date > current_date);
     }
 
-    /// Drain due FFP cases against the live league table. Returns the
-    /// resolved cases so callers (e.g. processing.rs) can charge fines
-    /// against the club balance and toggle transfer bans.
+    /// Resolve a table-only hearing. Cash and embargo cases remain pending until the club is present.
     pub fn resolve_due_ffp_cases(
         &mut self,
-        current_date: NaiveDate,
+        date: NaiveDate,
         table: &mut LeagueTable,
     ) -> Vec<FFPCase> {
-        let mut due: Vec<FFPCase> = Vec::new();
-        let mut keep: Vec<FFPCase> = Vec::with_capacity(self.ffp_cases.len());
-        for case in self.ffp_cases.drain(..) {
-            if case.hearing_date <= current_date && !case.applied {
-                let mut applied = case.clone();
-                if let FFPSanction::PointDeduction(p) = case.sanction {
-                    table.apply_points_deduction(case.club_id, p);
-                }
-                applied.applied = true;
-                due.push(applied.clone());
-                self.ffp_history.push(applied);
-            } else {
-                keep.push(case);
-            }
-        }
-        self.ffp_cases = keep;
-        due
-    }
-
-    fn club_rolling_deficit(&self, club: &Club) -> i64 {
-        // Existing balance is a running aggregate of revenue and
-        // expense over the ledger horizon. We treat (outcome - income)
-        // as the deficit signal — same as the previous implementation,
-        // but read from the balance struct so a future "trailing 12-
-        // month" rebuild only changes one place.
-        club.finance.balance.outcome - club.finance.balance.income
+        self.hear_cases(date, table, &mut [])
     }
 
     fn escalate_sanction(&self, deficit: i64) -> FFPSanction {
@@ -279,7 +285,7 @@ impl LeagueRegulations {
             // band entry, +1 per ~50M over the line, capped at 12.
             let over = (deficit - t.points_deduction).max(0) as f64;
             let extra = (over / 50_000_000.0).floor() as u8;
-            FFPSanction::PointDeduction((6u8.saturating_add(extra)).min(12))
+            FFPSanction::PointDeduction((6u8.saturating_add(extra)).min(t.points_cap))
         } else if deficit > t.fine {
             // Fines scale with the overshoot — round to a clean 5M
             // step so the UI displays a recognisable number.
@@ -295,6 +301,7 @@ impl LeagueRegulations {
 #[derive(Debug, Clone)]
 pub struct FFPCase {
     pub club_id: u32,
+    pub team_id: u32,
     pub violation_type: FFPViolationType,
     pub sanction: FFPSanction,
     /// Day the violation was detected and the case opened.
@@ -385,6 +392,7 @@ mod tests {
             standard_of_football: 0.6630,
             penalty_saves: Vec::new(),
             penalty_misses: Vec::new(),
+            participation: Default::default(),
         };
         MatchResult {
             id: "test".to_string(),

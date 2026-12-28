@@ -105,6 +105,7 @@ impl GoalFrame {
 
     /// Radius of the ball, in metres. A size-5 ball is 22 cm across.
     pub const BALL_RADIUS: f32 = 0.11;
+    pub const BALL_RADIUS_UNITS: f32 = Self::BALL_RADIUS * Self::U_PER_M;
 
     /// Sum of the two — the distance from a member's axis at which the
     /// surfaces touch.
@@ -134,13 +135,8 @@ impl GoalFrame {
     /// woodwork and the ball passes through it exactly as it did before
     /// this module existed.
     ///
-    /// The A/B control for the frame. Adding the posts TIGHTENS the goal by
-    /// a ball's radius on three sides — `is_goal` measures the ball's
-    /// CENTRE against the inner faces, which was 11 cm too generous at each
-    /// — so it moves the scoring rate, and "how much" cannot be answered by
-    /// reading the diff. Same pattern and same purpose as `OF_SHAPE_OFF`
-    /// and `OF_KEEPER_SERVO`; read once per process. Debug infrastructure —
-    /// do not remove.
+    /// Physical collisions may be disabled for diagnostics. Goal decisions
+    /// retain the same whole-ball geometry in both modes.
     fn disabled() -> bool {
         static OFF: OnceLock<bool> = OnceLock::new();
         *OFF.get_or_init(|| var("OF_FRAME_OFF").is_ok())

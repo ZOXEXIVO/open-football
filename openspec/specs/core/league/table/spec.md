@@ -6,11 +6,19 @@ Owns the league table's row model and ranking: deterministic tie-break ordering 
 ## Requirements
 
 ### Requirement: League table computation and tie-breaking
-The league table SHALL rank teams by points, then by a configurable, deterministic tie-break chain (goal difference, goals scored, wins, then team id) so that any given set of match results always sorts to the same order regardless of insertion order.
+The table SHALL rank by effective points and the edition's ordered tiebreaks. Supported criteria SHALL include overall goal difference, goals scored, wins and points, goal difference and goals scored among the tied teams. A head-to-head criterion SHALL use the qualifying fixtures of the full tied set and reapply to a smaller tied set only where the rules require. Team ID SHALL give stable display order only. A required deciding match SHALL settle a contested sporting place before it is awarded.
 
 #### Scenario: Two teams level on points, goal difference, and goals scored
-- **WHEN** two teams are equal through every football-based tie-break criterion
-- **THEN** the team with the numerically smaller id is ranked ahead, guaranteeing a total order
+- **WHEN** A beat B on their head-to-head record and the applicable next criterion is head-to-head points
+- **THEN** A finishes ahead even if B has the smaller ID
+
+#### Scenario: Three-way tie
+- **WHEN** a three-way mini-table separates one team and the rules require reapplication
+- **THEN** the remaining pair are compared using their mutual results and reversing fixture ingestion order gives the same answer
+
+#### Scenario: No sporting separation
+- **WHEN** all statistical criteria tie at a boundary requiring a playoff
+- **THEN** the place remains pending until the deciding fixture finishes, even though the page displays both teams in a stable order
 
 ### Requirement: Points deductions are tracked separately from earned points
 A league table row SHALL track earned points and any points deduction (from disciplinary or financial fair play sanctions) as separate values, and standings SHALL use the effective points (earned minus deduction, floored at zero) for ranking.

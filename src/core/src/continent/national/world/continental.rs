@@ -10,8 +10,9 @@
 //! construction needs read access to clubs in every continent —
 //! something a continent-local pass cannot provide.
 
-use crate::r#match::Score;
-use chrono::NaiveDate;
+use crate::competitions::rules::FootballRules;
+use chrono::{Datelike, NaiveDate};
+use log::error;
 use log::info;
 use std::cmp::Reverse;
 
@@ -22,17 +23,12 @@ use super::stats::{
     WorldInternationalStats,
 };
 use crate::continent::Continent;
-use crate::continent::national::NationalCompetitionFixture;
+use crate::continent::national::finals::FinalsCalendar;
+use crate::continent::national::{NationalCompetitionFixture, NationalTeamCompetition};
 use crate::r#match::MatchResultRaw;
 use crate::r#match::{MatchResult, SquadFixture};
-use crate::utils::PerformanceProfiler;
-use crate::{
-    HappinessEventCause, HappinessEventContext, HappinessEventScope, HappinessEventSeverity,
-    HappinessEventType, MatchRuntime, NationalTeamEventContext, NationalTeamEventKind,
-    NationalTeamLevel, PlayerStatusType,
-};
-use rayon::prelude::*;
-
+use crate::utils::SimulationProfiler;
+use crate::{AssociationId, MatchRuntime, NationalTeamLevel};
 /// Pair a continent index with one of its national-competition
 /// fixtures so the orchestrator can fan match results back to the
 /// right continent's competition tracker after engine play.
@@ -58,31 +54,30 @@ pub struct WorldNationalCompetitions;
 
 impl WorldNationalCompetitions {
     /// Simulate every continent's national-team fixtures due today.
-    pub fn simulate(continents: &mut [Continent], date: NaiveDate) -> Vec<MatchResult> {
-        Self::advance_competition_cycles(continents, date);
-
-        // Who had already been crowned before today. Compared against
-        // the same set afterwards so a tournament is reported on the
-        // one day it concludes rather than on every day it stays
-        // concluded.
-        let crowned_before = Self::crowned(continents);
+    pub fn simulate(
+        continents: &mut [Continent],
+        date: NaiveDate,
+        global: &[NationalTeamCompetition],
+        rules: &FootballRules,
+    ) -> Vec<MatchResult> {
+        Self::advance_competition_cycles(continents, date, rules);
 
         let stamped = Self::collect_todays_fixtures(continents, date);
 
         if stamped.is_empty() {
-            Self::run_phase_transitions(continents);
-            Self::report_tournament_endings(continents, &crowned_before);
+            Self::run_phase_transitions(continents, global);
             return Vec::new();
         }
 
-        let prepared = PerformanceProfiler::phase("0b_national_squads", 1, || {
+        let prepared = SimulationProfiler::phase("Prepare national squads", 1, || {
             Self::build_squads(continents, &stamped, date)
         });
-        let engine_results = PerformanceProfiler::phase("0c_national_dispatch", 1, || {
-            MatchRuntime::engine_pool().play_squads(prepared)
-        });
+        let engine_results =
+            SimulationProfiler::phase("Dispatch international fixtures", 1, || {
+                MatchRuntime::engine_pool().play_squads(prepared)
+            });
 
-        let results = PerformanceProfiler::phase_scope("0d_national_results", 1);
+        let results = SimulationProfiler::phase_scope("Collect international results", 1);
         let mut collected: Vec<MatchResult> = Vec::with_capacity(engine_results.len());
         for (stamp_idx, raw) in engine_results {
             if let Some(match_result) =
@@ -93,123 +88,45 @@ impl WorldNationalCompetitions {
         }
         drop(results);
 
-        Self::run_phase_transitions(continents);
-        Self::report_tournament_endings(continents, &crowned_before);
+        Self::run_phase_transitions(continents, global);
         collected
     }
 
-    /// Every tournament that currently has a champion, as
-    /// `(competition id, cycle year)`.
-    fn crowned(continents: &[Continent]) -> Vec<(u32, u16)> {
-        continents
-            .iter()
-            .flat_map(|continent| continent.national_team_competitions.competitions.iter())
-            .filter(|competition| competition.champion.is_some())
-            .map(|competition| (competition.config.id, competition.cycle_year))
-            .collect()
-    }
-
-    /// Tell the world's dressing rooms that a tournament has ended.
-    ///
-    /// A World Cup is the one thing that can happen to a footballer
-    /// which his club had nothing to do with and every one of its
-    /// supporters claims a share of anyway — and until now it left no
-    /// trace on any player anywhere. The squads are spread across every
-    /// continent (that is the whole reason this phase runs at world
-    /// level), so the sweep has to be a world sweep.
-    ///
-    /// Both halves are emitted. Reporting only the winners would make
-    /// the summer a story for one country in thirty-two and silence for
-    /// everybody who spent a month getting to a final and losing it.
-    fn report_tournament_endings(continents: &mut [Continent], crowned_before: &[(u32, u16)]) {
-        let mut champions: Vec<u32> = Vec::new();
-        let mut runners_up: Vec<u32> = Vec::new();
-
-        for continent in continents.iter() {
-            for competition in continent.national_team_competitions.competitions.iter() {
-                let key = (competition.config.id, competition.cycle_year);
-                if crowned_before.contains(&key) {
-                    continue;
-                }
-                if let Some((champion, runner_up)) = competition.finalists() {
-                    champions.push(champion);
-                    runners_up.push(runner_up);
-                }
-            }
-        }
-
-        if champions.is_empty() {
+    /// Geographic storage determines where to find a side. Only football
+    /// affiliation determines the confederation it can represent.
+    fn advance_competition_cycles(
+        continents: &mut [Continent],
+        date: NaiveDate,
+        rules: &FootballRules,
+    ) {
+        if (date.month(), date.day()) != (9, 1) {
             return;
         }
-
-        continents
-            .par_iter_mut()
-            .flat_map(|continent| continent.countries.par_iter_mut())
-            .for_each(|country| {
-                // A player's country is his own, not his club's — which
-                // is why this is keyed on the player and not on where
-                // the club happens to be.
-                for club in country.clubs.iter_mut() {
-                    for team in club.teams.iter_mut() {
-                        for player in team.players.iter_mut() {
-                            // Only men who were actually in the squad.
-                            // A tournament is not news about somebody
-                            // who watched it at home.
-                            if !player.statuses.has(PlayerStatusType::Int) {
-                                continue;
-                            }
-
-                            let (event, magnitude, kind) = if champions.contains(&player.country_id)
-                            {
-                                (
-                                    HappinessEventType::NationalTeamTriumph,
-                                    14.0,
-                                    NationalTeamEventKind::NationalTeamRoleGrowing,
-                                )
-                            } else if runners_up.contains(&player.country_id) {
-                                (
-                                    HappinessEventType::NationalTeamHeartbreak,
-                                    -8.0,
-                                    NationalTeamEventKind::NationalTeamRoleGrowing,
-                                )
-                            } else {
-                                continue;
-                            };
-
-                            let national = NationalTeamEventContext::new(kind)
-                                .with_previous_caps(player.player_attributes.international_apps);
-                            let context = HappinessEventContext::new(
-                                HappinessEventCause::Other,
-                                HappinessEventSeverity::from_magnitude(magnitude),
-                                HappinessEventScope::Personal,
-                            )
-                            .with_national_team_context(national);
-
-                            player
-                                .happiness
-                                .add_event_with_context(event, magnitude, None, context);
-                        }
-                    }
-                }
-            });
-    }
-
-    /// Per-continent: refresh competition cycles. Sorts countries by
-    /// reputation descending — feeds the qualifying-group draw which uses
-    /// pots ordered by national strength.
-    fn advance_competition_cycles(continents: &mut [Continent], date: NaiveDate) {
-        for continent in continents.iter_mut() {
-            let continent_id = continent.id;
-            let mut country_ids_by_rep: Vec<(u32, u16)> = continent
-                .countries
+        let mut countries: Vec<_> = continents
+            .iter()
+            .flat_map(|continent| {
+                continent.countries.iter().map(|country| {
+                    (
+                        rules.confederation(country.id).unwrap_or(continent.id),
+                        Reverse(country.reputation),
+                        country.id,
+                    )
+                })
+            })
+            .collect();
+        countries.sort_unstable();
+        for continent in continents {
+            let sorted_ids: Vec<_> = countries
                 .iter()
-                .map(|c| (c.id, c.reputation))
+                .filter(|(zone, _, _)| *zone == continent.id)
+                .map(|&(_, _, id)| id)
                 .collect();
-            country_ids_by_rep.sort_by_key(|c| Reverse(c.1));
-            let sorted_ids: Vec<u32> = country_ids_by_rep.iter().map(|(id, _)| *id).collect();
-            continent
-                .national_team_competitions
-                .check_new_cycles(date, &sorted_ids, continent_id);
+            continent.national_team_competitions.check_new_cycles(
+                date,
+                &sorted_ids,
+                continent.id,
+                rules,
+            );
         }
     }
 
@@ -254,23 +171,46 @@ impl WorldNationalCompetitions {
                 )
             })
             .collect();
-        NationalSquadBuilder::build_fixture_squads(continents, &fixtures, date)
+        let mut prepared = NationalSquadBuilder::build_fixture_squads(continents, &fixtures, date);
+        for (index, _, _, context) in &mut prepared {
+            let stamp = &stamped[*index];
+            let continent = &continents[stamp.continent_idx];
+            let f = &stamp.fixture;
+            context.neutral = !f.home_entitled;
+            let campaign = &continent.national_team_competitions.competitions[f.competition_idx];
+            context.identity = Some(campaign.fixture_id(
+                AssociationId::Confederation(continent.id),
+                &f.phase,
+                f.group_idx,
+                f.fixture_idx,
+            ));
+        }
+        prepared
     }
 
     /// Drain phase transitions for each continent. Runs after fixture
     /// processing so a knockout completed today is correctly advanced.
-    fn run_phase_transitions(continents: &mut [Continent]) {
+    fn run_phase_transitions(continents: &mut [Continent], global: &[NationalTeamCompetition]) {
         for continent in continents.iter_mut() {
-            let continent_id = continent.id;
             continent
                 .national_team_competitions
-                .check_phase_transitions(continent_id);
+                .check_qualifying(continent.id);
+        }
+        // Commit each successful draw before collecting the next set of
+        // bookings, including a second competition becoming ready today.
+        for ci in 0..continents.len() {
+            for index in 0..continents[ci].national_team_competitions.competitions.len() {
+                let comp = &continents[ci].national_team_competitions.competitions[index];
+                if comp.ready_for_draw() {
+                    let booked =
+                        FinalsCalendar::bookings(comp.config.team_level, continents, global);
+                    continents[ci].national_team_competitions.competitions[index]
+                        .advance_finals(&booked);
+                }
+            }
         }
     }
 
-    /// Apply a single match's outcome: record into the source continent's
-    /// competition state, fan stats/Elo/schedule out across the world, and
-    /// produce the MatchResult for the global match store.
     /// Apply a single match's outcome: record into the source continent's
     /// competition state, fan stats/Elo/schedule out across the world, and
     /// produce the MatchResult for the global match store.
@@ -298,7 +238,14 @@ impl WorldNationalCompetitions {
             away_country_id
         );
 
-        let penalty_winner = Self::penalty_winner(continents, &fixture, &score);
+        let Ok(penalty_winner) =
+            fixture
+                .phase
+                .penalty_winner(&score, home_country_id, away_country_id)
+        else {
+            error!("Unresolved international fixture {fixture:?} on {date}, invalid shootout");
+            return None;
+        };
         let (label, comp_full_name) = Self::competition_labels(continents, &fixture, continent_idx);
 
         if let Some(continent) = continents.get_mut(continent_idx) {
@@ -343,41 +290,6 @@ impl WorldNationalCompetitions {
         })
     }
 
-    /// Knockout draws read the winner straight from the engine-played
-    /// shootout. Reputation comparison was wrong: the lower-rep side can
-    /// win on penalties, and the engine actually models the kicks.
-    fn penalty_winner(
-        continents: &[Continent],
-        fixture: &NationalCompetitionFixture,
-        score: &Score,
-    ) -> Option<u32> {
-        if !fixture.phase.is_knockout() || score.home_team.get() != score.away_team.get() {
-            return None;
-        }
-        if score.had_shootout() {
-            Some(if score.home_shootout > score.away_shootout {
-                fixture.home_country_id
-            } else if score.away_shootout > score.home_shootout {
-                fixture.away_country_id
-            } else {
-                // Shootout tied — defensive fallback.
-                fixture.home_country_id
-            })
-        } else {
-            // No shootout was run (engine didn't recognise this as a
-            // knockout, or fixture data was inconsistent). Last-resort
-            // reputation-weighted resolution to keep the tournament
-            // moving.
-            let home_rep = WorldCountryLookup::reputation(continents, fixture.home_country_id);
-            let away_rep = WorldCountryLookup::reputation(continents, fixture.away_country_id);
-            Some(if home_rep >= away_rep {
-                fixture.home_country_id
-            } else {
-                fixture.away_country_id
-            })
-        }
-    }
-
     fn competition_labels(
         continents: &[Continent],
         fixture: &NationalCompetitionFixture,
@@ -397,7 +309,7 @@ impl WorldNationalCompetitions {
     /// Fan the match's player-facing effects across every continent: caps
     /// and goals, Elo, and each country's schedule entry.
     #[allow(clippy::too_many_arguments)]
-    fn apply_match_effects(
+    pub(super) fn apply_match_effects(
         continents: &mut [Continent],
         raw: &MatchResultRaw,
         date: NaiveDate,
@@ -422,20 +334,14 @@ impl WorldNationalCompetitions {
             home_country_id,
             away_country_id,
             &appearances,
-            &InternationalMatchContext::new(date, level, comp_full_name).fixture(match_id),
+            &InternationalMatchContext::new(date, level, comp_full_name)
+                .fixture(match_id)
+                .played(raw),
         );
-        WorldElo::apply(
-            continents,
-            home_country_id,
-            away_country_id,
-            home_score,
-            away_score,
-        );
-
         let home_name = WorldCountryLookup::name(continents, home_country_id);
         let away_name = WorldCountryLookup::name(continents, away_country_id);
 
-        WorldCountrySchedule::record(
+        if WorldCountrySchedule::record(
             continents,
             date,
             home_country_id,
@@ -447,6 +353,15 @@ impl WorldNationalCompetitions {
             comp_full_name,
             match_id,
             level,
-        );
+        ) {
+            WorldElo::apply(
+                continents,
+                home_country_id,
+                away_country_id,
+                home_score,
+                away_score,
+                level,
+            );
+        }
     }
 }

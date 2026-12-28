@@ -395,6 +395,9 @@ impl TeamCollection {
     /// the man, so a new arrival simply brings his own — including what
     /// he already thinks of any player he has coached before.
     pub fn ensure_coach_state(&mut self, date: NaiveDate) -> bool {
+        for team in &mut self.teams {
+            team.staffs.set_date(date);
+        }
         let Some(main_team) = self.main() else {
             return false;
         };
@@ -435,6 +438,24 @@ impl TeamCollection {
             }
             if let Some(team) = self.main_mut() {
                 team.on_head_coach_appointed();
+                let accounts: Vec<_> = team
+                    .players
+                    .iter()
+                    .flat_map(|p| &p.decision_history.assurance_outcomes)
+                    .filter(|r| r.id.speaker == Some(coach_id) && r.reviewed <= date)
+                    .map(|r| (r.id, r.kept))
+                    .collect();
+                for player in &mut team.players.players {
+                    for &(id, kept) in &accounts {
+                        if player
+                            .relations
+                            .get_player(id.player)
+                            .is_some_and(|r| r.level >= 30.0)
+                        {
+                            player.hear_account(id.player, id, kept, date);
+                        }
+                    }
+                }
             }
         }
 

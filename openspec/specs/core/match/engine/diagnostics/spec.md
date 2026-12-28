@@ -483,3 +483,29 @@ The first three SHALL be checked. The rest SHALL be tracked as a diff from the b
 #### Scenario: Corner sources are tracked
 - **WHEN** the batch runs
 - **THEN** it reports corners by source beside the stored baseline, so a corner count that holds while its sources shift is visible
+
+### Requirement: A current build can be compared with the same football sample
+The calibration report SHALL identify the build, simulation mode, rule profile, seeds, sample size, line-ups, strengths, formations and venues. Repeating a batch SHALL reproduce the squad draws and fixture inputs as well as the match randomness. Paired comparisons SHALL use identical inputs across both builds, include both home orders and cover equal and unequal sides in more than one formation. Results SHALL distinguish these groups, archived runs and the full and accelerated engines.
+
+The report SHALL compare like-for-like units with the documented 1,140-match English top-flight sample from 2023/24 through 2025/26 where supported. It SHALL identify estimates, unmatched definitions, sample uncertainty and unavailable references. It SHALL report pass attempts, completion, tackles and interceptions per team, goals, expected goals, shots, corners, fouls, red cards and own goals per match, home advantage, draw surplus and leading versus trailing scoring rates by time band. Existing acceptance checks SHALL remain visible separately from reference comparisons.
+
+#### Scenario: A historical discrepancy is remeasured
+- **WHEN** an earlier sample showed 31.5% more pass attempts and 22% fewer corners than its reference and a revised build is measured
+- **THEN** the report shows each build's observed values and relative differences with denominators, and identifies the earlier figures as historical
+- **AND** a passing acceptance band still shows any difference from the reference mean
+
+#### Scenario: Score effects survive a venue swap
+- **WHEN** the same strength pairing plays at both venues
+- **THEN** the report separates the home goal margin, actual and independently expected draws, and goals per minute spent leading or trailing before and after minute 62
+- **AND** a group with no exposure in one state reports that rate as unavailable
+
+### Requirement: Tempo and turnover evidence precede calibration changes
+The report SHALL distinguish elapsed minutes, ball-in-play minutes, player minutes, possession duration, actions per live minute and how possession ended. It SHALL distinguish controlled interceptions, pass blocks, tackles, loose recoveries, misplaced deliveries and exits over each boundary. An explanation for a proposed adjustment SHALL be testable against those observations before tuning match rates.
+
+#### Scenario: Extra passes have more than one explanation
+- **WHEN** a team attempts more passes in a paired comparison
+- **THEN** the report shows its live possession time, passes per minute in possession and turnover counts by cause so increased time, faster circulation and changes in ball retention can be distinguished
+
+#### Scenario: A cross goes behind
+- **WHEN** comparable deliveries go behind once off the attacker and once off a defender
+- **THEN** the report distinguishes the goal kick and corner by last touch and records one exit for each

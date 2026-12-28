@@ -56,6 +56,10 @@ pub struct CompetitionDto {
     /// Appended to `/countries/{slug}` so team links open the side that plays this competition.
     pub team_suffix: &'static str,
     pub groups: Vec<GroupDto>,
+    pub direct: usize,
+    pub conditional: bool,
+    pub champion: Option<String>,
+    pub byes: Vec<String>,
     pub knockout: Vec<KnockoutDto>,
 }
 
@@ -89,6 +93,7 @@ pub struct KnockoutFixtureDto {
     pub home_score: Option<u8>,
     pub away_score: Option<u8>,
     pub winner_name: Option<String>,
+    pub penalties: bool,
 }
 
 /// Governing body for a competition: FIFA for global tournaments, otherwise
@@ -183,11 +188,40 @@ impl CompetitionDto {
             .map(|(idx, group)| GroupDto::from_group(simulator_data, i18n, idx, group))
             .collect();
 
-        let knockout: Vec<KnockoutDto> = comp
-            .knockout
+        let mut knockout: Vec<_> = comp
+            .qualifying_playoffs
             .iter()
-            .map(|bracket| KnockoutDto::from_bracket(simulator_data, i18n, bracket))
+            .enumerate()
+            .map(|(index, round)| KnockoutDto {
+                round_name: format!("{} {}", i18n.t("stage_qualifying_playoff"), index + 1),
+                fixtures: round
+                    .iter()
+                    .map(|fix| KnockoutFixtureDto::from_fixture(simulator_data, i18n, fix))
+                    .collect(),
+            })
             .collect();
+        knockout.extend(
+            comp.knockout
+                .iter()
+                .map(|b| KnockoutDto::from_bracket(simulator_data, i18n, b)),
+        );
+        let (direct, conditional) = if comp.tournament_groups.is_empty() {
+            comp.qualification
+                .association
+                .or(comp.config.continent_id)
+                .and_then(|id| comp.config.qualifying_zone_for(id))
+                .map_or((0, false), |z| {
+                    (
+                        z.qualifiers_per_group.len(),
+                        z.best_runners_up > 0 || z.best_third_placed > 0,
+                    )
+                })
+        } else {
+            (
+                comp.config.tournament.advance_per_group as usize,
+                comp.config.tournament.best_third_placed > 0,
+            )
+        };
 
         CompetitionDto {
             name: format!("{} {}", comp.config.name, comp.cycle_year),
@@ -198,6 +232,17 @@ impl CompetitionDto {
                 NationalTeamLevel::Senior => "",
                 NationalTeamLevel::Under21 => "/u21",
             },
+            direct,
+            conditional,
+            champion: comp
+                .champion
+                .map(|id| CountryDisplay::of(simulator_data, i18n, id).0),
+            byes: comp
+                .qualification
+                .byes()
+                .iter()
+                .map(|id| CountryDisplay::of(simulator_data, i18n, *id).0)
+                .collect(),
             groups,
             knockout,
         }
@@ -277,10 +322,11 @@ impl KnockoutFixtureDto {
     ) -> KnockoutFixtureDto {
         let (home_name, home_slug) = CountryDisplay::of(simulator_data, i18n, fix.home_country_id);
         let (away_name, away_slug) = CountryDisplay::of(simulator_data, i18n, fix.away_country_id);
-        let winner_name = fix.result.as_ref().map(|r| {
-            let winner_id = r.winner(fix.home_country_id, fix.away_country_id);
-            CountryDisplay::of(simulator_data, i18n, winner_id).0
-        });
+        let winner_name = fix
+            .result
+            .as_ref()
+            .and_then(|r| r.winner(fix.home_country_id, fix.away_country_id))
+            .map(|winner_id| CountryDisplay::of(simulator_data, i18n, winner_id).0);
 
         KnockoutFixtureDto {
             home_name,
@@ -289,6 +335,11 @@ impl KnockoutFixtureDto {
             away_slug,
             home_score: fix.result.as_ref().map(|r| r.home_score),
             away_score: fix.result.as_ref().map(|r| r.away_score),
+            penalties: winner_name.is_some()
+                && fix
+                    .result
+                    .as_ref()
+                    .is_some_and(|r| r.home_score == r.away_score),
             winner_name,
         }
     }
@@ -410,7 +461,12 @@ impl NationalCompetitionsGet {
                 }
             }
         }
-        for comp in &simulator_data.global_competitions.tournaments {
+        for comp in simulator_data
+            .global_competitions
+            .tournaments
+            .iter()
+            .chain(&simulator_data.global_competitions.feeder_playoffs)
+        {
             if include(comp) {
                 competitions.push(CompetitionDto::from_competition(simulator_data, i18n, comp));
             }
@@ -436,6 +492,53 @@ impl NationalCompetitionsGet {
                 format!("/{}/national-competitions", lang),
                 i18n.t("national_competitions").to_string(),
             ),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::I18nManager;
+    use chrono::NaiveDateTime;
+    use core::SimulatorData;
+    use core::competitions::global::GlobalCompetitions;
+    use core::continent::national::{KnockoutResult, KnockoutRound};
+
+    #[test]
+    fn eight_and_thirty_two_team_brackets_only_display_confirmed_winners() {
+        let data = SimulatorData::new(
+            NaiveDateTime::default(),
+            vec![],
+            GlobalCompetitions::new(vec![]),
+        );
+        let translations = I18nManager::new();
+        for code in ["en", "ru"] {
+            let i18n = translations.for_lang(code);
+            for (round, key, size) in [
+                (KnockoutRound::QuarterFinals, "quarter_finals", 4),
+                (KnockoutRound::RoundOf32, "round_of_32", 16),
+            ] {
+                let mut bracket = KnockoutBracket::new(round);
+                for i in 0..size {
+                    bracket.fixtures.push(KnockoutFixture {
+                        date: NaiveDateTime::default().date(),
+                        home_country_id: 2 * i + 1,
+                        away_country_id: 2 * i + 2,
+                        result: Some(KnockoutResult {
+                            home_score: 1,
+                            away_score: 1,
+                            penalty_winner: (i == 0).then_some(2),
+                        }),
+                    });
+                }
+                let row = KnockoutDto::from_bracket(&data, &i18n, &bracket);
+                assert_eq!(row.round_name, i18n.t(key));
+                assert_ne!(row.round_name, key);
+                assert_eq!(row.fixtures.len(), size as usize);
+                assert!(row.fixtures[0].penalties && row.fixtures[0].winner_name.is_some());
+                assert!(!row.fixtures[1].penalties && row.fixtures[1].winner_name.is_none());
+            }
         }
     }
 }

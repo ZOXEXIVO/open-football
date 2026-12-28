@@ -131,3 +131,29 @@ A staff record SHALL accept optional birth date, squad, team type hint, player-s
 
 - **WHEN** an appointment has a parent club ID, squad `Reserves` and team type hint `Second`
 - **THEN** the record keeps both placement fields and the parent employer ID
+
+### Requirement: Football rules are selected for the competition and edition
+The shipped data and declared profile defaults SHALL determine the governing association and confederation, edition dates, qualification routes, stage sizes, draw restrictions, tiebreaks, match and disciplinary rules, registration windows, playoff and exchange venues, and entry entitlements for supported formats. Geographical placement SHALL be independent of football affiliation. Invalid participant totals, references, schedules, impossible routes and missing mandatory edition data SHALL identify the affected rule and competition before play. The contemporary UEFA, 2026 World Cup, U21, Libertadores, Championship and closed conference cases SHALL be represented alongside supported legacy formats.
+
+#### Scenario: Association differs from geography
+- **WHEN** a country based in one geographic region belongs to another football confederation
+- **THEN** its national and club entry allocations follow the configured football affiliation without changing geographic identity
+
+#### Scenario: Incomplete access list
+- **WHEN** the direct, host and playoff allocations net to 30 unique places for an edition requiring 32
+- **THEN** the profile identifies the two-place shortfall before its first qualifying draw
+
+#### Scenario: Missing sporting history at startup
+- **WHEN** a newly created world needs entrants before a domestic season has finished
+- **THEN** the edition uses its documented starting entries or an explicit initial sporting qualification procedure and never treats the opening live table as a completed campaign
+
+### Requirement: Evidence for registrations, rivalries and achievements has provenance
+Seeded registration intervals, club or association training, additional citizenship, approved eligibility exceptions, historic rivalries, locations and prior sporting records SHALL be distinguishable from unknown information and from observed simulation results. A missing optional field SHALL preserve loading of compatible records without fabricating a registration or achievement.
+
+#### Scenario: Two records differ only in documented youth training
+- **WHEN** two otherwise identical players have different recorded association-training intervals
+- **THEN** their homegrown determinations can differ and the evidence remains available after transfer
+
+#### Scenario: No recorded rivalry
+- **WHEN** two clubs are geographically close without any historic rivalry data
+- **THEN** their local fixture can be recognised without creating a fictitious historical result

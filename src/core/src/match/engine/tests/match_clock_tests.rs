@@ -13,7 +13,7 @@ use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::{DeadTime, PlayingTime, Score};
 use crate::r#match::{
     MATCH_EXTRA_TIME_MS, MATCH_HALF_TIME_MS, MATCH_TIME_MS, MatchContext, MatchField,
-    MatchPlayerCollection, MatchState, StateManager, SubstitutionWindows,
+    MatchPlayerCollection, MatchState, MatchTie, StateManager, SubstitutionWindows,
 };
 use nalgebra::Vector3;
 
@@ -151,33 +151,33 @@ fn extra_time_is_two_periods_with_a_change_of_ends_between_them() {
     context.is_knockout = true;
     let (home, away) = (field.home_team_id, field.away_team_id);
 
-    StateManager::kick_off_period(&mut context, &mut field);
-    assert_eq!(context.period_kickoff_team, Some(home));
-
+    StateManager::opening_toss(&mut context, &mut field);
+    let first = context.period_kickoff_team.unwrap();
+    let first_end = field.side_of(home);
+    assert!([home, away].contains(&first));
     context.state.set(MatchState::HalfTime);
     StateManager::handle_state_finish(&mut context, &mut field);
-    assert_eq!(context.period_kickoff_team, Some(away));
-    let second_half_end = field.side_of(home);
+    assert_ne!(context.period_kickoff_team.unwrap(), first);
+    assert_ne!(field.side_of(home), first_end);
 
-    // Level after ninety: extra time, kicked off by the side that did not
-    // kick off the second half, with one more change and one more stoppage.
     let changes = context.max_substitutions_per_team;
     context.state.set(MatchState::SecondHalf);
     StateManager::handle_state_finish(&mut context, &mut field);
-    assert_eq!(context.period_kickoff_team, Some(home));
+    let extra_first = context.period_kickoff_team.unwrap();
+    let extra_end = field.side_of(home);
+    assert!([home, away].contains(&extra_first));
     assert_eq!(context.max_substitutions_per_team, changes + 1);
     assert_eq!(
         context.substitution_windows.allowance(),
         SubstitutionWindows::PER_TEAM + 1
     );
-    assert_eq!(field.side_of(home), second_half_end);
 
     context.state.set(MatchState::ExtraTimeFirst);
     StateManager::handle_state_finish(&mut context, &mut field);
     context.state.set(MatchState::ExtraTimeInterval);
     StateManager::handle_state_finish(&mut context, &mut field);
-    assert_ne!(field.side_of(home), second_half_end);
-    assert_eq!(context.period_kickoff_team, Some(away));
+    assert_ne!(field.side_of(home), extra_end);
+    assert_ne!(context.period_kickoff_team.unwrap(), extra_first);
 }
 
 #[test]
@@ -271,4 +271,32 @@ fn a_penalty_holds_the_period_open_until_it_is_finished() {
     // Wide: a goal kick is awaited, and the penalty is over.
     field.ball.awaiting_restart = Some(awaited(PassOriginRestart::GoalKick, now + 60));
     assert!(!field.ball.penalty_in_progress(now + 60));
+}
+
+#[test]
+fn opening_stance_accounts_for_the_aggregate_before_kickoff() {
+    let read = |goals| {
+        let mut cfg = MatchEngineConfig::seeded(33);
+        cfg.is_knockout = true;
+        cfg.environment.tie = Some(MatchTie::ReturnLeg {
+            first_home: 2,
+            first_away: 1,
+            goals,
+            extra_time: true,
+        });
+        let (_, context, _) =
+            FootballEngine::<840, 545>::prepare_match(squad(1, 100), squad(2, 200), &cfg);
+        (
+            context.environment.first_leg_lead,
+            context.coach_home.stance(),
+            context.coach_away.stance(),
+        )
+    };
+    let behind = read((2, 0));
+    let ahead = read((0, 2));
+    assert_eq!((behind.0, ahead.0), (-2, 2));
+    assert!(
+        behind.1 > ahead.1 && behind.2 < ahead.2,
+        "{behind:?} {ahead:?}"
+    );
 }

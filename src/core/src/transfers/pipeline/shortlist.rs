@@ -1,5 +1,6 @@
 use crate::club::staff::DossierTuning;
 use crate::club::staff::perception::AbilityEstimator;
+use crate::r#match::engine::teamplay::coach::CoachCard;
 use crate::transfers::pipeline::advice::RecommendationIntake;
 use crate::transfers::pipeline::advice::report::{AdviceReport, AdviceSupport};
 use crate::transfers::pipeline::{RecruitmentHorizon, ReportBasis};
@@ -1278,7 +1279,7 @@ impl ShortlistPass {
         days_left_frac: f32,
     ) -> (SigningMandate, FeeEnvelope) {
         let plan = &club.transfer_plan;
-        let slot = plan.brief.as_ref().and_then(|b| b.slot_for(req.position));
+        let slot = plan.brief.as_ref().and_then(|b| b.for_request(req));
         let group = snapshot
             .map(|s| s.group)
             .unwrap_or(req.position.position_group());
@@ -1306,9 +1307,9 @@ impl ShortlistPass {
                 group,
                 tier: req.tier,
                 believed_level,
-                incumbent_level: slot
-                    .map(|s| s.incumbent_level as f32)
-                    .unwrap_or_else(|| UpgradeMath::incumbent_level(club, group)),
+                incumbent_level: slot.map(|s| s.incumbent_level as f32).unwrap_or_else(|| {
+                    UpgradeMath::incumbent_level(club, req.position, Some(req), date)
+                }),
                 replacement_level: ClubLevelAnchor::for_reputation(finances.rep_score)
                     .rotation_floor(group) as f32,
                 believed_ceiling: snapshot
@@ -1533,6 +1534,31 @@ impl ReportScreen<'_> {
         ))
     }
 
+    /// Apply the same preference the coach takes to kickoff, only to the
+    /// evidence actually filed for an already admissible candidate.
+    fn manager_fit(&self, report: &DetailedScoutingReport) -> f32 {
+        let Some(card) = self.manager.and_then(CoachCard::of_head_coach) else {
+            return 1.0;
+        };
+        let Some(basis) = &report.basis else {
+            return 1.0;
+        };
+        let Some(row) = basis.evidence.as_ref().map(|e| &e.example) else {
+            return 1.0;
+        };
+        let Some(line) = &row.performance else {
+            return 1.0;
+        };
+        if row.minutes.unwrap_or_default() < 45 {
+            return 1.0;
+        }
+        let press = (f32::from(line.pressures[0]) / 6.0).min(1.0);
+        let progress = (f32::from(line.progression) / 8.0).min(1.0);
+        let game = card.preference;
+        let tilt = (game.press - 0.5) * press + (0.5 - game.directness) * progress;
+        1.0 + 0.1 * tilt * report.confidence.clamp(0.0, 1.0)
+    }
+
     /// The weighted score for one report that passed the screen.
     fn score(&self, report: &DetailedScoutingReport, plausibility_mult: f32) -> ShortlistCandidate {
         let level_score = report
@@ -1637,6 +1663,7 @@ impl ReportScreen<'_> {
             * meeting_mult
             * watchlist_mult
             * affinity_mult
+            * self.manager_fit(report)
             * plausibility_mult;
 
         ShortlistCandidate {

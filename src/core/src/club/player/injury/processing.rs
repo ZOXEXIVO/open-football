@@ -91,6 +91,10 @@ impl Player {
         // already increments — so there is one severity model rather than
         // two that can disagree.
         self.remember_new_injury(now, club_id);
+        if self.load.medical_day >= Some(now) || self.load.last_match_date >= Some(now) {
+            return;
+        }
+        self.load.medical_day = Some(now);
 
         if self.player_attributes.is_injured {
             self.advance_injury(result, now, medical, club_id);

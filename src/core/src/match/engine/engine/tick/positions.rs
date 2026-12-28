@@ -22,8 +22,9 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     // Position recording
     // ───────────────────────────────────────────────────────────────────────
 
-    /// Record positions every 30ms (every 3rd tick) instead of every 10ms.
-    pub(crate) const POSITION_RECORD_INTERVAL_MS: u64 = 30;
+    /// Analysis needs the ball and each player's state on the same tick
+    /// as a contact. Normal replays sample every third tick.
+    pub(crate) const POSITION_RECORD_INTERVAL_MS: u64 = ResultMatchPositionData::SAMPLE_INTERVAL_MS;
 
     #[inline]
     pub fn write_match_positions(

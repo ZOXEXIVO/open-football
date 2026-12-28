@@ -25,12 +25,20 @@ struct Target {
     foot: Quat,
 }
 
+impl Step {
+    /// The support leg has already set the pelvis height for a ball touch.
+    pub(super) fn reach(line: Vec3, foot: Quat) -> Self {
+        Target { ankle: line, foot }.solve(Vec3::ZERO, 0., 1., 0.)
+    }
+}
+
 impl Stride {
     pub fn plan(g: &Gait) -> Self {
         let moving = Joint::afoot(g);
         let pivot = g.pivot;
         let landing = g.land - g.split_step();
-        let active = moving.max(pivot).max(g.ready).max(landing) * (1. - g.split_step());
+        let guard = g.duel.jockey.max(g.duel.shield).max(g.duel.load);
+        let active = moving.max(pivot).max(g.ready).max(landing).max(guard) * (1. - g.split_step());
         let lateral = Joint::sidling(g);
         let retreat = Joint::backing(g);
         let run = Joint::loading(g);
@@ -45,14 +53,18 @@ impl Stride {
                 - 0.22 * g.swivel
                 + 0.12 * g.steer.x * moving;
         let roll = weight * (0.055 + 0.045 * lateral);
-        let shift = Vec3::new(
-            weight * (0.038 - 0.019 * run + 0.045 * lateral)
-                + 0.052 * g.steer.x * active
-                + 0.024 * g.ready * g.signature,
-            0.,
-            -0.045 * g.ready - 0.058 * braking - 0.055 * cutting + 0.024 * g.drive * moving,
-        );
+        let shift = g.duel.shift()
+            + Vec3::new(
+                weight * (0.038 - 0.019 * run + 0.045 * lateral)
+                    + 0.052 * g.steer.x * active
+                    + 0.024 * g.ready * g.signature
+                    - 0.080 * g.setup,
+                0.,
+                -0.045 * g.ready - 0.058 * braking - 0.055 * cutting + 0.024 * g.drive * moving,
+            );
         let compression = 0.072 * lateral
+            + 0.052 * guard
+            + 0.086 * g.duel.load
             + 0.060 * retreat
             + 0.055 * braking
             + 0.030 * g.driving().max(0.) * moving
@@ -123,9 +135,9 @@ impl Target {
         let yaw = side * g.toes
             + Joint::TOE_OUT * lateral
             + (0.48 * g.swivel + 0.32 * g.steer.x) * (0.5 + 0.5 * leg.sin());
-        let foot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch * free);
+        let mut foot = Quat::from_rotation_y(yaw) * Quat::from_rotation_x(pitch * free);
         let stride = reach * Joint::stride_gain(g) * Joint::striding(g, leg);
-        let sole = Vec3::new(
+        let mut sole = Vec3::new(
             across + side * (around + 0.045 * lateral.abs() * lift),
             0.007 + (height + 0.102 * lateral.abs() * lift * lift) * free + around,
             stride * g.course.y
@@ -135,6 +147,36 @@ impl Target {
                 + 0.040 * side * lateral
                 - 0.042 * g.driving() * moving,
         );
+        if g.carrying > 0. {
+            g.dribble.touch(g, side, leg, &mut sole, &mut foot);
+        }
+        if side * g.setup > 0. {
+            let load = g.setup.abs();
+            sole.z -= 0.205 * load;
+            sole.y += 0.24 * load * (1. - load);
+            foot *= Quat::from_rotation_y(side * 0.28 * load);
+        }
+        if g.duel != Default::default() {
+            let duel = g.duel;
+            // Stagger a marker's feet and push off the trailing leg. During
+            // a tackle the reaching boot skims the turf, then folds back.
+            let guard = duel.jockey.max(duel.shield);
+            sole.x += side * 0.054 * guard - 0.102 * duel.crowd.x;
+            sole.z +=
+                side * 0.118 * duel.jockey * (duel.side + 0.38 * g.signature) - 0.08 * duel.crowd.y;
+            if duel.foot * side > 0. {
+                let reach = Vec3::new(side * 0.206, 0.041, 0.57);
+                sole = sole.lerp(reach, duel.extend);
+                sole.y += 0.080 * (duel.load - duel.extend);
+                foot = foot.slerp(
+                    Quat::from_rotation_y(side * 0.51) * Quat::from_rotation_x(-0.15),
+                    duel.extend,
+                );
+            } else if duel.foot * side < 0. {
+                sole = sole.lerp(Vec3::new(side * 0.24, 0.007, -0.13), duel.extend);
+                foot = foot.slerp(Quat::from_rotation_y(side * 0.31), duel.extend);
+            }
+        }
         Self {
             ankle: sole + foot * (Vec3::Y * Physique::SOLE),
             foot,
@@ -150,21 +192,34 @@ impl Target {
         // Heel folds back early, then the knee comes through. The boot
         // lowers on the way forward, before the sole starts pawing back.
         let arc = (PI * (t + 0.15 * (PI * t).sin())).sin().powi(2);
-        let gather = 0.130 + forward * (0.097 + 0.153 * sprint);
-        let walk = ((leg.cos() + 0.78) / 1.78).max(0.).powi(2);
+        let gather = 0.130 + forward * (0.097 + 0.122 * sprint);
+        let (walk, roll) = Self::walk(leg);
         // The heel must clear before it leaves the straight stance path.
         // Leave the last part of the swing for reaching and pawing back.
         let reach =
             (1. - arc).powi(3) * 0.091 * Actors::ease(t / 0.18) * Actors::ease((1. - t) / 0.20);
-        let lift = 0.118 * walk + (gather * arc + reach - 0.118 * walk) * running;
+        let lift = walk + (gather * arc + reach - walk) * running;
         let pitch = (1.11 + 0.22 * sprint) * arc * (1. - Actors::ease((t - 0.37) / 0.38))
             - 0.19 * (PI * Actors::ease((t - 0.51) / 0.49)).sin();
-        let roll = walk * (0.25 - 0.45 * leg.sin());
         let height = lift
             * Actors::ease(g.carry_ground / 0.22)
             * g.course.y.abs()
             * (1. + Joint::KNEE_JITTER * g.jitter.y);
-        (height, (roll + (pitch - roll) * running) * forward)
+        let angle = (roll + (pitch - roll) * running) * forward;
+        (height, angle * Actors::ease(g.carry_ground / 0.22))
+    }
+
+    // Let the trailing heel rise over the front studs, then clear the toe.
+    // At the other end the heel touches first and the sole rolls flat.
+    // Heights use the front and back stud positions in the boot mesh.
+    fn walk(leg: f32) -> (f32, f32) {
+        let phase = (leg + PI).rem_euclid(TAU) - PI;
+        let toe = Actors::ease((phase + 2.25) / 1.16) * Actors::ease((0.42 - phase) / 1.51);
+        let heel = Actors::ease((phase - 0.03) / 1.22) * Actors::ease((2.12 - phase) / 0.87);
+        let pitch = 0.62 * toe - 0.24 * heel;
+        let clear = Actors::ease((phase + 1.51) / 1.22) * Actors::ease((1.82 - phase) / 1.29);
+        let height = 0.127 * (0.62 * toe).sin() + 0.06 * (0.24 * heel).sin() + 0.064 * clear;
+        (height, pitch)
     }
 
     fn limit(&mut self, socket: Vec3) -> f32 {
@@ -228,6 +283,33 @@ mod tests {
     use super::super::Posture;
     use super::*;
     use glam::Vec2;
+
+    #[test]
+    fn a_walking_boot_rolls_off_the_toe_and_returns_heel_first() {
+        let studs = |phase| {
+            let gait = Gait {
+                phase,
+                run: 1. / Actors::SPRINT,
+                course: Vec2::Y,
+                carry_ground: Actors::stride_of(7, 1., Vec2::Y).1,
+                ..Gait::resting()
+            };
+            let boot = Physique::leg_joints(&gait, &Posture::of(&gait), 1.)[2];
+            [-0.06, 0.127].map(|z| boot.transform_point(Vec3::new(0., -Physique::SOLE, z)).y)
+        };
+        let [heel, toe] = studs(-1.55);
+        assert!(
+            toe.abs() < 0.025 && heel > toe + 0.05,
+            "toe-off {heel} {toe}"
+        );
+        assert!(studs(-0.2).iter().all(|h| *h > 0.04));
+        let [heel, toe] = studs(1.48);
+        assert!(
+            heel.abs() < 0.03 && toe > heel + 0.02,
+            "landing {heel} {toe}"
+        );
+        assert!(studs(PI).iter().all(|h| h.abs() < 0.025));
+    }
 
     #[test]
     fn braking_into_a_cut_keeps_the_outside_boot_under_a_reachable_hip() {

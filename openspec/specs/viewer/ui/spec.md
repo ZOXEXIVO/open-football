@@ -12,9 +12,14 @@ The viewer SHALL show a small score panel in the top-left corner of the picture,
 - **WHEN** playback of the recording advances past the timestamp of a goal
 - **THEN** the scoring side's figure on the score panel increments on that frame, and the figure briefly takes on the scoring club's own colour before returning to the panel's neutral ink
 
+#### Scenario: The score changes from one digit to two
+- **WHEN** either side scores its tenth goal
+- **THEN** the two score positions already have room for the new figures and the club names stay in place
+
 #### Scenario: Score panel names both clubs without truncation
 - **WHEN** the viewer is configured with home and away club names of any length
-- **THEN** the score panel displays both names in full, uppercased, without truncating or wrapping them, and the panel grows to fit
+- **THEN** the score panel displays both names in full and in uppercase on one line, with each club's shirt colour at its end of the panel
+- **AND** the panel grows within the available width and fits both names into the space left by the score on smaller screens
 
 #### Scenario: Own goals credit the conceding side
 - **WHEN** a recorded goal is marked as an own goal
@@ -50,8 +55,29 @@ The viewer SHALL display each club's starting eleven and substitutes, grouped un
 - **WHEN** the browser window is too small to show the team sheets at their normal size
 - **THEN** the sheets are scaled down uniformly to fit within the visible picture above the transport bar, never scaled larger than their normal size
 
+### Requirement: Floating surnames in external views
+The viewer SHALL display floating surnames for all visible players on the pitch in external match views, during playback and while paused. First person SHALL hide floating surnames for both teams.
+
+#### Scenario: The camera follows play or a selected player
+- **WHEN** the external camera follows the ball or a selected player
+- **THEN** all eligible surnames remain visible regardless of pointer position or inactivity
+
+#### Scenario: The viewer switches to a player's perspective
+- **WHEN** the viewer enters first person during playback or while paused
+- **THEN** all floating surnames disappear immediately and return on the first frame back in an external view
+
 ### Requirement: Transport bar provides playback controls
 The viewer SHALL provide a bar fixed to the bottom of the picture containing a play/pause control, a scrubbable progress rail, a playback speed control, a mute/unmute control, a camera-reset control, and a running match clock.
+
+#### Scenario: The desktop viewer watches uninterrupted play
+- **WHEN** normal 1× desktop playback continues for three seconds without input, with the pointer away from the bar and no manual camera control
+- **THEN** the bar and its own labels and icons fade together over 0.3 seconds while the on-field surnames remain visible in external views
+- **AND** new input restores the controls immediately without requiring a click to reveal them first
+
+#### Scenario: Controls stay available during interaction
+- **WHEN** playback is paused, the viewer uses another speed, the pointer rests over the bar, the camera is under manual control or the line-up is being shown
+- **THEN** the bar remains visible
+- **AND** once touch input is detected or while diagnostics are active, inactivity alone never hides the bar
 
 #### Scenario: Viewer presses play/pause
 - **WHEN** the viewer clicks or taps the play/pause control
@@ -81,7 +107,12 @@ The transport bar's progress rail SHALL display a distinct marker, positioned by
 - **THEN** that stretch of the rail is covered with a flat grey overlay, and dragging the playhead into it snaps to the nearest edge of a recorded clip instead
 
 ### Requirement: Match clock and loading state are displayed
-The transport bar SHALL show the current match time and half, and the viewer SHALL show a loading notice while the recording has not finished loading, or a "no recording" notice when the match produced no recorded clips.
+The viewer SHALL show the current match time and half in the transport bar while it is visible and move the running clock to the score panel as the bar fades. The viewer SHALL show a loading notice while the recording is loading or a no-recording notice when there are no recorded clips.
+
+#### Scenario: The clock remains readable when the bar fades
+- **WHEN** the transport bar fades out
+- **THEN** the same running time appears beside the score or below it if there is too little horizontal space
+- **AND** restoring the bar returns the clock to it without changing the playhead
 
 #### Scenario: Recording has clips and is still loading
 - **WHEN** the recording is not yet fully loaded and does contain recorded clips

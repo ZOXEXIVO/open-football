@@ -86,30 +86,31 @@ impl LeagueDynamics {
             return;
         }
 
-        let leader_points = table.rows[0].points;
-        let second_points = table.rows[1].points;
+        let leader_points = table.rows[0].effective_points();
+        let second_points = table.rows[1].effective_points();
 
         self.title_race.leader_id = table.rows[0].team_id;
-        self.title_race.gap_to_second = (leader_points - second_points) as i8;
+        self.title_race.gap_to_second = leader_points.saturating_sub(second_points);
         self.title_race.contenders = table
             .rows
             .iter()
             .take(5)
-            .filter(|r| (leader_points - r.points) <= 9)
+            .filter(|r| leader_points.saturating_sub(r.effective_points()) <= 9)
             .map(|r| r.team_id)
             .collect();
     }
 
-    pub fn update_relegation_battle(&mut self, table: &LeagueTable, total_teams: usize) {
-        if total_teams < 4 {
+    pub fn update_relegation_battle(&mut self, table: &LeagueTable, places: usize) {
+        if places == 0 {
+            self.relegation_battle.teams_in_danger.clear();
             return;
         }
 
-        let relegation_zone_start = total_teams - 3;
+        let relegation_zone_start = table.rows.len().saturating_sub(places);
         self.relegation_battle.teams_in_danger = table
             .rows
             .iter()
-            .skip(relegation_zone_start - 2)
+            .skip(relegation_zone_start.saturating_sub(2))
             .map(|r| r.team_id)
             .collect();
     }
@@ -168,7 +169,7 @@ pub struct TeamStreak {
 #[derive(Debug, Clone, Default)]
 pub struct TitleRace {
     pub leader_id: u32,
-    pub gap_to_second: i8,
+    pub gap_to_second: u8,
     pub contenders: Vec<u32>,
 }
 

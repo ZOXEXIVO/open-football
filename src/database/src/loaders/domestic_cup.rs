@@ -1,5 +1,11 @@
 use serde::Deserialize;
 
+/// Base for generated domestic-cup league ids: `BASE + country_id`. Country
+/// ids top out in the low thousands, so the cup band is `800_000_005 ..=
+/// 800_002_000` — clear of every real league id (which are either small or
+/// in the ~2.0e9 Russian range) and of the continental cups (900_000_001+).
+pub(crate) const DOMESTIC_CUP_ID_BASE: u32 = 800_000_000;
+
 /// A configured domestic club cup (FA Cup, Copa del Rey, Coppa Italia, …).
 ///
 /// Sourced from the compiler's top-level `domestic_cups` array and matched

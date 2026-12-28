@@ -1,147 +1,50 @@
-//! **The penalty shootout** — a discrete resolver, not a tick loop. It
-//! runs after `play_inner` has exhausted every playing state and the tie
-//! still needs breaking, which is why it sits with the lifecycle rather
-//! than with the tick.
+//! The same eligible players and kick sequence govern both engines.
+//! Side indices stay in fixture order even when the visitors kick first.
 
+use crate::r#match::MatchRng;
 use crate::r#match::engine::engine::*;
+use crate::r#match::engine::officiating::restart_plan::RestartDuty;
+use crate::r#match::engine::result::KickOutcome;
 use crate::r#match::engine::set_pieces::SetPieces;
-use std::cmp::Ordering;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
-    // ───────────────────────────────────────────────────────────────────────
-    // Penalty shootout — discrete resolver, not tick-based
-    // ───────────────────────────────────────────────────────────────────────
-
     pub(crate) fn run_penalty_shootout(field: &mut MatchField, context: &mut MatchContext) {
-        let mut shootout = Shootout::new(
-            field,
-            context.field_home_team_id,
-            context.field_away_team_id,
-        );
-        shootout.best_of_five(context);
-        shootout.sudden_death(context);
-        context.score.home_shootout = shootout.home_score;
-        context.score.away_shootout = shootout.away_score;
-    }
-}
-
-/// One shootout in progress: the takers, the keepers, the rotation and the
-/// running score. The phases below are the two laws of the format — five
-/// pairs, then sudden death — and nothing else.
-struct Shootout<'a> {
-    field: &'a MatchField,
-    home_id: u32,
-    away_id: u32,
-    home_takers: Vec<u32>,
-    away_takers: Vec<u32>,
-    home_keeper: Option<u32>,
-    away_keeper: Option<u32>,
-    home_idx: usize,
-    away_idx: usize,
-    home_score: u8,
-    away_score: u8,
-}
-
-impl<'a> Shootout<'a> {
-    fn new(field: &'a MatchField, home_id: u32, away_id: u32) -> Self {
-        let home_takers = Self::takers_for(field, home_id);
-        let away_takers = Self::takers_for(field, away_id);
-        let home_keeper = Self::keeper_for(field, home_id);
-        let away_keeper = Self::keeper_for(field, away_id);
-        Shootout {
-            field,
-            home_id,
-            away_id,
-            home_takers,
-            away_takers,
-            home_keeper,
-            away_keeper,
-            home_idx: 0,
-            away_idx: 0,
-            home_score: 0,
-            away_score: 0,
-        }
-    }
-
-    /// Sort available outfield takers by penalty skill + composure.
-    /// Sent-off players (and the keeper) can't take kicks. Reuses the
-    /// shared `score_penalty_taker` helper so taker selection here
-    /// and in-play penalty taker selection use the same ranking
-    /// formula (penalty_taking, finishing, composure, pressure,
-    /// technique, confidence).
-    fn takers_for(field: &MatchField, team_id: u32) -> Vec<u32> {
-        let mut candidates: Vec<(u32, f32)> = field
-            .players
-            .iter()
-            .filter(|p| p.team_id == team_id && !p.off_pitch)
-            .filter(|p| {
-                p.tactical_position.current_position.position_group()
-                    != PlayerFieldPositionGroup::Goalkeeper
-            })
-            .map(|p| {
-                let t = &p.skills.technical;
-                let m = &p.skills.mental;
-                let pressure = p.attributes.pressure;
-                let score = SetPieces::score_penalty_taker(
-                    t.penalty_taking,
-                    t.finishing,
-                    m.composure,
-                    pressure,
-                    t.technique,
-                    0.0,
-                );
-                (p.id, score)
-            })
-            .collect();
-        candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
-        candidates.into_iter().take(11).map(|(id, _)| id).collect()
-    }
-
-    /// Active keeper per team — prefer the nominated GK. If sent off
-    /// without a replacement (used all subs), pick the outfielder with
-    /// the best innate goalkeeping ability. Real football: an outfield
-    /// player has to go in goal — their save probability is poor but
-    /// non-zero.
-    fn keeper_for(field: &MatchField, team_id: u32) -> Option<u32> {
-        // First: an actual goalkeeper still on the field.
-        let gk = field.players.iter().find(|p| {
-            p.team_id == team_id
-                && !p.off_pitch
-                && p.tactical_position.current_position.position_group()
-                    == PlayerFieldPositionGroup::Goalkeeper
+        let sides = [field.home_team_id, field.away_team_id].map(|team| {
+            let priority = field.penalty_takers[usize::from(team != field.home_team_id)];
+            ShootoutSide::from_players(
+                team,
+                priority,
+                field
+                    .players
+                    .iter()
+                    .filter(|p| p.team_id == team && !p.off_pitch)
+                    .map(|p| (p, p.tactical_position.current_position.is_goalkeeper())),
+            )
         });
-        if let Some(p) = gk {
-            return Some(p.id);
-        }
-        // Fallback: outfielder with the best goalkeeping composite.
-        // Most outfielders have near-zero reflexes/handling so this
-        // typically yields a 5-15% save rate, not the ~0% that a
-        // missing GK would imply.
-        field
-            .players
-            .iter()
-            .filter(|p| p.team_id == team_id && !p.off_pitch)
-            .max_by(|a, b| {
-                let sa = a.skills.goalkeeping.reflexes * 0.4
-                    + a.skills.goalkeeping.handling * 0.3
-                    + a.skills.goalkeeping.one_on_ones * 0.3;
-                let sb = b.skills.goalkeeping.reflexes * 0.4
-                    + b.skills.goalkeeping.handling * 0.3
-                    + b.skills.goalkeeping.one_on_ones * 0.3;
-                sa.partial_cmp(&sb).unwrap_or(Ordering::Equal)
-            })
-            .map(|p| p.id)
+        let (home, away, kicks) = Shootout::play(sides, &context.rng);
+        context.score.home_shootout = home;
+        context.score.away_shootout = away;
+        context.penalty_shootout_kicks = kicks;
     }
+}
 
-    /// Per-kick taker score (0..1). Routes through the shared set-piece
-    /// helper so the shootout uses the same skill weighting as in-play
-    /// penalties.
-    fn taker_score_of(field: &MatchField, id: u32) -> f32 {
-        if let Some(p) = field.players.iter().find(|p| p.id == id) {
-            let t = &p.skills.technical;
-            let m = &p.skills.mental;
-            let pressure = p.attributes.pressure;
-            SetPieces::score_penalty_taker(
+#[derive(Clone, Copy)]
+struct Kicker {
+    id: u32,
+    taking: f32,
+    keeping: f32,
+    keeper: bool,
+}
+
+impl Kicker {
+    fn new(p: &MatchPlayer, keeper: bool) -> Self {
+        let t = &p.skills.technical;
+        let m = &p.skills.mental;
+        let g = &p.skills.goalkeeping;
+        let pressure = p.attributes.pressure;
+        Self {
+            id: p.id,
+            taking: SetPieces::score_penalty_taker(
                 t.penalty_taking,
                 t.finishing,
                 m.composure,
@@ -149,204 +52,208 @@ impl<'a> Shootout<'a> {
                 t.technique,
                 0.0,
             )
-            .clamp(0.05, 1.0)
-        } else {
-            0.5
+            .clamp(0.05, 1.0),
+            keeping: SetPieces::score_keeper_save(
+                g.reflexes,
+                p.skills.physical.agility,
+                g.handling,
+                m.anticipation,
+                pressure,
+                m.concentration,
+            )
+            .clamp(0.05, 1.0),
+            keeper,
         }
     }
+}
 
-    /// Per-kick keeper score (0..1). None means no keeper → score
-    /// collapses to a small baseline so an outfielder in goal still
-    /// has a non-zero save floor (set_pieces clamp 0.58–0.90 won't
-    /// drop conversion below 0.58 either way).
-    fn keeper_score_of(field: &MatchField, id: Option<u32>) -> f32 {
-        match id {
-            Some(gk_id) => {
-                if let Some(p) = field.players.iter().find(|p| p.id == gk_id) {
-                    let g = &p.skills.goalkeeping;
-                    let m = &p.skills.mental;
-                    let pressure = p.attributes.pressure;
-                    SetPieces::score_keeper_save(
-                        g.reflexes,
-                        p.skills.physical.agility,
-                        g.handling,
-                        m.anticipation,
-                        pressure,
-                        m.concentration,
-                    )
-                    .clamp(0.05, 1.0)
-                } else {
-                    0.5
-                }
-            }
-            None => 0.05,
-        }
-    }
+pub(super) struct ShootoutSide {
+    team: u32,
+    order: Vec<Kicker>,
+}
 
-    /// Round-pressure model: best-of-5 ramps 0.04 per round (round 1
-    /// = 0.04, round 5 = 0.20); sudden death sits at 0.65. Combined
-    /// with the 0.35 base this stays inside the [0,1] band that
-    /// `penalty_conversion_prob` expects.
-    fn round_pressure(round_idx: u8, sudden_death: bool) -> f32 {
-        if sudden_death {
-            0.65
-        } else {
-            (round_idx as f32) * 0.04
-        }
-    }
-
-    /// Per-kick scoring probability. The roll itself happens at the call
-    /// site via `context.rng` so this can borrow `field` immutably without
-    /// also needing `&mut context`.
-    fn kick_prob(
-        &self,
-        taker_id: u32,
-        gk_id: Option<u32>,
-        round_idx: u8,
-        sudden_death: bool,
-    ) -> f32 {
-        let taker = Self::taker_score_of(self.field, taker_id);
-        let keeper = Self::keeper_score_of(self.field, gk_id);
-        let pressure = (0.35 + Self::round_pressure(round_idx, sudden_death)).clamp(0.0, 1.0);
-        SetPieces::penalty_conversion_prob(taker, keeper, pressure, true)
-    }
-
-    fn next_home_taker(&mut self) -> Option<u32> {
-        if self.home_takers.is_empty() {
-            return None;
-        }
-        let id = self.home_takers[self.home_idx % self.home_takers.len()];
-        self.home_idx += 1;
-        Some(id)
-    }
-
-    fn next_away_taker(&mut self) -> Option<u32> {
-        if self.away_takers.is_empty() {
-            return None;
-        }
-        let id = self.away_takers[self.away_idx % self.away_takers.len()];
-        self.away_idx += 1;
-        Some(id)
-    }
-
-    fn record_kick(
-        &self,
-        context: &mut MatchContext,
-        team_id: u32,
-        taker_id: u32,
-        goalkeeper_id: Option<u32>,
-        round: u8,
-        scored: bool,
-        sudden_death: bool,
-    ) {
-        context.penalty_shootout_kicks.push(PenaltyShootoutKick {
-            team_id,
-            taker_id,
-            goalkeeper_id,
-            round,
-            scored,
-            sudden_death,
+impl ShootoutSide {
+    pub(super) fn from_players<'a>(
+        team: u32,
+        priority: Option<u32>,
+        eligible: impl Iterator<Item = (&'a MatchPlayer, bool)>,
+    ) -> Self {
+        let mut ranked: Vec<_> = eligible
+            .map(|(p, keeper)| {
+                (
+                    p.restarts.priority(RestartDuty::Penalty),
+                    Kicker::new(p, keeper),
+                )
+            })
+            .collect();
+        ranked.sort_by(|(ai, a), (bi, b)| {
+            (Some(b.id) == priority)
+                .cmp(&(Some(a.id) == priority))
+                .then(ai.cmp(bi))
+                .then_with(|| b.taking.total_cmp(&a.taking))
+                .then_with(|| a.id.cmp(&b.id))
         });
-    }
-
-    /// Best-of-five phase, with the early termination the laws allow.
-    fn best_of_five(&mut self, context: &mut MatchContext) {
-        for round in 0..5u8 {
-            let home_remaining_kicks = 5 - round;
-            let away_remaining_kicks = 5 - round;
-
-            // Home kick.
-            if let Some(id) = self.next_home_taker() {
-                let p = self.kick_prob(id, self.away_keeper, round + 1, false);
-                let scored = context.rng.bernoulli(p);
-                self.record_kick(
-                    context,
-                    self.home_id,
-                    id,
-                    self.away_keeper,
-                    round + 1,
-                    scored,
-                    false,
-                );
-                if scored {
-                    self.home_score += 1;
-                }
-            }
-            // Early termination — if one side can no longer catch up, stop.
-            if (self.home_score as i32 - self.away_score as i32).abs()
-                > (home_remaining_kicks as i32 - 1).max(0) + away_remaining_kicks as i32
-            {
-                break;
-            }
-
-            // Away kick.
-            if let Some(id) = self.next_away_taker() {
-                let p = self.kick_prob(id, self.home_keeper, round + 1, false);
-                let scored = context.rng.bernoulli(p);
-                self.record_kick(
-                    context,
-                    self.away_id,
-                    id,
-                    self.home_keeper,
-                    round + 1,
-                    scored,
-                    false,
-                );
-                if scored {
-                    self.away_score += 1;
-                }
-            }
-            if (self.home_score as i32 - self.away_score as i32).abs()
-                > (home_remaining_kicks as i32 - 1).max(0)
-                    + (away_remaining_kicks as i32 - 1).max(0)
-            {
-                break;
-            }
+        Self {
+            team,
+            order: ranked.into_iter().map(|(_, k)| k).collect(),
         }
     }
 
-    /// Sudden death: one pair at a time until a decisive difference.
-    /// Hard cap at 30 rounds so we never loop indefinitely on bad data.
-    fn sudden_death(&mut self, context: &mut MatchContext) {
-        let mut sudden_rounds = 0u8;
-        while self.home_score == self.away_score && sudden_rounds < 30 {
-            sudden_rounds += 1;
-            let h = self.next_home_taker();
-            let a = self.next_away_taker();
-            if h.is_none() || a.is_none() {
-                break; // Shouldn't happen — takers wrap — but guard anyway.
+    fn keeper(&self) -> Option<Kicker> {
+        self.order.iter().copied().max_by(|a, b| {
+            a.keeper
+                .cmp(&b.keeper)
+                .then_with(|| a.keeping.total_cmp(&b.keeping))
+        })
+    }
+
+    fn reduce_to(&mut self, n: usize) {
+        let keeper = self.keeper().map(|p| p.id);
+        while self.order.len() > n {
+            let index = self
+                .order
+                .iter()
+                .rposition(|p| Some(p.id) != keeper)
+                .unwrap_or(0);
+            self.order.remove(index);
+        }
+    }
+}
+
+pub(super) struct Shootout;
+
+impl Shootout {
+    pub(super) fn play(
+        sides: [ShootoutSide; 2],
+        rng: &MatchRng,
+    ) -> (u8, u8, Vec<PenaltyShootoutKick>) {
+        let toss = usize::from(rng.bernoulli(0.5));
+        let take_first = rng.bernoulli(0.5);
+        let first = if take_first { toss } else { 1 - toss };
+        Self::contest(sides, first, |taker, keeper, round| {
+            let pressure = if round > 5 {
+                1.0
+            } else {
+                0.35 + f32::from(round) * 0.04
+            };
+            let probability =
+                SetPieces::penalty_conversion_prob(taker.taking, keeper.keeping, pressure, true);
+            if rng.bernoulli(probability) {
+                KickOutcome::Goal
+            } else if rng.bernoulli(0.5 + 0.3 * keeper.keeping) {
+                KickOutcome::Saved
+            } else if rng.bernoulli(0.25) {
+                KickOutcome::Woodwork
+            } else {
+                KickOutcome::Wide
             }
-            let home_taker = h.unwrap();
-            let away_taker = a.unwrap();
-            let round = 5 + sudden_rounds;
-            let p_home = self.kick_prob(home_taker, self.away_keeper, round, true);
-            let home_scored = context.rng.bernoulli(p_home);
-            self.record_kick(
-                context,
-                self.home_id,
-                home_taker,
-                self.away_keeper,
-                round,
-                home_scored,
-                true,
-            );
-            if home_scored {
-                self.home_score += 1;
+        })
+    }
+
+    fn contest(
+        mut sides: [ShootoutSide; 2],
+        first: usize,
+        mut attempt: impl FnMut(Kicker, Kicker, u8) -> KickOutcome,
+    ) -> (u8, u8, Vec<PenaltyShootoutKick>) {
+        let size = sides[0].order.len().min(sides[1].order.len());
+        if size == 0 {
+            return (0, 0, Vec::new());
+        }
+        for side in &mut sides {
+            side.reduce_to(size);
+        }
+        let keepers = sides
+            .each_ref()
+            .map(|side| side.keeper().expect("nonempty pool"));
+        let mut score = [0u8; 2];
+        let mut kicks = Vec::with_capacity(10);
+        let mut remaining = [5u8; 2];
+        for round in 1..=u8::MAX {
+            for i in [first, 1 - first] {
+                let taker = sides[i].order[usize::from(round - 1) % size];
+                let keeper = keepers[1 - i];
+                let outcome = attempt(taker, keeper, round);
+                let scored = outcome == KickOutcome::Goal;
+                kicks.push(PenaltyShootoutKick {
+                    team_id: sides[i].team,
+                    taker_id: taker.id,
+                    goalkeeper_id: Some(keeper.id),
+                    round,
+                    scored,
+                    outcome: Some(outcome),
+                    sudden_death: round > 5,
+                });
+                score[i] += u8::from(scored);
+                remaining[i] = remaining[i].saturating_sub(1);
+                if round <= 5
+                    && (score[0] > score[1] + remaining[1] || score[1] > score[0] + remaining[0])
+                {
+                    return (score[0], score[1], kicks);
+                }
             }
-            let p_away = self.kick_prob(away_taker, self.home_keeper, round, true);
-            let away_scored = context.rng.bernoulli(p_away);
-            self.record_kick(
-                context,
-                self.away_id,
-                away_taker,
-                self.home_keeper,
-                round,
-                away_scored,
-                true,
-            );
-            if away_scored {
-                self.away_score += 1;
+            if round >= 5 && score[0] != score[1] {
+                break;
             }
+        }
+        (score[0], score[1], kicks)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    fn side(team: u32, size: u32) -> ShootoutSide {
+        let order = (1..=size)
+            .map(|id| Kicker {
+                id: team * 100 + id,
+                taking: 0.5,
+                keeping: 0.5,
+                keeper: id == size,
+            })
+            .collect();
+        ShootoutSide { team, order }
+    }
+
+    #[test]
+    fn contest_ends_as_soon_as_the_loser_cannot_draw_level() {
+        for script in ["101010", "0101110", "111111111110"] {
+            let mut kicks = script.bytes();
+            let (_, _, record) = Shootout::contest([side(1, 11), side(2, 11)], 0, |_, _, _| {
+                if kicks.next().expect("too many attempts") == b'1' {
+                    KickOutcome::Goal
+                } else {
+                    KickOutcome::Saved
+                }
+            });
+            assert_eq!(record.len(), script.len());
+        }
+    }
+
+    #[test]
+    fn visitors_first_keep_the_keeper_and_exhaust_each_equalised_pool() {
+        let (home, away, record) =
+            Shootout::contest([side(1, 11), side(2, 10)], 1, |taker, _, round| {
+                if round == 11 && taker.id < 200 {
+                    KickOutcome::Wide
+                } else {
+                    KickOutcome::Goal
+                }
+            });
+        assert_eq!((home, away, record.len()), (10, 11, 22));
+        assert_eq!(record[0].team_id, 2);
+        for (i, keeper) in [210, 111].into_iter().enumerate() {
+            let ids: BTreeSet<_> = record
+                .iter()
+                .skip(i)
+                .step_by(2)
+                .take(10)
+                .map(|k| k.taker_id)
+                .collect();
+            assert_eq!(ids.len(), 10);
+            assert!(ids.contains(&keeper));
+            assert_eq!(record[i].taker_id, record[20 + i].taker_id);
         }
     }
 }

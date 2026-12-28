@@ -1,6 +1,7 @@
 //! Freeze the profile, then run the ordinary calendar. Unlike prescribed
 //! repetitions this includes what the squad actually gives each player.
 mod keepers;
+mod profiles;
 
 use super::milestones::Judgement;
 use super::*;
@@ -33,7 +34,7 @@ struct Profile {
 
 #[test]
 fn the_revised_winger_reserves_his_own_unfocused_profile_once() {
-    let input: Profile = from_str(include_str!("raipan.json")).unwrap();
+    let input: Profile = from_str(profiles::RAIPAN).unwrap();
     let mut p = input.build();
     let start = p.skills_to_array();
     assert_eq!((input.score, input.potential), (90, 123));
@@ -441,7 +442,7 @@ impl Fixtures {
     }
 
     fn example(id: u32) -> Player {
-        include_str!("balance.jsonl")
+        profiles::BALANCE
             .lines()
             .map(|s| from_str::<Profile>(s).unwrap())
             .find(|p| p.id == id)
@@ -825,7 +826,7 @@ fn comparisons_keep_the_opening_set() {
 fn reported_profiles_draw_once_with_the_opening_history() {
     use SkillKey::*;
     let _seed = RandomEngine::hold_seed_for_test(17);
-    for line in include_str!("reported.jsonl").lines() {
+    for line in profiles::REPORTED.lines() {
         let input: Profile = from_str(line).unwrap();
         let mut player = input.build();
         let skills = player.skills_to_array();
@@ -884,7 +885,7 @@ fn reported_profiles_draw_once_with_the_opening_history() {
 fn reported_starters_earn_their_improvements() {
     use SkillKey::*;
     let _seed = RandomEngine::hold_seed_for_test(17);
-    for line in include_str!("reported.jsonl").lines() {
+    for line in profiles::REPORTED.lines() {
         let input: Profile = from_str(line).unwrap();
         let careers = input.careers(None);
         let row = careers
@@ -911,7 +912,7 @@ fn reported_starters_earn_their_improvements() {
 fn the_revised_winger_learns_movement_without_losing_his_speciality() {
     use SkillKey::*;
     let _seed = RandomEngine::hold_seed_for_test(17);
-    let input: Profile = from_str(include_str!("raipan.json")).unwrap();
+    let input: Profile = from_str(profiles::RAIPAN).unwrap();
     let rows = input.careers(None);
     let at_four = |role| rows.iter().find(|r| r.year == 4 && r.role == role).unwrap();
     let starter = at_four(Role::Starter);

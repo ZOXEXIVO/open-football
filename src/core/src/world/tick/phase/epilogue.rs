@@ -1,5 +1,5 @@
 use crate::config::SimulatorConfig;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 
 /// Settling the world back down once every match this tick has been
@@ -15,7 +15,7 @@ impl Epilogue {
         // AFTER all matches, continent and global alike — a tournament
         // final on the release date should be played before the squad's
         // flags are cleared.
-        let phase = PerformanceProfiler::phase_scope("E1_national_release", 0);
+        let phase = SimulationProfiler::phase_scope("Release national team players", 0);
         data.process_world_national_team_release();
         drop(phase);
 
@@ -30,20 +30,20 @@ impl Epilogue {
         // deliberate one-tick latency, not same-tick global matching. His
         // own country released and could re-sign him within this tick's
         // matchday pass, which clears expired contracts inline.
-        let phase = PerformanceProfiler::phase_scope("E2_sweep_released", 0);
+        let phase = SimulationProfiler::phase_scope("Move released players to free agency", 0);
         data.sweep_released_to_free_agents();
         drop(phase);
 
         // Whatever moved today — transfers, releases, squad rebalances,
         // graduations, staff turnover — only the rosters that changed are
         // walked again.
-        let phase = PerformanceProfiler::phase_scope("E3_reconcile_indexes", 0);
+        let phase = SimulationProfiler::phase_scope("Reconcile world indexes", 0);
         data.reconcile_indexes();
         drop(phase);
 
         // Catches players created today — youth intake, regens, new clubs
         // — within one tick.
-        let phase = PerformanceProfiler::phase_scope("E4_seed_histories", 0);
+        let phase = SimulationProfiler::phase_scope("Fill missing player histories", 0);
         data.seed_missing_player_histories();
         data.seed_missing_player_assurance();
         data.seed_missing_player_anchors();
@@ -51,7 +51,7 @@ impl Epilogue {
 
         // Cadence lives on the config (default: first of every month).
         // Cheap — a BTreeMap range walk over evicted dates only.
-        let _phase = PerformanceProfiler::phase_scope("E5_match_store_trim", 0);
+        let _phase = SimulationProfiler::phase_scope("Trim stored matches", 0);
         if config.is_trim_day(today) {
             data.match_store.trim(today);
         }

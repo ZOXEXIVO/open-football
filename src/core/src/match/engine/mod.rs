@@ -22,7 +22,7 @@ mod tests;
 // by their own paths; nothing is re-exported by accident.
 
 // ball/ — the ball model's root.
-pub(crate) use ball::{Ball, MAX_OWNER_TRACK_DISTANCE, OffsideLine, OffsideSnapshot, ShotTarget};
+pub(crate) use ball::{Ball, MAX_OWNER_TRACK_DISTANCE, OffsideSnapshot, ShotTarget};
 pub use ball::{GoalOrigin, PassOriginRestart};
 
 // engine/ — the simulation entry point and its standalone value types.

@@ -1,5 +1,6 @@
+use crate::PlayerValueCalculator;
 use crate::club::board::{ClubVision, FinancialStance, SigningPreference, VisionYouthFocus};
-use crate::club::staff::perception::PotentialEstimator;
+use crate::club::staff::perception::{AbilityEstimator, PotentialEstimator};
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::offer::{
     PersonalTermsOffer, PromisedSquadStatus, TransferClause, TransferOffer,
@@ -8,7 +9,6 @@ use crate::transfers::pipeline::{
     TransferApproach, TransferNeedPriority, TransferNeedReason, TransferRequest,
 };
 use crate::transfers::scouting::recruitment::BoardRecruitmentDossier;
-use crate::transfers::value::PlayerValuationCalculator;
 use crate::transfers::value::wage::BuyerLevelWage;
 use crate::utils::FormattingUtils;
 use crate::{
@@ -311,6 +311,8 @@ impl ClubTransferStrategy {
             // Loans carry no contract length on this side; the
             // negotiation layer fills loan-specific clauses.
             1
+        } else if player.registration_age(ctx.date) < 18 {
+            3
         } else if age < 24 {
             5
         } else if age < 28 {
@@ -340,19 +342,7 @@ impl ClubTransferStrategy {
         offer
     }
 
-    /// The number on the table, before any clause shapes how it is paid.
-    ///
-    /// Anchor on the asking price blended with the club's own valuation, move
-    /// the anchor for everything that changes the seller's leverage or the
-    /// buyer's urgency, then cap it — against what the club thinks the player
-    /// is worth, against what a loan fee may ever be, and against the budget.
-    fn anchor_fee(
-        &self,
-        player: &Player,
-        asking_price: &CurrencyValue,
-        ctx: &TransferStrategyContext,
-        max_budget: f64,
-    ) -> f64 {
+    fn valuation(&self, player: &Player, ctx: &TransferStrategyContext) -> CurrencyValue {
         // Valuation anchored on the buying club's real league/club
         // reputation. `valuation_reputation` is the club's market-value
         // score; the league side prefers the live context when present.
@@ -366,12 +356,39 @@ impl ClubTransferStrategy {
         } else {
             club_rep_for_value
         };
-        let player_value = PlayerValuationCalculator::calculate_value(
-            player,
-            ctx.date,
-            league_rep_for_value,
-            club_rep_for_value,
-        );
+        let estimate = match ctx.scout_assessed_ability {
+            Some(level) => PlayerValueCalculator::assessed_estimate(
+                player,
+                ctx.date,
+                ctx.price_level,
+                league_rep_for_value,
+                club_rep_for_value,
+                Some((
+                    f32::from(level),
+                    ctx.scout_assessed_potential.unwrap_or_default(),
+                )),
+            ),
+            None => PlayerValueCalculator::scouting_estimate(
+                player,
+                ctx.date,
+                ctx.price_level,
+                league_rep_for_value,
+                club_rep_for_value,
+                AbilityEstimator::on(player, ctx.date),
+            ),
+        };
+        CurrencyValue::new(estimate, Currency::Usd)
+    }
+
+    /// Blend the asking price with the value of the work the club is buying.
+    fn anchor_fee(
+        &self,
+        player: &Player,
+        asking_price: &CurrencyValue,
+        ctx: &TransferStrategyContext,
+        max_budget: f64,
+    ) -> f64 {
+        let player_value = self.valuation(player, ctx);
 
         let aggression = self.negotiation.buying_aggressiveness as f64;
         let fee_discipline = self.negotiation.fee_discipline as f64;
@@ -507,7 +524,7 @@ impl ClubTransferStrategy {
         // ceiling otherwise.
         let assessed_ability =
             ctx.scout_assessed_ability
-                .unwrap_or(player.player_attributes.current_ability) as i16;
+                .unwrap_or_else(|| AbilityEstimator::level_on(player, ctx.date)) as i16;
         let assessed_potential = ctx
             .scout_assessed_potential
             .map(|p| p as i16)
@@ -747,8 +764,7 @@ pub struct PersonalTermsPackager;
 
 impl PersonalTermsPackager {
     fn is_star(player: &Player) -> bool {
-        player.player_attributes.current_ability >= 150
-            || player.player_attributes.world_reputation >= 6000
+        player.player_attributes.world_reputation >= 6000
     }
 
     pub(crate) fn commission(
@@ -772,7 +788,9 @@ impl PersonalTermsPackager {
         age: u8,
         transfer_fee: f64,
     ) -> PersonalTermsOffer {
-        let ca = player.player_attributes.current_ability;
+        let ca = ctx
+            .scout_assessed_ability
+            .unwrap_or_else(|| AbilityEstimator::level_on(player, ctx.date));
         let star = Self::is_star(player);
         // Prospect framing reads the scouts' belief (or the observable
         // ceiling), never the hidden biological PA.
@@ -806,6 +824,7 @@ impl PersonalTermsPackager {
             ctx.buyer_reputation_score,
             ctx.league_reputation,
             role_promise,
+            ca,
         );
         // The club's own philosophy still bites — on that figure, not on a
         // parallel one.

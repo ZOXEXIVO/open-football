@@ -43,6 +43,7 @@ pub struct PlayoffGetTemplate {
     pub active_tab: &'static str,
     /// True once the bracket has resolved to a single champion.
     pub is_decided: bool,
+    pub outcome_label: &'static str,
     pub champion_name: String,
     pub champion_slug: String,
     pub entrants: usize,
@@ -229,6 +230,11 @@ impl<'a> PlayoffGetPage<'a> {
             playoff_slug: self.playoff.league.slug.clone(),
             active_tab: "bracket",
             is_decided: summary.is_decided,
+            outcome_label: if self.playoff.champion().is_some() {
+                "champion"
+            } else {
+                "winner"
+            },
             champion_name: summary.champion_name,
             champion_slug: summary.champion_slug,
             entrants: summary.entrants,
@@ -543,7 +549,7 @@ struct PlayoffSummary {
 
 impl PlayoffSummary {
     fn of(page: &PlayoffGetPage<'_>) -> PlayoffSummary {
-        let champion_id = page.playoff.champion();
+        let champion_id = page.playoff.winner();
         let is_decided = champion_id.is_some();
         let (champion_name, champion_slug) =
             champion_id.map(|id| page.team_info(id)).unwrap_or_default();

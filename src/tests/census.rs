@@ -1,4 +1,4 @@
-use simulator_core::utils::PerformanceProfiler;
+use simulator_core::utils::SimulationProfiler;
 use std::cmp::Reverse;
 use std::env::var;
 use std::thread::available_parallelism;
@@ -621,7 +621,7 @@ async fn shipped_world_selection_census() {
         }
     }
     let elapsed = start.elapsed().as_secs_f64();
-    PerformanceProfiler::report("shipped-world census");
+    SimulationProfiler::report("shipped-world census");
     println!(
         "seed=17 workers={workers} days={days} cases={matches} seconds_per_day={:.3} cases_per_second={:.2} goals={goals:?} draws={draws} goalless={goalless} sheets={} eligible={}",
         elapsed / f64::from(days),

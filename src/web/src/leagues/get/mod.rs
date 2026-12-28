@@ -134,6 +134,7 @@ pub struct StandingsLegendItem {
 enum StandingsZone {
     Continental(usize),
     Promotion,
+    Playoff,
     Relegation,
 }
 
@@ -143,6 +144,9 @@ enum StandingsZone {
 struct StandingsZones {
     continental: Vec<QualificationBand>,
     promoted: usize,
+    promotion_race: usize,
+    survival_race: usize,
+    winner: Option<u32>,
     relegated: usize,
 }
 
@@ -160,6 +164,11 @@ impl StandingsZones {
         if index >= rows.saturating_sub(self.relegated) {
             return Some(StandingsZone::Relegation);
         }
+        if index >= rows.saturating_sub(self.relegated + self.survival_race)
+            || (self.promoted..self.promoted + self.promotion_race).contains(&index)
+        {
+            return Some(StandingsZone::Playoff);
+        }
         if let Some(i) = self.continental.iter().position(|b| b.contains(index)) {
             return Some(StandingsZone::Continental(i));
         }
@@ -170,6 +179,7 @@ impl StandingsZones {
         match zone {
             StandingsZone::Continental(i) => Self::tier_class(&self.continental[i].tier),
             StandingsZone::Promotion => "pro",
+            StandingsZone::Playoff => "uel",
             StandingsZone::Relegation => "rel",
         }
     }
@@ -180,7 +190,12 @@ impl StandingsZones {
         let count = rows.len();
         let mut seen: Vec<StandingsZone> = Vec::new();
         for (index, row) in rows.iter_mut().enumerate() {
-            if let Some(zone) = self.zone(index, count) {
+            let place = if self.winner == Some(row.id) {
+                Some(StandingsZone::Promotion)
+            } else {
+                self.zone(index, count)
+            };
+            if let Some(zone) = place {
                 row.zone = self.zone_class(zone);
                 if !seen.contains(&zone) {
                     seen.push(zone);
@@ -195,6 +210,7 @@ impl StandingsZones {
                         i18n.t(self.continental[i].tier.as_i18n_key()).to_string()
                     }
                     StandingsZone::Promotion => i18n.t("promotion").to_string(),
+                    StandingsZone::Playoff => i18n.t("playoffs").to_string(),
                     StandingsZone::Relegation => i18n.t("relegation").to_string(),
                 },
             })
@@ -203,6 +219,7 @@ impl StandingsZones {
 }
 
 pub struct LeagueTableRow {
+    id: u32,
     pub zone: &'static str,
     pub team_name: String,
     pub team_slug: String,
@@ -292,18 +309,18 @@ impl<'a> LeagueGetPage<'a> {
         // annual aggregate across every zone of the competition — the same
         // aggregate the relegation pipeline reads.
         let split_season = self.league.settings.split_season;
-        let legend = StandingsZones {
-            continental,
-            promoted: ladder.promoted_from_table(self.league),
-            relegated: ladder.relegated_from_table(self.league),
-        }
-        .apply(&mut table_rows, &self.i18n);
+        let legend = self
+            .places(&ladder, continental)
+            .apply(&mut table_rows, &self.i18n);
 
         let (tournament_label, mut annual_table_rows) = self.split_season_rows(split_season);
 
         let annual_legend = StandingsZones {
             continental: Vec::new(),
             promoted: 0,
+            promotion_race: 0,
+            survival_race: 0,
+            winner: None,
             relegated: ladder.relegated_from_annual(self.league),
         }
         .apply(&mut annual_table_rows, &self.i18n);
@@ -352,6 +369,64 @@ impl<'a> LeagueGetPage<'a> {
             lang: self.lang,
             i18n: self.i18n,
         }
+    }
+
+    fn places(
+        &self,
+        ladder: &LeagueLadder<'_>,
+        continental: Vec<QualificationBand>,
+    ) -> StandingsZones {
+        use core::league::PlayoffPurpose;
+        let up = ladder.promotions(self.league);
+        let down = ladder.relegations(self.league);
+        let mut places = StandingsZones {
+            continental,
+            promoted: up.automatic,
+            relegated: if self.league.settings.split_season {
+                0
+            } else {
+                down.automatic
+            },
+            promotion_race: if up.contested > 0 {
+                up.contested.max(self.league.playoff_entrants.into())
+            } else {
+                0
+            },
+            survival_race: if self.league.settings.split_season {
+                0
+            } else {
+                down.contested
+            },
+            winner: None,
+        };
+        for playoff in self
+            .country
+            .playoffs
+            .iter()
+            .filter(|p| p.group_league_ids.contains(&self.league.id))
+        {
+            match playoff.purpose {
+                PlayoffPurpose::Promotion { .. } if up.contested > 0 => {
+                    places.winner = playoff.winner();
+                    if places.winner.is_some() {
+                        places.promotion_race = 0;
+                    }
+                }
+                PlayoffPurpose::Survival { .. } if down.contested > 0 => {
+                    places.survival_race = playoff.qualifiers_per_group.into()
+                }
+                PlayoffPurpose::Interdivision { upper, .. }
+                    if upper != self.league.id && up.contested > 0 =>
+                {
+                    places.winner = playoff.winner();
+                    if places.winner.is_some() {
+                        places.promotion_race = 0;
+                    }
+                }
+                _ => {}
+            }
+        }
+        places
     }
 
     fn split_season_rows(&self, split_season: bool) -> (String, Vec<LeagueTableRow>) {
@@ -504,6 +579,7 @@ impl LeagueTableRow {
     fn from_core(data: &SimulatorData, row: &CoreTableRow) -> LeagueTableRow {
         let team = data.team(row.team_id).unwrap();
         LeagueTableRow {
+            id: row.team_id,
             zone: "",
             team_name: team.name.clone(),
             team_slug: team.slug.clone(),
@@ -513,7 +589,7 @@ impl LeagueTableRow {
             lost: row.lost,
             goal_scored: row.goal_scored,
             goal_concerned: row.goal_concerned,
-            points: row.points,
+            points: row.effective_points(),
         }
     }
 }

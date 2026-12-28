@@ -5,9 +5,7 @@
 
 use super::goal_celebration_tests::squad;
 use crate::club::player::traits::PlayerTrait;
-use crate::r#match::engine::ball::ball::{
-    AwaitedRestart, Ball, PassChainEntry, PassOriginRestart, RestartQuiet,
-};
+use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, PassOriginRestart, RestartQuiet};
 use crate::r#match::engine::coach::{Outlook, Situation, Stance, Temperament};
 use crate::r#match::engine::flow::context::PendingAdvantage;
 use crate::r#match::engine::officiating::management::{Dissent, TimeWasting, TimeWastingRestart};
@@ -55,6 +53,7 @@ fn strike_into_the_home_goal_from_an_indirect_free_kick(
         player.memory.last_shot_tick = context.current_tick();
     }
     field.ball.pass_origin_restart = PassOriginRestart::IndirectFreeKick;
+    field.ball.direct_restart = Some((PassOriginRestart::IndirectFreeKick, taker));
     field.ball.last_shot_struck_tick = context.current_tick();
     field.ball.previous_owner = Some(taker);
     field.ball.current_owner = None;
@@ -84,11 +83,9 @@ fn an_indirect_free_kick_touched_by_a_second_player_can_score() {
         .find(|p| p.side == Some(PlayerSide::Right) && p.id != scorer)
         .map(|p| p.id)
         .unwrap();
-    field.ball.recent_passers.push_back(PassChainEntry {
-        player_id: team_mate,
-        team_id: 2,
-        tick: context.current_tick(),
-    });
+    field
+        .ball
+        .record_touch(team_mate, 2, context.current_tick(), false);
 
     let mut events = EventCollection::with_capacity(4);
     field.ball.check_goal(&context, &mut events);

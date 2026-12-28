@@ -31,7 +31,9 @@ fn club(id: u32) -> Club {
     let tactics = Tactics::new(MatchTacticType::T442);
     let mut players = Vec::new();
     for i in 0..33 {
-        players.push(player(id * 100 + i, tactics.positions()[i as usize % 11]));
+        let mut p = player(id * 100 + i, tactics.positions()[i as usize % 11]);
+        p.record_registration(id, 1, TestDate::on(2017, 7, 1));
+        players.push(p);
     }
     let mut team = TestTeam::new(id * 10).club_id(id).players(players).build();
     team.tactics = Some(tactics);
@@ -100,6 +102,7 @@ fn a_list_belongs_to_one_club_competition_and_edition() {
             &mut countries,
             date,
             &MatchdayCommitments::gather([], date),
+            &FootballRules::default(),
         );
         let clubs = countries[0]
             .clubs
@@ -147,7 +150,14 @@ fn a_list_belongs_to_one_club_competition_and_edition() {
             } else {
                 let list = list.unwrap();
                 assert_eq!((list.club, list.edition()), (owner.id, 2026));
-                assert_eq!(list.senior.len(), 25);
+                assert_eq!(
+                    list.senior.len(),
+                    if tier == CompetitionTier::CopaLibertadores {
+                        33
+                    } else {
+                        25
+                    }
+                );
             }
         }
     }
@@ -163,11 +173,155 @@ fn a_list_belongs_to_one_club_competition_and_edition() {
 }
 
 #[test]
+fn opening_invitations_and_vacancies_need_keeper_cover_through_the_qualifier() {
+    use crate::PlayerClubContract;
+    use crate::continent::{Continent, ContinentalAllocation, DomesticSource};
+    use crate::country::country::fixture_calendar_tests::country_with_first_teams;
+
+    let day = TestDate::on(2026, 8, 1);
+    let mut country = country_with_first_teams(66);
+    let source = DomesticSource::freeze(&country, day).unwrap();
+    assert!(source.preliminary);
+    // The first club has released its third keeper but he is still on the
+    // roster. A vacancy candidate's third keeper leaves before Wednesday.
+    let short = [source.clubs[0], source.clubs[5]];
+    for owner in &mut country.clubs {
+        let squad = club(owner.id);
+        let team = owner.teams.main_mut().unwrap();
+        team.players = squad.teams.main().unwrap().players.clone();
+        let keepers = team
+            .players
+            .iter_mut()
+            .filter(|p| p.position().is_goalkeeper());
+        for (i, keeper) in keepers.enumerate() {
+            keeper.contract = if i == 2 && owner.id == short[0] {
+                None
+            } else if i == 2 && owner.id == short[1] {
+                Some(PlayerClubContract::new(100, TestDate::on(2026, 8, 4)))
+            } else {
+                Some(PlayerClubContract::new(100, TestDate::on(2027, 6, 30)))
+            };
+        }
+    }
+
+    let europe = Continent::new(1, "Europe".into(), vec![country], vec![]);
+    let draw = ContinentalAllocation::freeze(&europe, &FootballRules::default(), day).unwrap();
+    let field = &draw.fields[0];
+    assert!(field.deferred.is_none());
+    assert_eq!(field.nominations.len(), 2 * field.places);
+    assert_eq!(draw.sources[0].clubs, source.clubs);
+    assert!(
+        field
+            .nominations
+            .iter()
+            .map(|n| n.club)
+            .eq(source.clubs.into_iter().filter(|id| !short.contains(id)))
+    );
+}
+
+#[test]
+fn opening_qualifiers_reserve_keeper_places_before_the_unrestricted_quota_fills() {
+    let mut club = club(1);
+    let day = TestDate::on(2026, 8, 5);
+    for p in club.teams.players_mut() {
+        p.playing_record.spells[0].from = day;
+        if p.position().is_goalkeeper() {
+            p.statistics = Default::default();
+        }
+    }
+    let list = submit(&mut club, review(2026, CompetitionStage::Qualifying), day);
+    assert_eq!(list.senior.len(), 17);
+    assert!(list.youth.is_empty());
+    assert!(list.valid());
+    let side = club.teams.main().unwrap();
+    assert_eq!(side.players.iter().filter(|p| list.admits(p)).count(), 17);
+}
+
+#[test]
+fn list_b_keepers_can_take_a_required_senior_place_but_cannot_count_twice() {
+    let mut club = club(1);
+    let mut keepers = club
+        .teams
+        .players_mut()
+        .filter(|p| p.position().is_goalkeeper());
+    let first = keepers.next().unwrap().id;
+    for p in keepers {
+        p.birth_date = TestDate::on(2007, 1, 1);
+        p.playing_record.spells[0].from = opening() - Duration::days(800);
+    }
+    let group = review(2026, CompetitionStage::Qualifying);
+    let list = submit(&mut club, group, opening());
+    assert!(list.valid());
+    assert_eq!(list.youth.len(), 1);
+    assert!(!list.senior.contains(&list.youth[0]));
+    club.teams
+        .main_mut()
+        .unwrap()
+        .players
+        .take_player(&first)
+        .unwrap();
+    let next = submit(
+        &mut club,
+        review(2027, CompetitionStage::Qualifying),
+        opening() + Duration::days(365),
+    );
+    assert!(!next.valid());
+}
+
+#[test]
+fn two_club_trained_plus_six_association_trained_leave_two_places_empty() {
+    let mut club = club(1);
+    for (i, p) in club.teams.players_mut().enumerate() {
+        let spell = &mut p.playing_record.spells[0];
+        if i >= 2 {
+            spell.club = 3;
+        }
+        if i >= 8 {
+            spell.association = AssociationId::Domestic(2);
+        }
+        p.record_registration(1, 1, opening());
+    }
+    let list = submit(
+        &mut club,
+        review(2026, CompetitionStage::GroupStage),
+        opening(),
+    );
+    assert_eq!(list.senior.len(), 23);
+    assert!(list.keeper_minimum_met);
+    let initial = list.senior.clone();
+    for player in club
+        .teams
+        .players_mut()
+        .filter(|p| initial.contains(&Place::of(p)))
+        .take(5)
+    {
+        player.begin_registration();
+    }
+    let next = submit(
+        &mut club,
+        review(2026, CompetitionStage::RoundOf16),
+        TestDate::on(2027, 2, 1),
+    );
+    assert_eq!(
+        next.senior.iter().filter(|p| !initial.contains(p)).count(),
+        3
+    );
+    assert!(next.waives_prior_appearance());
+    let copa = Review::new(
+        &CompetitionTier::CopaLibertadores,
+        2026,
+        CompetitionStage::RoundOf16,
+    );
+    assert_eq!(copa.limits(), (50, 50, 50, 5));
+    assert!(!copa.waives_prior_appearance());
+}
+
+#[test]
 fn a_balanced_list_preserves_club_trained_opportunities() {
     let mut club = club(1);
     let mut youngster = player(777, PlayerPositionType::DefenderLeft);
     youngster.birth_date = TestDate::on(2007, 1, 1);
-    youngster.last_transfer_date = Some(opening() - Duration::days(800));
+    youngster.record_registration(1, 1, opening() - Duration::days(800));
     club.teams.teams.push(
         TestTeam::new(13)
             .club_id(1)
@@ -211,7 +365,7 @@ fn a_balanced_list_preserves_club_trained_opportunities() {
 }
 
 #[test]
-fn mid_round_loans_are_automatic_for_the_borrower_only_during_the_spell() {
+fn a_borrowed_keeper_requires_a_senior_place_at_the_next_submission() {
     use crate::PlayerClubContract;
     let mut borrower = club(1);
     let group = review(2026, CompetitionStage::GroupStage);
@@ -229,14 +383,20 @@ fn mid_round_loans_are_automatic_for_the_borrower_only_during_the_spell() {
     assert_eq!(current.senior, sheet.senior);
     let other = submit(&mut club(2), group, start);
     let arrival = borrower.teams.main().unwrap().players.find(999).unwrap();
-    assert!(current.admits(arrival));
+    assert!(!current.admits(arrival));
     assert!(!other.admits(arrival));
     let knockout = review(2026, CompetitionStage::RoundOf16);
     let next = submit(&mut borrower, knockout, start + Duration::days(7));
     let arrival = borrower.teams.main().unwrap().players.find(999).unwrap();
-    assert!(next.admits(arrival));
-    assert_eq!(next.senior, sheet.senior);
-    assert_eq!(arrival.mind.career.football.continental_exclusions, 0);
+    assert_eq!(
+        next.admits(arrival),
+        next.senior.contains(&Place::of(arrival))
+    );
+    assert_eq!(next.senior.len(), sheet.senior.len());
+    assert_eq!(
+        arrival.mind.career.football.continental_exclusions,
+        u8::from(!next.admits(arrival))
+    );
     let after = submit(&mut borrower, knockout, end + Duration::days(1));
     assert!(!after.admits(borrower.teams.main().unwrap().players.find(999).unwrap()));
 }
@@ -264,6 +424,124 @@ fn registration_follows_the_spell_and_reviews() {
 }
 
 #[test]
+fn an_omitted_domestic_keeper_cannot_be_pinned_or_owe_minutes_but_can_play_in_a_cup() {
+    use crate::country::rules::registration::DomesticSheet;
+    let mut club = club(1);
+    let date = opening();
+    let mut edition = review(2026, CompetitionStage::GroupStage).identity;
+    edition.competition = CompetitionId::DomesticLeague(5);
+    edition.association = AssociationId::Domestic(1);
+    let mut keepers = Vec::new();
+    for player in club.teams.players_mut() {
+        player.country_id = if player.positions.is_goalkeeper() {
+            2
+        } else {
+            1
+        };
+        if player.positions.is_goalkeeper() {
+            keepers.push(player.id);
+        }
+    }
+    assert!(keepers.len() > 1);
+    DomesticSheet::submit(
+        &mut club,
+        edition,
+        Registration::Passport { limit: 1 },
+        date,
+        None,
+    );
+    let list = club.domestic_squad.clone().unwrap();
+    let mut pinned = None;
+    for player in club.teams.players_mut().filter(|p| keepers.contains(&p.id)) {
+        if list.admits(player, 1, date) {
+            player.player_attributes.is_injured = true;
+        } else {
+            player.is_force_match_selection = true;
+            pinned = Some(player.id);
+        }
+    }
+    let id = pinned.unwrap();
+    let opponent = TestTeam::new(20).club_id(2).build();
+    let main = club.teams.main().unwrap();
+    let side = MatchdaySide {
+        competition_id: Some(edition.competition),
+        team: main,
+        club: Some(&club),
+        opponent: &opponent,
+        home: true,
+        stakes: 1.0,
+        competition: SelectionCompetition::League,
+        derby: false,
+        friendly: false,
+        date,
+        season_matches_played: None,
+        cup_slug: None,
+        bench_size: 9,
+    };
+    let player = main.players.find(id).unwrap();
+    assert!(!EligibilityEvaluator::loan_opportunity(
+        player,
+        &side.selection_context().eligibility,
+        date,
+        false
+    ));
+    let sheet = MatchdayPool::competitive_squad(&side, &MatchdayCommitments::gather([], date));
+    assert!(
+        !sheet
+            .main_squad
+            .iter()
+            .chain(&sheet.substitutes)
+            .any(|p| p.id == id)
+    );
+    assert!(!sheet.selection_omissions.iter().any(|o| o.player_id == id));
+    assert!(!sheet.overlooked.contains(&id));
+    let cup = FixtureEligibility {
+        competition: Some(CompetitionId::DomesticCup(7)),
+        club_id: Some(1),
+        cup_slug: Some("cup".into()),
+        team_id: 10,
+        ..Default::default()
+    };
+    assert!(EligibilityEvaluator::loan_opportunity(
+        player, &cup, date, false
+    ));
+}
+
+#[test]
+fn parent_clause_depends_on_fixture_and_cannot_waive_unrelated_ineligibility() {
+    use crate::PlayerClubContract;
+    let mut club = club(1);
+    let date = opening();
+    let mut loan = PlayerClubContract::new_loan(0, TestDate::on(2027, 6, 30), 2, 20, 1);
+    loan.started = Some(date);
+    let mut p = club.teams.players_mut().next().unwrap().clone();
+    p.contract_loan = Some(loan);
+    let sheet = submit(&mut club, review(2026, CompetitionStage::GroupStage), date);
+    assert!(sheet.admits(&p));
+    let mut fixture = FixtureEligibility {
+        opponent_club_id: Some(2),
+        club_id: Some(1),
+        team_id: 10,
+        ..Default::default()
+    };
+    assert!(matches!(
+        EligibilityEvaluator::evaluate(&p, &fixture, date, false),
+        EligibilityDecision::HardBlocked {
+            reason: EligibilityReason::LoanClause
+        }
+    ));
+    fixture.family = CompetitionFamily::Continental;
+    fixture.continental = Some(sheet);
+    assert!(EligibilityEvaluator::loan_opportunity(
+        &p, &fixture, date, false
+    ));
+    p.player_attributes.is_injured = true;
+    assert!(!EligibilityEvaluator::loan_opportunity(
+        &p, &fixture, date, false
+    ));
+}
+
+#[test]
 fn an_unregistered_pin_cannot_play_or_owe_minutes() {
     let mut club = club(1);
     let group = review(2026, CompetitionStage::GroupStage);
@@ -275,6 +553,7 @@ fn an_unregistered_pin_cannot_play_or_owe_minutes() {
     let opponent = TestTeam::new(20).club_id(2).build();
     let main = club.teams.main().unwrap();
     let side = MatchdaySide {
+        competition_id: None,
         team: main,
         club: Some(&club),
         opponent: &opponent,
@@ -339,6 +618,26 @@ fn emergency_cover_lasts_one_fixture() {
     let mut injured = player(801, PlayerPositionType::Goalkeeper);
     injured.player_attributes.is_injured = true;
     main.players.add(injured);
+    let without = submit(&mut club, group, opening() + Duration::days(6));
+    assert!(without.cover.is_empty());
+    let injured = club
+        .teams
+        .main()
+        .unwrap()
+        .players
+        .iter()
+        .find(|p| p.positions.is_goalkeeper() && first.admits(p))
+        .unwrap()
+        .id;
+    assert!(club.approve_continental_keeper(KeeperApproval {
+        edition: group.identity,
+        club: 1,
+        replacement: 800,
+        injured,
+        from: opening() + Duration::days(7),
+        through: opening() + Duration::days(10),
+        source: "association approval".to_owned(),
+    }));
     let emergency = submit(&mut club, group, opening() + Duration::days(7));
     assert_eq!(emergency.cover.len(), 1);
     assert_eq!(emergency.cover[0].player, 800);

@@ -17,7 +17,6 @@ use crate::r#match::PlayerSide;
 use crate::r#match::engine::ball::ball::teleport as tc;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::engine::diagnostics::teleport_probe::TeleportProbe;
-use crate::r#match::engine::engine::phase_prof::PhaseProf;
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::player::events::players::FoulResolver;
@@ -29,7 +28,6 @@ use crate::r#match::player::strategies::players::ops::forward_shot_decision::tim
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::time_band_diag::TimeBandDiag;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic::Ordering;
-use std::time::Instant;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
     // ───────────────────────────────────────────────────────────────────────
@@ -64,7 +62,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         Self::resolve_carrier_contact(field);
         events.clear();
 
-        let prof_t = PhaseProf::enabled().then(Instant::now);
+        let timer = MatchProfiler::start(MatchPhase::Movement);
 
         #[cfg(feature = "match-logs")]
         let mut relocation = TeleportProbe::open(field);
@@ -180,9 +178,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         #[cfg(feature = "match-logs")]
         Self::sample_censuses(field, context);
 
-        if let Some(t) = prof_t {
-            PhaseProf::add(PhaseProf::P_LIGHT, t.elapsed().as_nanos() as u64);
-        }
+        timer.finish();
     }
 
     /// One keeper-, defender-, midfielder- and forward-census sample a tick,
@@ -238,13 +234,10 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     ) {
         field.ball.keeper_contacts.clear();
         Self::resolve_carrier_contact(field);
-        let prof_on = PhaseProf::enabled();
 
-        let t = prof_on.then(Instant::now);
+        let timer = MatchProfiler::start(MatchPhase::TickContext);
         tick_ctx.update(field, &context.players);
-        if let Some(t) = t {
-            PhaseProf::add(PhaseProf::P_TICKCTX, t.elapsed().as_nanos() as u64);
-        }
+        timer.finish();
 
         events.clear();
 
@@ -293,7 +286,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         relocation.at(field, tc::STAGE_CROSS_CONTEST);
         Self::resolve_keeper_claim(field, context);
 
-        let t = prof_on.then(Instant::now);
+        let timer = MatchProfiler::start(MatchPhase::Ball);
         Self::play_ball(field, context, tick_ctx, events);
         #[cfg(feature = "match-logs")]
         relocation.ball_update(field, tc::STAGE_BALL_UPDATE);
@@ -318,9 +311,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         // TakeBall force-override fires for a player who already has
         // the ball.
         tick_ctx.refresh_ball(field);
-        if let Some(t) = t {
-            PhaseProf::add(PhaseProf::P_BALL, t.elapsed().as_nanos() as u64);
-        }
+        timer.finish();
 
         #[cfg(feature = "match-logs")]
         Self::sample_defensive_shape(field, context);
@@ -339,15 +330,13 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         #[cfg(feature = "match-logs")]
         Self::sample_box_episode(field, context);
 
-        let t = prof_on.then(Instant::now);
+        let timer = MatchProfiler::start(MatchPhase::Players);
         Self::play_players(field, context, tick_ctx, events);
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_PLAY_PLAYERS);
-        if let Some(t) = t {
-            PhaseProf::add(PhaseProf::P_PLAYERS, t.elapsed().as_nanos() as u64);
-        }
+        timer.finish();
 
-        let t = prof_on.then(Instant::now);
+        let timer = MatchProfiler::start(MatchPhase::Events);
         EventDispatcher::dispatch(events, field, context, match_data, true);
         Self::resolve_smother(field, context, tick_ctx, events, match_data);
         Self::credit_aerial_duel(field);
@@ -385,9 +374,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         match_data.capture_keepers(field, context.total_match_time);
         #[cfg(feature = "match-logs")]
         Self::sample_censuses(field, context);
-        if let Some(t) = t {
-            PhaseProf::add(PhaseProf::P_DISPATCH, t.elapsed().as_nanos() as u64);
-        }
+        timer.finish();
     }
 
     /// Is there a goal here for the highlight recording to keep?

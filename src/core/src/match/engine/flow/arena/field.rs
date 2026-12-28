@@ -99,6 +99,7 @@ pub struct MatchField {
     /// unreplaced. See [`FormationVariant`].
     pub vacated: Vec<VacatedSlot>,
 
+    pub penalty_takers: [Option<u32>; 2],
     pub home_team_id: u32,
     pub away_team_id: u32,
 
@@ -132,6 +133,10 @@ impl MatchField {
         mut left_team_squad: MatchSquad,
         mut right_team_squad: MatchSquad,
     ) -> Self {
+        let penalty_takers = [
+            left_team_squad.penalty_taker_id,
+            right_team_squad.penalty_taker_id,
+        ];
         let home_team_id = left_team_squad.team_id;
         let away_team_id = right_team_squad.team_id;
 
@@ -157,6 +162,7 @@ impl MatchField {
             substitutes,
             departed: Vec::new(),
             vacated: Vec::new(),
+            penalty_takers,
             home_team_id,
             away_team_id,
             left_side_players: Some(left_squad),

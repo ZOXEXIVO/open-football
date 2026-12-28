@@ -36,7 +36,7 @@ use std::panic::{self, AssertUnwindSafe};
 use std::thread;
 
 use log::info;
-use rayon::iter::{ParallelBridge, ParallelIterator};
+use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 
 use super::country_workers::{CountryPhase, CountryWorkers};
 use crate::MatchRuntime;
@@ -47,7 +47,7 @@ use crate::country::{CountryResult, LoanReturnChecks};
 use crate::league::result::WorldSnapshot;
 use crate::r#match::{Match, MatchResult};
 use crate::transfers::pool::FreeAgentBumpBatch;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::utils::random::engine::RandomEngine;
 use crate::world::SimulatorData;
 
@@ -139,7 +139,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
         //    and round-robins it across every connected worker —
         //    no per-continent fan-out, no half-empty batches.
         self.dispatched = global_matches.len();
-        let phase = PerformanceProfiler::phase_scope("A2a_engine_dispatch", 1);
+        let phase = SimulationProfiler::phase_scope("Dispatch fixtures", 1);
         let global_results: Vec<MatchResult> = if self.dispatched == 0 {
             Vec::new()
         } else {
@@ -153,7 +153,7 @@ impl<'gc> WorldMatchdayResult<'gc> {
 
         // Send the dispatch buffer straight into the country queues. Keep
         // continent boundaries even if a build failed or a slot is missing.
-        let phase = PerformanceProfiler::phase_scope("A2a_result_split", 1);
+        let phase = SimulationProfiler::phase_scope("Distribute fixture results", 1);
         let mut played = global_results.into_iter();
         let identities: Vec<(u32, String, bool)> = continents
             .iter()
@@ -179,8 +179,8 @@ impl<'gc> WorldMatchdayResult<'gc> {
         drop(played);
         drop(phase);
 
-        let phase = PerformanceProfiler::phase_scope("A2b_continent_fanout", 1);
-        queue.sort_by_key(|(_, _, work)| Reverse(work.weight()));
+        let phase = SimulationProfiler::phase_scope("Process countries in parallel", 1);
+        queue.sort_by_cached_key(|(_, _, work)| Reverse(work.weight()));
         let mut done = Self::run_countries(queue, world);
         done.sort_unstable_by_key(|(continent_idx, country_idx, _)| (*continent_idx, *country_idx));
 
@@ -217,9 +217,11 @@ impl<'gc> WorldMatchdayResult<'gc> {
         world: WorldSnapshot<'_>,
     ) -> Vec<(usize, usize, thread::Result<CountryResult>)> {
         let Some(workers) = CountryWorkers::configured() else {
+            // The queue is already owned and indexed. Give Rayon independent
+            // ranges to steal without a shared next-item lock.
             return queue
-                .into_iter()
-                .par_bridge()
+                .into_par_iter()
+                .with_max_len(1)
                 .map(|(continent_idx, country_idx, work)| {
                     let outcome = panic::catch_unwind(AssertUnwindSafe(|| work.run(world)));
                     (continent_idx, country_idx, outcome)
@@ -301,15 +303,15 @@ impl<'gc> WorldMatchdayResult<'gc> {
     /// rest of the tick.
     pub fn drain_into(mut self, data: &mut SimulatorData, result: &mut SimulationResult) {
         let date = data.date.date();
-        PerformanceProfiler::phase("C7_confirm_purchases", 1, || {
+        SimulationProfiler::phase("Confirm future purchases", 1, || {
             data.confirm_future_purchases(date)
         });
         result.match_results.reserve(self.dispatched);
-        let checks = PerformanceProfiler::phase("C7_loan_checks", 1, || {
+        let checks = SimulationProfiler::phase("Prepare loan return checks", 1, || {
             LoanReturnChecks::prepare(data, self.continents.iter().flat_map(|c| &c.countries))
         });
         let moving_coaches = self.take_promises_for_departing_staff();
-        let drain = PerformanceProfiler::phase_scope("C7_continent_results", 1);
+        let drain = SimulationProfiler::phase_scope("Apply continent results", 1);
         let tails: Vec<TransferTail> = self
             .continents
             .into_iter()
@@ -319,10 +321,10 @@ impl<'gc> WorldMatchdayResult<'gc> {
         for promise in moving_coaches {
             promise.deliver(data);
         }
-        PerformanceProfiler::phase("C7_settle_purchases", 1, || {
+        SimulationProfiler::phase("Settle future purchases", 1, || {
             data.settle_future_purchases(date)
         });
-        PerformanceProfiler::phase("C7_finish_transfers", 1, || {
+        SimulationProfiler::phase("Complete transfers", 1, || {
             TransferTick::conclude(data, tails, date)
         });
     }

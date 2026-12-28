@@ -11,3 +11,16 @@ A player's contract SHALL be composed of salary, term, bonuses (signing, loyalty
 #### Scenario: Club negotiates a long-term renewal for a first-team player
 - **WHEN** the club sends a contract proposal that includes a loyalty bonus, a promised squad status and an appearance-based wage escalator
 - **THEN** the resulting contract carries all offered terms together, not salary alone
+
+### Requirement: Playing agreements respect the player's age when he signs
+
+The applicable association and season SHALL determine the minimum signing age, eligible agreement type and maximum term on the signing date. Proposals, renewals, transfers and the exercise of agreed options SHALL observe the same limits. A future start date SHALL NOT justify an impermissible term today. An invalid proposal SHALL require new agreement before it can replace existing commitments.
+
+#### Scenario: A 17-year-old signs under a three-year limit
+- **WHEN** a player eligible for professional terms at 17 receives a five-year development offer under the English under-18 rules
+- **THEN** he cannot sign that offer even if he will be 18 on arrival
+- **AND** the parties can agree an eligible term of up to three years without changing his intended role
+
+#### Scenario: A new offer after his birthday
+- **WHEN** the same player considers a fresh offer on his eighteenth birthday
+- **THEN** adult term limits apply to that offer and his existing deal has gained no additional years

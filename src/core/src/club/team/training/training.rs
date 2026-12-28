@@ -6,7 +6,8 @@ use crate::club::player::training::observation::{
     TrainingPlace,
 };
 use crate::club::player::training::result::PlayerTrainingResult;
-use crate::club::staff::CoachPlayerBond;
+use crate::club::staff::{CoachPlayerBond, StaffPosition, StaffStatus};
+use crate::league::SeasonPhase;
 use crate::transfers::deal::coaching::CoachingBlock;
 use crate::{
     ChangeType, ConflictLocation, HappinessEventCause, HappinessEventContext,
@@ -42,6 +43,22 @@ impl PairRoll {
 }
 
 impl TrainingType {
+    pub(crate) fn covers_skill(&self, focus: SkillType) -> bool {
+        match focus {
+            SkillType::FreeKicks | SkillType::Penalties => {
+                matches!(self, Self::SetPieces | Self::Shooting)
+            }
+            SkillType::Heading => matches!(
+                self,
+                Self::SetPieces | Self::SetPiecesDefensive | Self::Shooting
+            ),
+            SkillType::LongShots => *self == Self::Shooting,
+            SkillType::Tackling => *self == Self::Defending,
+            SkillType::Crossing => *self == Self::Crossing,
+            SkillType::Dribbling => *self == Self::BallControl,
+        }
+    }
+
     /// True when a recovering (Lmp) player can safely take part in this
     /// session. Heavy physical or high-tempo tactical work is excluded —
     /// those need full match fitness, not rehab fitness.
@@ -123,7 +140,7 @@ impl TeamTraining {
         let mut result = TeamTrainingResult::new();
 
         // Check if it's training time
-        if !team.training_schedule.is_time(date) {
+        if !team.training_schedule.is_time(date) || team.fixture_window.plays_on(date.date()) {
             return result;
         }
 
@@ -168,7 +185,16 @@ impl TeamTraining {
         let coach = team.staffs.training_coach(&team.team_type);
 
         // Determine periodization phase based on season progress
-        let phase = Self::determine_phase(date);
+        let phase = match team.fixture_window.phase {
+            Some(SeasonPhase::PreSeason) => PeriodizationPhase::PreSeason,
+            Some(SeasonPhase::EarlySeason) => PeriodizationPhase::EarlySeason,
+            Some(SeasonPhase::MidSeason) => PeriodizationPhase::MidSeason,
+            Some(SeasonPhase::WinterBreak | SeasonPhase::PostSeason) => {
+                PeriodizationPhase::OffSeason
+            }
+            Some(SeasonPhase::RunIn) => PeriodizationPhase::LateSeason,
+            None => Self::determine_phase(date),
+        };
 
         // Build the day's plan from the real fixture window cached on
         // the team by the country/league pipeline. Falls back to match
@@ -206,9 +232,48 @@ impl TeamTraining {
         (sessions, day)
     }
 
-    /// Run one session. The coach is resolved per participant rather than
-    /// per session, because a keeper's day belongs to the goalkeeping coach
-    /// whatever is on the outfield programme.
+    fn session_coach<'a>(
+        team: &'a Team,
+        player: &Player,
+        drill: &TrainingType,
+        day: NaiveDate,
+    ) -> &'a Staff {
+        let available = |s: &Staff| {
+            s.id != 0
+                && s.contract
+                    .as_ref()
+                    .is_some_and(|c| c.expired > day && matches!(c.status, StaffStatus::Active))
+        };
+        let specialist = player
+            .coaching_at(day)
+            .filter(|b| drill.covers_skill(b.focus))
+            .filter(|_| {
+                player
+                    .current_coaching()
+                    .is_none_or(|plan| plan.team == team.id)
+            })
+            .and_then(|b| {
+                team.staffs.iter().find(|s| {
+                    s.id == b.specialist && available(s) && CoachingBlock::can_coach(s, b.focus)
+                })
+            });
+        specialist
+            .or_else(|| {
+                let role = match drill {
+                    TrainingType::GoalkeeperTraining => StaffPosition::GoalkeeperCoach,
+                    TrainingType::Endurance
+                    | TrainingType::Agility
+                    | TrainingType::Strength
+                    | TrainingType::Speed => StaffPosition::FitnessCoach,
+                    _ => return None,
+                };
+                team.staffs.iter().find(|s| {
+                    available(s) && s.contract.as_ref().is_some_and(|c| c.position == role)
+                })
+            })
+            .unwrap_or_else(|| team.staffs.training_coach(&team.team_type))
+    }
+
     pub(super) fn execute_training_session(
         team: &Team,
         session: &TrainingSession,
@@ -233,28 +298,7 @@ impl TeamTraining {
         let is_tactical_session = TrainingBondGate::is_tactical(&session.session_type);
 
         for &player in &participants {
-            // Who actually takes him. A keeper works with the goalkeeping
-            // coach; everybody else with the squad's training coach, which
-            // is the `coach` argument. See
-            // [`StaffCollection::training_coach_for`].
-            let specialist = player.coaching_at(today).and_then(|block| {
-                team.staffs.iter().find(|staff| {
-                    staff.id == block.specialist && CoachingBlock::can_coach(staff, block.focus)
-                })
-            });
-            let specialist = specialist.or_else(|| {
-                let plan = player.current_coaching()?;
-                if plan.team != team.id || plan.review < today || plan.block.is_some() {
-                    return None;
-                }
-                team.staffs
-                    .goalkeeper_coach()
-                    .filter(|s| Some(s.id) == plan.specialist)
-            });
-            let coach = specialist.unwrap_or_else(|| {
-                team.staffs
-                    .training_coach_for(&team.team_type, player.position().position_group())
-            });
+            let coach = Self::session_coach(team, player, &session.session_type, today);
             let mut r = PlayerTraining::train(player, coach, session, date, facility_quality);
             let place = TrainingPlace {
                 club: Some(team.club_id),
@@ -300,40 +344,6 @@ impl TeamTraining {
         results
     }
 
-    /// Credit each coach with specialization days for the position groups
-    /// he actually took. Called after training, so a coach develops deep
-    /// expertise over time in whichever groups he spends most sessions on —
-    /// and a goalkeeping coach, who takes only one group ever, becomes a
-    /// keeper specialist within a couple of seasons.
-    fn accrue_coach_specialization(
-        team: &mut Team,
-        coach_by_player: &FxHashMap<u32, (u32, f32)>,
-        fallback_coach_id: u32,
-        participant_ids: &[u32],
-        roster_index: &[Option<usize>],
-    ) {
-        // Which coach ran which group today. One day each, however many
-        // players were in the group — what matters is whether he ran it.
-        let mut ran: Vec<(u32, PlayerFieldPositionGroup)> = Vec::new();
-        for (pid, index) in participant_ids.iter().zip(roster_index) {
-            if let Some(index) = *index {
-                let group = team.players.players[index].position().position_group();
-                let coach_id = coach_by_player
-                    .get(pid)
-                    .map(|(id, _)| *id)
-                    .unwrap_or(fallback_coach_id);
-                if !ran.contains(&(coach_id, group)) {
-                    ran.push((coach_id, group));
-                }
-            }
-        }
-        for (coach_id, group) in ran {
-            if let Some(coach) = team.staffs.find_mut(coach_id) {
-                coach.accrue_specialization(group, 1);
-            }
-        }
-    }
-
     fn select_participants<'a>(team: &'a Team, session: &TrainingSession) -> Vec<&'a Player> {
         let mut participants = Vec::new();
 
@@ -341,6 +351,7 @@ impl TeamTraining {
         if !session.participants.is_empty() {
             for player_id in &session.participants {
                 if let Some(player) = team.players.find(*player_id)
+                    && !player.is_loaned_out_from(team.club_id)
                     && Self::can_participate(player, session)
                     && !participants.iter().any(|p: &&Player| p.id == *player_id)
                 {
@@ -349,7 +360,10 @@ impl TeamTraining {
             }
         } else {
             for player in team.players.iter() {
-                if Self::can_participate(player, session) && session.targets(player) {
+                if !player.is_loaned_out_from(team.club_id)
+                    && Self::can_participate(player, session)
+                    && session.targets(player)
+                {
                     participants.push(player);
                 }
             }
@@ -363,6 +377,9 @@ impl TeamTraining {
     }
 
     fn availability(player: &Player, session: &TrainingSession) -> TrainingAvailability {
+        if player.statuses.is_on_international_duty() {
+            return TrainingAvailability::InternationalDuty;
+        }
         // Suspension costs matches, not development — banned players
         // still train with the squad.
         if player.player_attributes.is_injured {
@@ -430,147 +447,60 @@ impl TeamTraining {
         training_results: &TeamTrainingResult,
         sim_date: NaiveDate,
     ) {
-        // Players training together build relationships
-        let participant_ids: Vec<u32> = training_results
-            .player_results
+        let roster: FxHashMap<_, _> = team
+            .players
             .iter()
-            .map(|r| r.player_id)
+            .enumerate()
+            .map(|(i, p)| (p.id, i))
             .collect();
-        // Where each participant stands on the roster, resolved once for
-        // every pass below.
-        let roster_index: Vec<Option<usize>> = participant_ids
-            .iter()
-            .map(|&id| team.players.players.iter().position(|p| p.id == id))
-            .collect();
-
-        // Per-pair bonding/friction. The old "+0.01 across the board" was
-        // unrealistic — striker rivals don't bond at the same rate as a
-        // mentor pair. We compute a deterministic bond/friction chance per
-        // pair from shared language, position group, mentorship, morale,
-        // and personality, then apply a meaningful relation magnitude only
-        // when the chance passes a per-pair pseudo-random threshold.
-        // Determinism: chance comparison uses a seeded function of the two
-        // ids so tests stay stable across runs.
-        Self::apply_pairwise_bonding(
-            team,
-            &participant_ids,
-            &roster_index,
-            training_results,
-            sim_date,
-        );
-
-        // Coach-player relationship updates based on training quality.
-        // Must be the SAME coach who ran the sessions (`training_coach`),
-        // because rapport and specialization are read back through that
-        // coach's id in `PlayerTraining::train` / `CoachPlayerBond` — if
-        // the accrual landed on the head coach instead, a club with a
-        // dedicated training coach would never close either feedback loop.
-        //
-        // Resolved per player, not per squad: a keeper's coach is the
-        // goalkeeping specialist, so his rapport has to accrue with the man
-        // he actually spends the morning with.
-        let coach_for = |index: usize| -> (u32, f32) {
-            let group = team.players.players[index].position().position_group();
-            let coach = team.staffs.training_coach_for(&team.team_type, group);
-            (coach.id, coach.recent_performance.training_effectiveness)
-        };
-        let coach_by_player: FxHashMap<u32, (u32, f32)> = participant_ids
-            .iter()
-            .zip(&roster_index)
-            .filter_map(|(&id, index)| index.map(|index| (id, coach_for(index))))
-            .collect();
-        let session_coach = team.staffs.training_coach(&team.team_type);
-        let coach_id = session_coach.id;
-        let coach_effectiveness = session_coach.recent_performance.training_effectiveness;
-
-        // Rapport accrual: every participant spent a day with the coach.
-        // Small positive drift + shared_days increment, even if no other
-        // events fire this tick.
-        for (&player_id, index) in participant_ids.iter().zip(&roster_index) {
-            let with = coach_by_player
-                .get(&player_id)
-                .map(|(id, _)| *id)
-                .unwrap_or(coach_id);
-            if let Some(index) = *index {
-                team.players.players[index]
-                    .rapport
-                    .accrue_training_day(with, sim_date, 1);
-            }
-        }
-
-        // Coach specialization: credit the coach with one day per position
-        // group covered in this session. Over hundreds of sessions a coach
-        // organically becomes a "midfield specialist" or "striker clinic"
-        // without any manual assignment.
-        Self::accrue_coach_specialization(
-            team,
-            &coach_by_player,
-            coach_id,
-            &participant_ids,
-            &roster_index,
-        );
-
-        // Calculate average morale change across training results
-        let total_morale: f32 = training_results
-            .player_results
-            .iter()
-            .map(|r| r.effects.morale_change)
-            .sum();
-        let avg_morale = if !training_results.player_results.is_empty() {
-            total_morale / training_results.player_results.len() as f32
-        } else {
-            0.0
-        };
-
-        // Positive training session: update coach-player relationships —
-        // each player's with the coach who actually took him.
-        if avg_morale > 0.0 {
-            for (&player_id, index) in participant_ids.iter().zip(&roster_index) {
-                let (with, effectiveness) = coach_by_player
-                    .get(&player_id)
-                    .copied()
-                    .unwrap_or((coach_id, coach_effectiveness));
-                let relationship_boost = 0.01 + effectiveness * 0.02; // 0.01 to 0.03
-                if let Some(index) = *index {
-                    let change = RelationshipChange::positive(
-                        ChangeType::CoachingSuccess,
-                        relationship_boost,
-                    );
-                    team.players.players[index]
-                        .relations
-                        .update_staff_relationship(with, change, sim_date);
-                }
-            }
-        }
-    }
-
-    /// Pair-wise training bonding/friction. Replaces the universal +0.01
-    /// nudge with a richer model: shared language, position group, mentor
-    /// pair, professionalism, and morale all influence bond chance; the
-    /// flip side fires friction for direct rivals or low-professionalism
-    /// pairs. Magnitude is non-trivial when an event lands so chemistry
-    /// actually moves — but we gate event emission so the player history
-    /// only sees meaningful bonds.
-    fn apply_pairwise_bonding(
-        team: &mut Team,
-        participant_ids: &[u32],
-        roster_index: &[Option<usize>],
-        training_results: &TeamTrainingResult,
-        sim_date: NaiveDate,
-    ) {
-        // Index morale changes by player id so we don't iterate the result
-        // vector once per pair.
-        let mut morale_change: FxHashMap<u32, f32> = FxHashMap::with_capacity_and_hasher(
-            training_results.player_results.len(),
-            Default::default(),
-        );
+        let mut groups = FxHashMap::<(usize, u32), Vec<&PlayerTrainingResult>>::default();
+        let mut taught = FxHashMap::<(u32, u32), f32>::default();
         for r in &training_results.player_results {
-            morale_change.insert(r.player_id, r.effects.morale_change);
+            let Some(report) = &r.report else { continue };
+            if !r.agreed_coaching.is_some_and(|(_, delivered)| delivered) {
+                groups
+                    .entry((report.ordinal, report.coach))
+                    .or_default()
+                    .push(r);
+            }
+            *taught.entry((r.player_id, report.coach)).or_default() += r.effects.morale_change;
         }
-
-        let snaps = Self::bond_snapshots(team, participant_ids, roster_index);
-        let effects = Self::bond_effects(&snaps, &morale_change, sim_date);
-        Self::apply_bond_effects(team, effects, sim_date);
+        // Only participants in the same practice group can influence each other.
+        for group in groups.values().filter(|g| g.len() >= 2) {
+            let ids: Vec<_> = group.iter().map(|r| r.player_id).collect();
+            let indices: Vec<_> = ids.iter().map(|id| roster.get(id).copied()).collect();
+            let morale = group
+                .iter()
+                .map(|r| (r.player_id, r.effects.morale_change))
+                .collect();
+            let snaps = Self::bond_snapshots(team, &ids, &indices);
+            let effects = Self::bond_effects(&snaps, &morale, sim_date);
+            Self::apply_bond_effects(team, effects, sim_date);
+        }
+        // A shared day counts once even for two sessions under the same coach.
+        let mut ran = Vec::new();
+        for ((id, coach_id), morale) in taught {
+            let Some(&index) = roster.get(&id) else {
+                continue;
+            };
+            let Some(coach) = team.staffs.find_mut(coach_id) else {
+                continue;
+            };
+            let player = &mut team.players.players[index];
+            let group = player.position().position_group();
+            player.rapport.accrue_training_day(coach_id, sim_date, 1);
+            if !ran.contains(&(coach_id, group)) {
+                ran.push((coach_id, group));
+                coach.accrue_specialization(group, 1);
+            }
+            if morale > 0.0 {
+                let boost = 0.01 + coach.recent_performance.training_effectiveness * 0.02;
+                let change = RelationshipChange::positive(ChangeType::CoachingSuccess, boost);
+                player
+                    .relations
+                    .update_staff_relationship(coach_id, change, sim_date);
+            }
+        }
     }
 
     /// Snapshot per-player bonding inputs (immutable) so we can apply

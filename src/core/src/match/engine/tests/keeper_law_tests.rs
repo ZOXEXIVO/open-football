@@ -271,8 +271,7 @@ fn keeper_smother_depends_on_both_players_and_the_contact_available() {
     assert!(wins(score(10., 1., true, true, true)) > wins(score(10., 20., true, true, true)));
 }
 
-#[test]
-fn a_slow_smother_block_leaves_the_runners_feet_before_the_next_claim() {
+fn blocked_smother() -> (MatchField, MatchContext, u32, u32) {
     type Engine = FootballEngine<840, 545>;
     for seed in 0..100 {
         let (mut field, mut context) = kickoff();
@@ -308,18 +307,79 @@ fn a_slow_smother_block_leaves_the_runners_feet_before_the_next_claim() {
         assert_eq!(field.ball.current_owner, None);
         assert_eq!(field.ball.controlled_by, None);
         assert_eq!(field.ball.flags.in_flight_state, 12);
-        field.ball.velocity = Vector3::y() * 0.09;
-        for _ in 0..4 {
-            context.increment_time();
-            field
-                .ball
-                .update_light(&mut context, &field.players, &mut events);
-            assert_eq!(field.ball.current_owner, None);
-        }
-        assert!(field.ball.position.y > at.y);
-        return;
+        return (field, context, keeper, runner);
     }
     panic!("expected a parry in the seeded encounters");
+}
+
+#[test]
+fn a_slow_smother_block_leaves_the_runners_feet_before_the_next_claim() {
+    let (mut field, mut context, _, _) = blocked_smother();
+    let at = field.ball.position;
+    let mut events = EventCollection::new();
+    field.ball.velocity = Vector3::y() * 0.09;
+    for _ in 0..4 {
+        context.increment_time();
+        field
+            .ball
+            .update_light(&mut context, &field.players, &mut events);
+        assert_eq!(field.ball.current_owner, None);
+    }
+    assert!(field.ball.position.y > at.y);
+}
+
+#[test]
+fn runner_cannot_reclaim_a_parry_through_the_keepers_body() {
+    // Sochi v Akhmat, 77:56.420. The 120 ms separation had just
+    // elapsed, but the ball was still underneath the keeper.
+    let (mut field, mut context, keeper, runner) = blocked_smother();
+    let mut events = EventCollection::new();
+    let p = player_mut(&mut field, keeper);
+    let hips = p.position;
+    p.height = 0.;
+    let motion = p.keeper_motion.as_mut().unwrap();
+    motion.now += 120;
+    let action = motion.action.as_mut().unwrap();
+    action.axis = -Vector3::x();
+    action.landed = Some(motion.now);
+    action.recovered = Some(motion.now + 720);
+    player_mut(&mut field, runner).position = hips + Vector3::y() * 3.4;
+    field.ball.current_tick_cached = field.ball.last_touch_tick + 12;
+    field.ball.flags.in_flight_state = 1;
+    field.ball.position = hips + Vector3::new(0., -0.8, 0.14);
+    field.ball.velocity = Vector3::y() * 0.15;
+    field
+        .ball
+        .process_ownership(&context, &field.players, &mut events);
+    assert_eq!(field.ball.current_owner, None);
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::ClaimBall(runner),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    assert_eq!(field.ball.current_owner, None);
+
+    // A clear path to the ball is enough, even before he gets up.
+    field.ball.position = hips + Vector3::new(0., 4., 0.14);
+    field
+        .ball
+        .process_ownership(&context, &field.players, &mut events);
+    assert_eq!(field.ball.current_owner, Some(runner));
+}
+
+#[test]
+fn smother_rebound_is_not_a_pass_returning_to_the_runner() {
+    let (mut field, context, _, runner) = blocked_smother();
+    let feet = field.get_player(runner).unwrap().position;
+    field.ball.current_tick_cached = field.ball.last_touch_tick + 3;
+    field.ball.flags.in_flight_state = 10;
+    field.ball.position = feet - Vector3::y();
+    field.ball.velocity = Vector3::y() * 0.15;
+    field
+        .ball
+        .process_ownership(&context, &field.players, &mut EventCollection::new());
+    assert_eq!(field.ball.current_owner, None);
 }
 
 #[test]

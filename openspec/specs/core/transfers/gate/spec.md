@@ -98,7 +98,7 @@ are:
 - personal circumstance and memory
 - fit with his own career plan
 - the level floor
-- his career: what the move does for the dream he holds
+- his career, including his long-term dream and the competing opportunities in this particular job
 
 The level-floor axis SHALL be zero or negative:
 
@@ -108,15 +108,22 @@ The level-floor axis SHALL be zero or negative:
 - When either the destination's division or his floor cannot be read, the axis SHALL be zero.
 - When a refusal's cause is named, the level-floor axis SHALL count toward a sporting step-down.
 
-The career axis SHALL read his dream on the same footing for every player and every path, domestic or foreign:
+The career axis SHALL combine a long-term dream with an assessment of the opportunity on offer.
+The dream component SHALL follow the same rules for domestic and foreign moves.
 
 - A permanent move toward the level his dream names SHALL pay, and a move away from it SHALL cost, in proportion to his
   conviction. Nothing SHALL be paid for going beyond that level.
-- An offer from the club his dream names SHALL pay in full.
-- A cost on this axis SHALL be discounted by the weight money carries for him, as on the level-floor axis.
-- A loan SHALL contribute nothing on this axis, because a loan does not take him away from what he is reaching for.
-- With no dream to read, or an offer whose level cannot be read, the axis SHALL be zero.
-- When it is what cost him most, a refusal SHALL name his career as the cause.
+- An offer from the club his dream names SHALL earn the full dream benefit unless his current need for playing time defers the move.
+- A cost from the dream SHALL be discounted by the weight money carries for him, as on the level-floor axis.
+- A loan SHALL leave the long-term dream unchanged and contribute nothing through that component.
+- Without a dream or the evidence needed to compare it to the offer, the dream component SHALL be zero.
+
+Only a job with a projected share of starts SHALL contribute through competing ambitions. The player SHALL
+compare a possible debut for a favourite club, international selection, continental football, a reunion or
+return with what he could give up at his current club, including captaincy and a lasting place in its history.
+The strongest consideration SHALL contribute to the decision. The appraisal SHALL identify that aim and,
+where available, the alternative it displaces. If the combined career cost is the largest reason for refusal,
+the refusal SHALL name his career.
 
 A goal the dream feeds, such as going home or staying, SHALL reach the appraisal only through its existing axis, and
 SHALL NOT be counted again on this one.
@@ -160,8 +167,22 @@ SHALL NOT be counted again on this one.
 - **THEN** the career axis pays in full, and he accepts a cut he would refuse elsewhere
 
 #### Scenario: A loan leaves the dream alone
-- **WHEN** a 20-year-old reaching for the top is offered a loan to a smaller club
-- **THEN** the career axis contributes nothing
+- **WHEN** a 20-year-old reaching for the top is offered a loan to a smaller club with no competing opportunity
+- **THEN** his long-term dream adds no cost to the loan and the career axis contributes nothing
+
+#### Scenario: A favourite club offers too little football
+- **WHEN** a player prioritises first minutes, a starting role or games before selection and his favourite club projects fewer starts than he has at home and less than a quarter of its games
+- **THEN** the appraisal withholds the full dream benefit while still weighing the actual opportunity
+- **AND** with no projection, an offer solely as a prospect for the future also defers that benefit
+
+#### Scenario: A debut competes with selection for a tournament
+- **WHEN** a player can make a rare start for his favourite club or play regularly in the required role elsewhere before selection
+- **THEN** regular starts can outweigh the debut and the appraisal records which aim was displaced
+- **AND** an offer that starts too late or in the wrong position gives no advantage toward that selection
+
+#### Scenario: An attractive destination has no projected role
+- **WHEN** a former coach invites the player back but the club has no estimate of his share of starts
+- **THEN** the invitation alone contributes no competing ambition to the appraisal
 
 #### Scenario: A move that serves nothing he wants
 - **WHEN** a move's level is below where he plays and the career axis is the largest cost, and he refuses

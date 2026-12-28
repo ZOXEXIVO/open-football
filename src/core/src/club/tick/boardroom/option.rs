@@ -47,7 +47,7 @@ impl Club {
             group,
             tier: BriefTier::B,
             believed_level: level as f32,
-            incumbent_level: UpgradeMath::incumbent_level(self, group),
+            incumbent_level: UpgradeMath::incumbent_level(self, player.position(), None, date),
             replacement_level: ClubLevelAnchor::for_reputation(rep_score).rotation_floor(group)
                 as f32,
             believed_ceiling: PotentialEstimator::observable_ceiling(player, date) as f32,

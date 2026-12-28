@@ -95,10 +95,19 @@ pub enum GoalSide {
     Away,
 }
 
+impl GoalSide {
+    pub fn conceding_side(self) -> PlayerSide {
+        match self {
+            Self::Home => PlayerSide::Left,
+            Self::Away => PlayerSide::Right,
+        }
+    }
+}
+
 #[derive(Copy, Clone, Debug)]
 pub struct BallGoalEventMetadata {
     pub side: GoalSide,
-    pub goalscorer_player_id: u32,
+    pub goalscorer_player_id: Option<u32>,
     pub assist_player_id: Option<u32>,
     pub auto_goal: bool,
 }
@@ -266,39 +275,21 @@ impl BallEventDispatcher {
         context: &MatchContext,
         out: &mut EventCollection,
     ) {
-        // Determine which team scored based on the goalscorer's team, not goal position.
-        // Goal position (GoalSide) is unreliable after halftime side swap.
-        if let Some(scorer) = field
-            .players
-            .iter()
-            .find(|p| p.id == metadata.goalscorer_player_id)
-        {
-            let is_home_scorer = scorer.team_id == context.score.home_team.team_id;
-
-            if metadata.auto_goal {
-                // Own goal — credit the opposing team
-                if is_home_scorer {
-                    context.score.increment_away_goals();
-                } else {
-                    context.score.increment_home_goals();
-                }
-            } else {
-                // Normal goal — credit the scorer's team
-                if is_home_scorer {
-                    context.score.increment_home_goals();
-                } else {
-                    context.score.increment_away_goals();
-                }
-            }
+        // GoalSide names the physical end. The home team changes ends.
+        if field.side_of(field.home_team_id) == metadata.side.conceding_side() {
+            context.score.increment_away_goals();
+        } else {
+            context.score.increment_home_goals();
         }
 
-        out.add(Event::PlayerEvent(PlayerEvent::Goal(
-            metadata.goalscorer_player_id,
-            metadata.auto_goal,
-        )));
-
-        if let Some(assist_id) = metadata.assist_player_id {
-            out.add(Event::PlayerEvent(PlayerEvent::Assist(assist_id)));
+        if let Some(scorer) = metadata.goalscorer_player_id {
+            out.add(Event::PlayerEvent(PlayerEvent::Goal(
+                scorer,
+                metadata.auto_goal,
+            )));
+            if let Some(assist_id) = metadata.assist_player_id {
+                out.add(Event::PlayerEvent(PlayerEvent::Assist(assist_id)));
+            }
         }
 
         // The formation rebuild used to happen here as well as in

@@ -63,3 +63,22 @@ For every player out on loan, the system SHALL bill the parent club monthly for 
 #### Scenario: Loan salary matches or exceeds the primary contract
 - **WHEN** a player's loan salary is equal to or greater than his primary contract salary
 - **THEN** no residual wage charge is applied to the parent club for that player
+
+### Requirement: An unattached player's football condition continues to change
+
+A released player SHALL continue to age, recover, progress through injury and rehabilitation, lose sharpness through inactivity and receive applicable maturation or decline while unattached. Work, appearance dates and medical history SHALL carry through release and signing. Time in the pool SHALL NOT supply fictitious coaching, competitive minutes or instant clearance. Each period SHALL be accounted for once, including a same-day change of employer. These effects SHALL operate independently of the monthly unemployment retirement review.
+
+#### Scenario: A player recovers between clubs
+
+- **WHEN** a player is released with an injury and recovers during his first month without a club
+- **THEN** his medical availability reflects the recovery before the first retirement review and his next club inherits his actual match readiness
+
+#### Scenario: A veteran waits for a new club
+
+- **WHEN** an older player spends several months unattached without football
+- **THEN** his workload decays, his sharpness reflects the absence and his age-related development continues without invented training
+
+#### Scenario: Released and signed on the same day
+
+- **WHEN** a recovering player leaves one club and joins another through the pool on the same date
+- **THEN** his injury and workload carry over and his recovery advances only once that day

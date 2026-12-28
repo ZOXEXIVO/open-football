@@ -436,6 +436,8 @@ fn the_board_can_recommend_a_trial_but_the_manager_chooses() {
     use crate::{StaffClubContract, StaffPosition, StaffStatus};
 
     let mut contest = Contest::new(TeamType::U19, 122);
+    // The vacant-seat stub (id zero) cannot act as the appointed manager.
+    contest.coach.id = 7;
     contest.coach.contract = Some(StaffClubContract::new(
         30000,
         today() + Duration::days(300),
@@ -454,6 +456,7 @@ fn the_board_can_recommend_a_trial_but_the_manager_chooses() {
     let cautious = TestCoach::build(5, 8, 15, 5, 8, 10, 18, 18);
     let starts = |coach: &Staff, stakes, advice: bool| {
         let side = MatchdaySide {
+            competition_id: None,
             team: main,
             club: Some(&club),
             opponent: &opponent,

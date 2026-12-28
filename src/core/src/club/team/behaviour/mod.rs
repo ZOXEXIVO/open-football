@@ -6,6 +6,7 @@ mod dynamics;
 mod hierarchy;
 mod interactions;
 mod leadership;
+pub use leadership::InformalRole;
 mod manager_credibility;
 mod manager_talks;
 mod morale;

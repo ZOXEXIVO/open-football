@@ -87,8 +87,28 @@ pub struct OffenceTally {
     pub reds: u16,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Regains {
+    pub total: u32,
+    pub high: u32,
+    pub rapid_entries: u32,
+    #[serde(skip)]
+    last: Option<u64>,
+}
+
+impl Regains {
+    fn add(&mut self, other: Self) {
+        self.total += other.total;
+        self.high += other.high;
+        self.rapid_entries += other.rapid_entries;
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchTally {
+    /// Competitive possessions at level or one goal apart, in home/away order.
+    #[serde(default)]
+    pub regains: [Regains; 2],
     /// Restarts actually taken, by [`PassOriginRestart::index`].
     pub restarts: [u16; PassOriginRestart::COUNT],
     /// By [`FoulSource::index`].
@@ -178,6 +198,21 @@ pub struct RoleMotionTally {
 }
 
 impl MatchTally {
+    pub fn note_transition(&mut self, side: usize, regain: bool, attacking_third: bool, tick: u64) {
+        let line = &mut self.regains[side];
+        if regain {
+            line.total += 1;
+            line.high += u32::from(attacking_third);
+            line.last = (!attacking_third).then_some(tick);
+        } else if attacking_third
+            && let Some(start) = line.last.take()
+            && tick.saturating_sub(start) <= 1000
+        {
+            // From a recovery outside the attacking third to entry in ten seconds.
+            line.rapid_entries += 1;
+        }
+    }
+
     pub fn note_restart(&mut self, origin: PassOriginRestart) {
         self.restarts[origin.index()] += 1;
     }
@@ -241,6 +276,9 @@ impl MatchTally {
 
     /// Fold another match's tally into this one — for batch totals.
     pub fn absorb(&mut self, other: &MatchTally) {
+        for (ours, theirs) in self.regains.iter_mut().zip(other.regains) {
+            ours.add(theirs);
+        }
         for (mine, theirs) in self.restarts.iter_mut().zip(other.restarts.iter()) {
             *mine += theirs;
         }

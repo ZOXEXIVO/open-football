@@ -1,5 +1,5 @@
 use super::Report;
-use chrono::NaiveDate;
+use chrono::{Datelike, NaiveDate};
 use simulator_core::club::player::model::settlement::AssuranceOutcome;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -32,20 +32,29 @@ impl Report {
             && self.residents.iter().all(|n| *n > 0 && *n < 50_000_000_000)
             && !self.residents.is_empty()
     }
-    pub fn samples(&self, place: &Path) {
+    pub fn samples(&self, place: &Path, seed: u64, start: NaiveDate) {
         let mut groups = BTreeMap::new();
-        for (cause, id, score) in &self.cases {
-            groups
-                .entry(cause)
-                .or_insert_with(Vec::new)
-                .push((Reverse(*score), *id));
+        for (date, cause, id, score) in &self.cases {
+            let year =
+                date.year() - i32::from((date.month(), date.day()) < (start.month(), start.day()));
+            groups.entry((year, cause)).or_insert_with(Vec::new).push((
+                Reverse(*score),
+                *id,
+                *date,
+            ));
         }
-        let mut text = String::from("group\tplayer\tseverity\tcomparison\tverdict\n");
-        for (cause, mut people) in groups {
+        let mut text = String::from(
+            "group\tplayer\tseverity\tcomparison\tverdict\topening_year\tobserved\tseed\treplay_days\n",
+        );
+        for ((year, cause), mut people) in groups {
             people.sort_unstable();
             people.dedup();
-            for (Reverse(score), id) in people.into_iter().take(5) {
+            for (Reverse(score), id, date) in people.into_iter().take(5) {
+                let days = (date - start).num_days() + 1;
                 let Some(player) = self.current.get(&id) else {
+                    text.push_str(&format!(
+                        "{cause}\t{id}\t{score}\t[]\tneeds review\t{year}\t{date}\t{seed}\t{days}\n"
+                    ));
                     continue;
                 };
                 let mut peers: Vec<_> = self
@@ -66,7 +75,7 @@ impl Report {
                 peers.sort_unstable();
                 peers.truncate(5);
                 text.push_str(&format!(
-                    "{cause}\t{id}\t{score}\t{peers:?}\tneeds review\n"
+                    "{cause}\t{id}\t{score}\t{peers:?}\tneeds review\t{year}\t{date}\t{seed}\t{days}\n"
                 ));
             }
         }

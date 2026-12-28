@@ -1,6 +1,9 @@
 use crate::r#match::engine::flow::field::ResetReason;
 use crate::r#match::engine::goal::GoalSequence;
-use crate::r#match::{MatchContext, MatchField, MatchState, Score, TeamsTactics};
+use crate::r#match::engine::substitutions::Substitutions;
+use crate::r#match::{
+    MatchContext, MatchField, MatchState, MatchTie, PlayerSide, Score, TeamsTactics,
+};
 
 pub struct StateManager {
     current_state: MatchState,
@@ -23,11 +26,15 @@ impl StateManager {
         self.current_state
     }
 
-    /// Advance to the next state. Needs `score` + `is_knockout` so we can
-    /// decide whether the second half / extra time lead to the end or into
-    /// the tiebreak branch (extra time → shootout).
     pub fn next(&mut self, score: &Score, is_knockout: bool) -> Option<MatchState> {
-        let next_state: MatchState = Self::get_next_state(self.current_state, score, is_knockout);
+        self.next_period(
+            score,
+            is_knockout.then_some(MatchTie::Single { extra_time: true }),
+        )
+    }
+
+    pub fn next_period(&mut self, score: &Score, tie: Option<MatchTie>) -> Option<MatchState> {
+        let next_state = Self::get_next_state(self.current_state, score, tie);
 
         match next_state {
             MatchState::End => None,
@@ -38,25 +45,30 @@ impl StateManager {
         }
     }
 
-    fn get_next_state(current_state: MatchState, score: &Score, is_knockout: bool) -> MatchState {
+    fn get_next_state(
+        current_state: MatchState,
+        score: &Score,
+        tie: Option<MatchTie>,
+    ) -> MatchState {
         match current_state {
             MatchState::Initial => MatchState::FirstHalf,
             MatchState::FirstHalf => MatchState::HalfTime,
             MatchState::HalfTime => MatchState::SecondHalf,
-            MatchState::SecondHalf => {
-                // League / friendly matches always end here — draws are fine.
-                // Knockout ties that are level after 90 min go to extra time.
-                if is_knockout && score.is_tied() {
-                    MatchState::ExtraTimeFirst
-                } else {
-                    MatchState::End
+            MatchState::SecondHalf => match tie {
+                Some(tie) if tie.deciding() && tie.level(score) => {
+                    if tie.extra_time() {
+                        MatchState::ExtraTimeFirst
+                    } else {
+                        MatchState::PenaltyShootout
+                    }
                 }
-            }
+                _ => MatchState::End,
+            },
             MatchState::ExtraTimeFirst => MatchState::ExtraTimeInterval,
             MatchState::ExtraTimeInterval => MatchState::ExtraTimeSecond,
             MatchState::ExtraTimeSecond => {
                 // Still level after 120 min → penalty shootout.
-                if score.is_tied() {
+                if tie.is_some_and(|tie| tie.level(score)) {
                     MatchState::PenaltyShootout
                 } else {
                     MatchState::End
@@ -99,13 +111,19 @@ impl StateManager {
             MatchState::SecondHalf => {
                 // Second half finished. If the tie rolls to extra time the
                 // engine loop will call this state next; rest the squad a bit.
-                if context.is_knockout && context.score.is_tied() {
+                if context
+                    .environment
+                    .tie_policy(context.is_knockout)
+                    .is_some_and(|tie| tie.extra_time() && tie.level(&context.score))
+                {
                     Self::play_rest_time(field);
                     context.reset_period_time();
                     context.grant_extra_time_allowance();
-                    field.reset_players_positions(ResetReason::Period);
+                    context.coach_home.begin_extra_time();
+                    context.coach_away.begin_extra_time();
+                    Substitutions::interval(field, context);
                     field.ball.reset();
-                    Self::kick_off_period(context, field);
+                    Self::opening_toss(context, field);
                 }
             }
             MatchState::ExtraTimeSecond => {
@@ -117,10 +135,30 @@ impl StateManager {
         }
     }
 
-    /// The home side kicks off the match and the sides take turns after
-    /// that, each period kicked off by the team that did not kick off the
-    /// one before it — which is what the laws' coin toss and change of ends
-    /// come to over a match.
+    /// A new toss before each pair of periods. The winning captain chooses
+    /// either the ball or an end. The other captain gets the remaining choice.
+    pub(crate) fn opening_toss(context: &mut MatchContext, field: &mut MatchField) {
+        let home_wins = context.rng.bernoulli(0.5);
+        let ball = context.rng.bernoulli(0.5);
+        let choose_left = context.rng.bernoulli(0.5);
+        let home_kicks = home_wins == ball;
+        let home_left = home_kicks != choose_left;
+        if (field.side_of(field.home_team_id) == PlayerSide::Left) != home_left {
+            field.swap_squads();
+            context.players.change_ends();
+            context.tactics = TeamsTactics::from_field(field);
+            context.sync_roles(field);
+        }
+        field.reset_players_positions(ResetReason::Period);
+        context.period_kickoff_team = Some(if home_kicks {
+            field.away_team_id
+        } else {
+            field.home_team_id
+        });
+        Self::kick_off_period(context, field);
+    }
+
+    /// The other team takes the kick after a change of ends.
     pub fn kick_off_period(context: &mut MatchContext, field: &mut MatchField) {
         let team = match context.period_kickoff_team {
             Some(last) if last == field.home_team_id => field.away_team_id,
@@ -156,6 +194,37 @@ mod tests {
             home_shootout: 0,
             away_shootout: 0,
         }
+    }
+
+    #[test]
+    fn periods_observe_aggregate_and_the_decision_policy() {
+        let score = Score::new(22, 7);
+        let after_normal =
+            |tie| StateManager::get_next_state(MatchState::SecondHalf, &score, Some(tie));
+        let leg = |extra_time, goals| MatchTie::ReturnLeg {
+            first_home: 7,
+            first_away: 22,
+            goals,
+            extra_time,
+        };
+        assert_eq!(after_normal(MatchTie::FirstLeg), MatchState::End);
+        score.increment_home_goals();
+        assert_eq!(after_normal(leg(true, (1, 0))), MatchState::ExtraTimeFirst);
+        assert_eq!(
+            after_normal(leg(false, (1, 0))),
+            MatchState::PenaltyShootout
+        );
+        assert_eq!(after_normal(leg(true, (3, 0))), MatchState::End);
+        score.increment_away_goals();
+        assert_eq!(after_normal(leg(true, (2, 0))), MatchState::End);
+        assert_eq!(
+            StateManager::get_next_state(
+                MatchState::ExtraTimeSecond,
+                &score,
+                Some(leg(true, (1, 0)))
+            ),
+            MatchState::End
+        );
     }
 
     #[test]

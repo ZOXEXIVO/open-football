@@ -7,6 +7,7 @@ use crate::club::player::interaction::{
 use crate::club::player::model::assurance::{
     AssuranceObservation, AssuranceOffer, AssuranceSource, ConsequenceContext,
 };
+use crate::club::player::model::duties::Duty;
 use crate::club::player::model::settlement::AssuranceId;
 use crate::club::staff::coach::standing::{EvidenceLens, StandingEvidence};
 use crate::club::staff::perception::CoachProfile;
@@ -315,11 +316,44 @@ impl TeamBehaviourResult {
                     })?;
                 player.coaching_conversation(team, share, talk.staff_id, sim_date, talk.success)
             });
+            let offer = self.training_team.and_then(|id| {
+                let team = data.team(id)?;
+                let player = team.players.find(talk.player_id)?;
+                if !talk.success
+                    || talk.staff_id == 0
+                    || !matches!(
+                        talk.talk_type,
+                        ManagerTalkType::PlayingTimeTalk | ManagerTalkType::PlayingTimeRequest
+                    )
+                {
+                    return None;
+                }
+                let cup = player
+                    .position()
+                    .is_goalkeeper()
+                    .then(|| {
+                        let cup = data.country_by_club(team.club_id)?.domestic_cup.as_ref()?;
+                        cup.league
+                            .schedule
+                            .tours
+                            .iter()
+                            .find(|tour| {
+                                tour.items.iter().any(|m| {
+                                    m.result.is_none()
+                                        && (m.home_team_id == id || m.away_team_id == id)
+                                        && (0..=45).contains(&(m.date.date() - sim_date).num_days())
+                                })
+                            })
+                            .map(|tour| (cup.id(), tour.num))
+                    })
+                    .flatten();
+                Some(player.playing_duty(id, cup))
+            });
             if let Some(player) = data.player_mut(talk.player_id) {
                 if let Some(plan) = work {
                     player.agree_coaching(plan);
                 }
-                player.apply_manager_talk(talk, sim_date, club);
+                player.apply_talk_with_duty(talk, sim_date, club, offer);
             }
         }
         for &id in &self.delayed_reviews {
@@ -336,6 +370,35 @@ impl Player {
         talk: &ManagerTalkResult,
         sim_date: NaiveDate,
         club: Option<u32>,
+    ) {
+        self.apply_talk_with_duty(talk, sim_date, club, None);
+    }
+
+    fn playing_duty(&self, team: u32, cup: Option<(u32, u8)>) -> (Duty, u16) {
+        use PlayerSquadStatus::*;
+        let status = self.contract.as_ref().map(|c| &c.squad_status);
+        match status {
+            Some(KeyPlayer | FirstTeamRegular) => (Duty::Starts { team, sample: 3 }, 50),
+            Some(HotProspectForTheFuture | DecentYoungster) => (Duty::Trial { team, sample: 3 }, 1),
+            _ if let Some((competition, round)) = cup => (
+                Duty::Cup {
+                    team,
+                    competition,
+                    through: round,
+                    sample: 1,
+                },
+                1,
+            ),
+            _ => (Duty::Minutes { team, sample: 3 }, 90),
+        }
+    }
+
+    fn apply_talk_with_duty(
+        &mut self,
+        talk: &ManagerTalkResult,
+        sim_date: NaiveDate,
+        club: Option<u32>,
+        duty: Option<(Duty, u16)>,
     ) {
         if let Some(reader) = AssuranceObservation::reader() {
             reader.talk(
@@ -364,7 +427,23 @@ impl Player {
                 180,
             );
         }
-        let promise_created = self.apply_manager_talk_outcome(talk, sim_date, club);
+        let promise_created = if let (Some(owner), Some((job, target))) = (club, duty) {
+            if talk.talk_type == ManagerTalkType::PlayingTimeRequest {
+                self.happiness
+                    .add_event(HappinessEventType::ManagerPlayingTimePromise, 8.0);
+            } else if !self.is_being_moved_on() {
+                self.statuses.remove(PlayerStatusType::Unh);
+            }
+            let days = if matches!(job, Duty::Cup { .. }) || !talk.honest_framing {
+                45
+            } else {
+                30
+            };
+            self.agree_duty(owner, talk.staff_id, job, sim_date, days, target);
+            true
+        } else {
+            self.apply_manager_talk_outcome(talk, sim_date, club)
+        };
         self.record_manager_talk_interaction(talk, sim_date, promise_created);
     }
 
@@ -497,7 +576,18 @@ impl Player {
                 ManagerTalkType::Objective(PrivateTalkReason::CaptaincyOrStatus)
                     if self.can_offer_leadership(talk.staff_id, sim_date) =>
                 {
-                    self.record_assurance(ManagerPromiseKind::Captaincy, sim_date, 90, offer);
+                    if let Some(owner) = club {
+                        self.agree_duty(
+                            owner,
+                            talk.staff_id,
+                            Duty::ConsiderCaptain,
+                            sim_date,
+                            90,
+                            1,
+                        );
+                    } else {
+                        self.record_assurance(ManagerPromiseKind::Captaincy, sim_date, 90, offer);
+                    }
                     promise_created = true;
                 }
                 ManagerTalkType::TransferDiscussion => {
@@ -519,6 +609,10 @@ impl Player {
                     promise_created = true;
                 }
                 ManagerTalkType::LoanRequest if !self.is_on_loan() => {
+                    if let Some(owner) = club {
+                        self.agree_duty(owner, talk.staff_id, Duty::SeekLoan, sim_date, 90, 1);
+                        promise_created = true;
+                    }
                     self.statuses.add(sim_date, PlayerStatusType::Loa);
                     let lctx = LoanEventContext::new(LoanEventKind::LoanListingAccepted);
                     let happiness_ctx = HappinessEventContext::new(

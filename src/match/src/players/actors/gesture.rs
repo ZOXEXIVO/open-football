@@ -1,10 +1,7 @@
-//! What a man with nothing to do does with his hands, and how long the
-//! engine has to have said what he is doing before his body answers it.
+//! Off-ball glances, calls for a pass and resting gestures.
 use super::*;
 
-/// What a man with nothing to do is doing with his hands — see
-/// [`PlayerActor::gesturing`]. Each 0..1, and for most of the pitch for
-/// most of a match all of them zero.
+/// Hand gestures blend independently. The sign of pointing chooses the arm.
 #[derive(Clone, Copy, Default)]
 pub(super) struct Idle {
     pub(super) urging: f32,
@@ -54,9 +51,14 @@ impl PlayerActor {
         }
     }
 
-    /// Carries his hands toward whatever [`Self::gesturing`] says this frame.
-    pub(super) fn settle_gesture(&mut self, delta: f32, seeked: bool) {
+    pub(super) fn settle_gesture(&mut self, delta: f32, seeked: bool, ball: &BallState) {
         let mut wanted = self.gesturing();
+        if self.supporting
+            && self.speed > Actors::MOVING
+            && let Some(position) = self.previous
+        {
+            wanted.pointing = self.call_for_pass(ball, position);
+        }
         let spring = Actors::GESTURE_SPRING;
         for ((value, rate), target) in self
             .gesture
@@ -71,6 +73,112 @@ impl PlayerActor {
                 spring.settle(value, rate, *target, delta);
             }
         }
+    }
+
+    /// Two opportunities to look around per cycle. Keep their timing on
+    /// the replay clock so seeking and playback speed don't reroll them.
+    fn check_time(&self) -> (f32, f32) {
+        let period = 3.7 + 0.6 * Complexion::stance(self.id);
+        let time = (self.clock + 4. * Complexion::carriage(self.id)).rem_euclid(2. * period);
+        if time < period {
+            (time, -1.)
+        } else {
+            (time - period, 1.)
+        }
+    }
+
+    /// Reserve time to reacquire the ball before a pass arrives. This
+    /// works even on a recording without an identified receiver.
+    fn off_ball(&self, ball: &BallState, position: Vec3) -> f32 {
+        if self.is_goalkeeper
+            || !ball.on_pitch
+            || Actors::off_the_pitch(position)
+            || self.at_attention.is_some()
+            || self.kick.is_some()
+            || self.strike.is_some()
+            || self.height > Actors::AIRBORNE_FEET
+            || self.elation.max(self.despair) > Aftermath::NOTHING
+            || ball.held_by.is_some()
+            || ball.reception.is_some_and(|touch| touch.by == self.id)
+            || ball.impact.is_some_and(|touch| touch.by == self.id)
+        {
+            return 0.;
+        }
+        let offset = (ball.position - position).with_y(0.);
+        let closing = (self.travel - ball.velocity)
+            .dot(offset.normalize_or_zero())
+            .max(0.);
+        Actors::ease((offset.length() - 0.55 * closing - 5.) / 5.)
+            * (1. - self.carrying.max(self.carry))
+            * (1. - self.steering.load.clamp(0., 1.))
+    }
+
+    pub(super) fn survey(
+        &self,
+        ball: &BallState,
+        position: Vec3,
+        range: f32,
+        angle: f32,
+        watching: f32,
+    ) -> f32 {
+        // A dribbled ball is recorded almost on the player's centre. Its
+        // bearing is noisy there, as is the choice of shoulder at ±π.
+        let bearing = angle.clamp(-Actors::NECK, Actors::NECK)
+            * Actors::ease((range - 0.05) / 0.35)
+            * Actors::ease((PI - angle.abs()) / 0.55);
+        // The idle clock wraps at 2π. Use a full wave to look both ways.
+        let ahead = bearing * watching - self.idle.cos() * Actors::SCAN_SWEEP * (1. - watching);
+        let free = self.off_ball(ball, position);
+        if free <= 0. {
+            return ahead;
+        }
+        let (time, side) = self.check_time();
+        let glance = Actors::ease(time / 0.19) * Actors::ease((0.59 - time) / 0.24);
+        // Running away from the passer, check back over a shoulder and
+        // return to the line of travel. Facing play, check the marker.
+        let running = Actors::ease((self.speed - 1.) / 2.5);
+        let back = Actors::ease((angle.abs() - 0.9) / 0.8) * running;
+        let lane = ahead * (1. - 0.85 * back * free);
+        let mut check = side * (0.68 + 0.14 * running);
+        if let Some(marker) = self.opponent {
+            let to = marker - position;
+            let yaw = (to.x.atan2(to.z) - self.heading + PI).rem_euclid(TAU) - PI;
+            let visible =
+                Actors::ease((5. - to.length()) / 1.5) * Actors::ease((PI - yaw.abs()) / 0.4);
+            check += (yaw.clamp(-Actors::NECK, Actors::NECK) - check) * visible;
+        }
+        check += (bearing - check) * back;
+        lane + (check - lane) * glance * free
+    }
+
+    /// The near arm points into space just after the runner looks back.
+    /// Without a state label, require a clear run across or beyond the ball.
+    fn call_for_pass(&self, ball: &BallState, position: Vec3) -> f32 {
+        let (time, _) = self.check_time();
+        if !(0.15..1.15).contains(&time)
+            || matches!(self.attitude, Attitude::Alert | Attitude::Resting)
+        {
+            return 0.;
+        }
+        let to = (ball.position - position).with_y(0.);
+        let range = to.length();
+        let toward = to.normalize_or_zero();
+        let across = toward.dot(Vec3::new(self.heading.cos(), 0., -self.heading.sin()));
+        let open = self.opponent.map_or(1., |marker| {
+            Actors::ease((marker.distance(position) - 1.5) / 1.5)
+        });
+        let approach = self.travel.normalize_or_zero().dot(toward);
+        let threshold = if self.attitude == Attitude::Calling {
+            0.65
+        } else {
+            0.25
+        };
+        let space = Actors::ease((threshold - approach) / 0.4)
+            * Actors::ease((self.speed - 1.5) / 1.7)
+            * Actors::ease((self.course.y - 0.2) / 0.6)
+            * Actors::ease((35. - range) / 10.);
+        let pulse = Actors::ease((time - 0.15) / 0.23) * Actors::ease((1.15 - time) / 0.36);
+        (across / 0.45).clamp(-1., 1.) * pulse * space * open * self.off_ball(ball, position)
     }
 
     /// **What a goalkeeper with nothing to do is doing**: urging his back
@@ -163,6 +271,151 @@ impl PlayerActor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::players::body::Limb;
+    use crate::players::body::skeleton::{glove, step};
+
+    fn runner() -> PlayerActor {
+        let mut actor = PlayerActor::new(207, false, true);
+        actor.previous = Some(Vec3::ZERO);
+        actor.speed = 4.5;
+        actor.travel = Vec3::Z * actor.speed;
+        actor.supporting = true;
+        actor.clock = -4. * Complexion::carriage(actor.id);
+        actor
+    }
+
+    #[test]
+    fn checks_the_marker_then_tracks_an_incoming_pass() {
+        for side in [-1., 1.] {
+            let mut actor = runner();
+            actor.clock += 0.25;
+            actor.opponent = Some(Vec3::new(side * 2., 0., -1.));
+            let mut ball = BallState {
+                position: Vec3::Z * 15.,
+                on_pitch: true,
+                ..Default::default()
+            };
+            let glance = Actors::looking(&actor, &ball, Vec3::ZERO, false);
+            assert!(glance * side > 0.9);
+            actor.look_at(glance, 0., 0., true);
+            let pose = actor.gait();
+            let chest = |pose| step(Limb::Torso, 0., Vec3::ZERO, pose).rotation * Vec3::Z;
+            let facing = chest(Gait { look: 0., ..pose });
+            assert!((chest(pose).x - facing.x) * side > 0.12);
+            ball.velocity = Vec3::NEG_Z * 16.;
+            assert!(Actors::looking(&actor, &ball, Vec3::ZERO, false).abs() < 0.01);
+            ball.velocity = Vec3::ZERO;
+            actor.clock += 0.5;
+            assert_eq!(Actors::looking(&actor, &ball, Vec3::ZERO, false), 0.);
+        }
+    }
+
+    #[test]
+    fn the_near_arm_calls_for_the_pass_then_resumes_its_swing() {
+        for side in [-1., 1.] {
+            let ball = BallState {
+                position: Vec3::new(12. * side, 0., -9.),
+                on_pitch: true,
+                ..Default::default()
+            };
+            for fps in [30, 60, 120] {
+                let mut actor = runner();
+                let dt = 1. / fps as f32;
+                let start = actor.clock;
+                for frame in 0..2 * fps {
+                    actor.clock = start + frame as f32 * dt;
+                    actor.phase = frame as f32 * dt * 10.;
+                    let look = Actors::looking(&actor, &ball, Vec3::ZERO, false);
+                    actor.look_at(look, 0., dt, false);
+                    let previous = actor.gesture.pointing;
+                    actor.settle_gesture(dt, false, &ball);
+                    let pose = actor.gait();
+                    assert!((pose.pointing - previous).abs() < 4. * dt);
+                    if frame == fps / 3 {
+                        assert!(pose.look * side > 0.8);
+                        assert!(pose.pointing.abs() < 0.5);
+                    }
+                    if frame == fps * 3 / 4 {
+                        assert!(pose.pointing * side > 0.9);
+                        let hand = glove(side, pose);
+                        assert!(hand.z > 0.4 && hand.y > 1.45, "{hand:?}");
+                        let swing = glove(
+                            -side,
+                            Gait {
+                                pointing: 0.,
+                                ..pose
+                            },
+                        );
+                        assert!(glove(-side, pose).distance(swing) < 0.001);
+                    }
+                }
+                assert!(actor.gesture.pointing.abs() < 0.005);
+                assert!(actor.look.abs() < 0.25);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_free_supporting_runner_asks_for_a_pass() {
+        let ball = BallState {
+            position: Vec3::new(12., 0., -9.),
+            on_pitch: true,
+            ..Default::default()
+        };
+        let ask = |mut actor: PlayerActor| {
+            actor.clock += 0.6;
+            actor.settle_gesture(0., true, &ball);
+            actor.gesture.pointing
+        };
+        assert!(ask(runner()) > 0.9);
+        for actor in [
+            PlayerActor {
+                supporting: false,
+                ..runner()
+            },
+            PlayerActor {
+                is_goalkeeper: true,
+                ..runner()
+            },
+            PlayerActor {
+                opponent: Some(Vec3::X),
+                ..runner()
+            },
+            PlayerActor {
+                height: 0.25,
+                ..runner()
+            },
+            PlayerActor {
+                carrying: 1.,
+                ..runner()
+            },
+            PlayerActor {
+                attitude: Attitude::Alert,
+                ..runner()
+            },
+            PlayerActor {
+                elation: 0.5,
+                ..runner()
+            },
+        ] {
+            assert_eq!(ask(actor), 0.);
+        }
+    }
+
+    #[test]
+    fn quantisation_at_the_feet_or_directly_behind_cannot_flip_the_neck() {
+        let actor = runner();
+        for x in [-0.0125, 0.0125] {
+            for z in [0., -10.] {
+                let ball = BallState {
+                    position: Vec3::new(x, 0., z),
+                    on_pitch: true,
+                    ..Default::default()
+                };
+                assert!(Actors::looking(&actor, &ball, Vec3::ZERO, false).abs() < 0.01);
+            }
+        }
+    }
 
     /// A state the engine names for a frame at a time is not one his body
     /// takes up; one it keeps naming is.
@@ -202,7 +455,7 @@ mod tests {
             if step == 45 {
                 actor.attitude = Attitude::Alert;
             }
-            actor.settle_gesture(frame, false);
+            actor.settle_gesture(frame, false, &BallState::default());
             let now = actor.gesture.hands_on_hips;
             let rate = (now - last.0) / frame;
             assert!(

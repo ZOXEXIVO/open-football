@@ -746,23 +746,27 @@ impl MarketKnowledge {
             // For a foreigner this is the only durable record of who and
             // where he is — he sits on no roster the recommendation
             // processor can walk.
-            plan.remember_known_player(KnownPlayerMemory {
-                projection: None,
-                evidence: entry.evidence.clone(),
-                player_id: entry.player_id,
-                last_known_club_id: entry.club_id,
-                last_known_country_id: entry.country_id,
-                position: entry.position,
-                position_group: entry.position_group,
-                age: entry.age,
-                assessed_ability: entry.believed_ability,
-                assessed_potential: entry.believed_ability,
-                confidence: Self::INITIAL_CONFIDENCE,
-                estimated_fee: entry.estimated_value,
-                last_seen: date,
-                official_appearances_seen: 0,
-                friendly_appearances_seen: 0,
-            });
+            plan.remember_observation(
+                KnownPlayerMemory {
+                    projection: None,
+                    evidence: entry.evidence.clone(),
+                    player_id: entry.player_id,
+                    last_known_club_id: entry.club_id,
+                    last_known_country_id: entry.country_id,
+                    position: entry.position,
+                    position_group: entry.position_group,
+                    age: entry.age,
+                    assessed_ability: entry.believed_ability,
+                    assessed_potential: entry.believed_ability,
+                    confidence: Self::INITIAL_CONFIDENCE,
+                    estimated_fee: entry.estimated_value,
+                    last_seen: date,
+                    official_appearances_seen: 0,
+                    friendly_appearances_seen: 0,
+                },
+                Some(watcher_id),
+                None,
+            );
             opened += 1;
         }
     }

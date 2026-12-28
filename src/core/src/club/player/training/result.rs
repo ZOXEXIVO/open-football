@@ -125,7 +125,7 @@ impl PlayerTrainingResult {
     /// `process()` entry point is still the canonical caller — it
     /// owns the data lookup and date threading.
     pub fn apply_to_player(&self, player: &mut Player, current_date: NaiveDate) {
-        if player.id != self.player_id {
+        if player.id != self.player_id || player.statuses.is_on_international_duty() {
             return;
         }
         if let Some(report) = &self.report
@@ -140,6 +140,9 @@ impl PlayerTrainingResult {
         }
         if let Some((block, delivered)) = self.agreed_coaching {
             player.attend_coaching(current_date, block, delivered);
+            if delivered && let Some(report) = &self.report {
+                player.training_history.record_private(report);
+            }
         }
         self.apply_session_stats(player, current_date);
         if let Some(report) = &self.report {

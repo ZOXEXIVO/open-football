@@ -612,19 +612,14 @@ impl ForeignApproachPass {
         // live with the buying club's plan; believed ability/potential
         // feeds the buy/loan decision and the offer strategy — hidden
         // PA is never consulted.
-        let scout = ScoutView::for_player(&buy_club.transfer_plan, cand.player_id, date);
+        let scout = ScoutView::for_brief(&buy_club.transfer_plan, cand.player_id, date, request);
 
         let buying_league_reputation = suitor.division;
 
         // Same "gettable" / wage-room signals as the domestic path.
         let target_available = Self::target_available(player);
         let wage_headroom = Self::wage_headroom(buy_club);
-        let expected_wage = WageCalculator::expected_annual_wage(
-            player,
-            player_age,
-            buying_rep,
-            buying_league_reputation,
-        );
+        let expected_wage = scout.wage(player, date, buying_rep, buying_league_reputation);
 
         let prospect_ctx = ProspectSigningContext {
             scout_assessed: scout.assessed,

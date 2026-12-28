@@ -28,7 +28,7 @@ exclude = [
 ]
 
 [workspace.package]
-version = "2.0.100"
+version = "2.0.110"
 
 authors = ["Artemov Ivan (ZOXEXIVO) <zoxexivo@gmail.com>"]
 edition = "2024"
@@ -69,6 +69,9 @@ edition.workspace = true
 workspace = true
 
 [features]
+profile-simulation = ["simulator_core/profile-simulation"]
+profile-match = ["simulator_core/profile-match"]
+
 # Pass-throughs for the match engine features defined in `core` and
 # forwarded by `web`. Run the app with e.g. `cargo run --features
 # match-stub` to draw results from the squads instead of playing them.
@@ -104,14 +107,6 @@ opt-level = 1
 [profile.dev.build-override]
 opt-level = 1
 
-# Optimized build that keeps full debug info + symbols so a sampling
-# profiler (samply) can resolve stacks. `inherits = "release"` ⇒ same
-# opt-level/LTO as production, so the trace reflects real hot paths.
-[profile.profiling]
-inherits = "release"
-debug = true
-strip = false
-
 # For iteration, `cargo run --profile fast` also parallelizes the final
 # optimization step with ThinLTO. This trades some match speed for faster links.
 [profile.fast]
@@ -119,8 +114,12 @@ inherits = "release"
 lto = "thin"
 codegen-units = 16
 
+# Run the game with continuous replays and events for match analysis.
+[profile.profile_match]
+inherits = "fast"
+
 [dev-dependencies]
-database = { path = "src/database", features = ["profile-census"] }
+database = { path = "src/database", features = ["player-census"] }
 web = { path = "src/web", features = ["rating-census"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"

@@ -39,17 +39,33 @@ impl PlayerValueCalculator {
         club: u16,
         performance: RoleAssessment,
     ) -> f64 {
-        let Some(known) = performance.for_shirt() else {
+        let read = performance.for_shirt().map(|known| {
+            (
+                known.level,
+                performance
+                    .projection()
+                    .map_or(0, |r| r.level.round() as u8),
+            )
+        });
+        Self::assessed_estimate(player, date, price_level, league, club, read)
+    }
+
+    pub(crate) fn assessed_estimate(
+        player: &Player,
+        date: NaiveDate,
+        price_level: f32,
+        league: u16,
+        club: u16,
+        assessment: Option<(f32, u8)>,
+    ) -> f64 {
+        let Some((level, ceiling)) = assessment else {
             // With no assessed football the recorded contract is the only individual price anchor.
             return player.contract.as_ref().map_or(0.0, |deal| {
                 let years = (deal.expiration - date).num_days().max(0) as f64 / 365.0;
                 f64::from(deal.salary) * years.min(4.0)
             });
         };
-        let level = known.level.clamp(1.0, 200.0);
-        let ceiling = performance
-            .projection()
-            .map_or(0, |r| r.level.round() as u8);
+        let level = level.clamp(1.0, 200.0);
         let upside = Self::potential_factor(player.age(date), level.round() as u8, ceiling);
         let base = 80_000_000.0 * (f64::from(level) / 200.0).powi(4);
         Self::with_context(player, date, price_level, league, club, base * upside)

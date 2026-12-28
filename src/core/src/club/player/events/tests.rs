@@ -7377,6 +7377,15 @@ fn capped_veteran_retires_from_international_football_once() {
     let mut p = build_player(PlayerPositionType::Striker, PersonAttributes::default());
     p.birth_date = d(1991, 1, 1);
     p.player_attributes.international_apps = 45;
+    assert!(!CareerStageDetector::maybe_retire_from_international_football(&mut p, today));
+    p.mind
+        .career
+        .international
+        .selection_decision(d(2026, 3, 1), false, 4);
+    p.mind
+        .career
+        .international
+        .selection_decision(d(2026, 6, 1), false, 4);
     assert!(CareerStageDetector::maybe_retire_from_international_football(&mut p, today));
     assert!(p.international_retired);
     assert_eq!(
@@ -7386,7 +7395,7 @@ fn capped_veteran_retires_from_international_football_once() {
     // Announced once — never again.
     assert!(!CareerStageDetector::maybe_retire_from_international_football(&mut p, today));
 
-    // A lightly-capped 35-year-old just fades, no announcement.
+    // Age alone, without any recent omissions, gives no reason for a withdrawal.
     let mut fringe = build_player(PlayerPositionType::Striker, PersonAttributes::default());
     fringe.birth_date = d(1991, 1, 1);
     fringe.player_attributes.international_apps = 3;
@@ -7732,5 +7741,200 @@ fn a_friendly_settles_his_name_at_home_only() {
     assert_ne!(
         league.player_attributes.world_reputation,
         before.world_reputation
+    );
+}
+
+#[test]
+fn protected_absences_do_not_change_starting_role_but_tactical_omissions_do() {
+    use SelectionOmissionReason::*;
+    let mut p = build_player_with_status(PlayerSquadStatus::FirstTeamRegular);
+    p.happiness.starter_ratio = 0.9;
+    for reason in [
+        FitnessProtection,
+        ReturningFromInjury,
+        EligibilityRuleBlock,
+        LowMatchImportanceRotation,
+        FatigueManagement,
+    ] {
+        p.on_match_dropped_with_context(drop_ctx(
+            SelectionDecisionScope::LeftOutOfMatchdaySquad,
+            reason,
+            0.5,
+            false,
+        ));
+    }
+    p.on_match_dropped_with_context(drop_ctx(
+        SelectionDecisionScope::DroppedToBench,
+        TacticalMismatch,
+        0.5,
+        true,
+    ));
+    assert_eq!(p.happiness.starter_ratio, 0.9);
+    for _ in 0..4 {
+        let mut omission = drop_ctx(
+            SelectionDecisionScope::DroppedToBench,
+            TacticalMismatch,
+            0.5,
+            false,
+        );
+        omission.explained_by_coach = true;
+        omission.repeated = true;
+        p.on_match_dropped_with_context(omission);
+    }
+    assert!(p.happiness.starter_ratio < 0.4);
+}
+
+#[test]
+fn duties_count_service_in_the_promised_squad_role_and_round() {
+    use crate::club::player::model::duties::{Duty, Opportunity};
+    use crate::r#match::engine::flow::result::{ExitReason, RoleStint};
+    use crate::{
+        AssociationId, CompetitionId, EditionId, FixtureId, ParticipantId, RoundId, TeamLevel,
+    };
+    let mut p = build_player(PlayerPositionType::Goalkeeper, PersonAttributes::default());
+    let start = d(2026, 1, 1);
+    let duty = Duty::Cup {
+        team: 1,
+        competition: 7,
+        through: 3,
+        sample: 2,
+    };
+    let game = |round, team, started, eligible| Opportunity {
+        date: d(2026, 1, round as u32 + 1),
+        fixture: Some(FixtureId {
+            edition: EditionId {
+                competition: if round > 4 {
+                    CompetitionId::DomesticLeague(7)
+                } else {
+                    CompetitionId::DomesticCup(7)
+                },
+                association: AssociationId::Domestic(3),
+                level: TeamLevel::Senior,
+                start_year: 2025,
+                profile_version: 1,
+            },
+            round: RoundId::Knockout(round),
+            leg: 1,
+            home: ParticipantId::Club {
+                club_id: 5,
+                team_id: team,
+            },
+            away: ParticipantId::Club {
+                club_id: 6,
+                team_id: 8,
+            },
+        }),
+        team,
+        club: 5,
+        manager: Some(9),
+        eligible,
+        friendly: false,
+        started,
+        reason: None,
+        stints: if started {
+            vec![RoleStint {
+                player_id: 1,
+                team_id: team,
+                position: PlayerPositionType::Goalkeeper,
+                from_ms: 0,
+                to_ms: 5400000,
+                exit: ExitReason::FullTime,
+            }]
+        } else {
+            vec![]
+        },
+        commitments: vec![],
+    };
+    for (available, used) in [(true, false), (true, true), (false, false)] {
+        let mut keeper = p.clone();
+        keeper.agree_duty(5, 9, duty, start, 20, 1);
+        for round in 1..=8 {
+            keeper.observe_duty(game(round, 1, round >= 4 || used, available || round >= 4));
+        }
+        keeper.verify_promises(d(2026, 1, 22), Some(5));
+        assert_eq!(
+            keeper
+                .decision_history
+                .assurance_outcomes
+                .last()
+                .map(|r| r.kept),
+            available.then_some(used)
+        );
+    }
+    for (duty, target) in [
+        (Duty::Minutes { team: 2, sample: 2 }, 120),
+        (Duty::Trial { team: 1, sample: 2 }, 1),
+        (
+            Duty::Position {
+                team: 2,
+                role: PlayerPositionType::DefenderLeft,
+                sample: 2,
+            },
+            60,
+        ),
+    ] {
+        p.agree_duty(5, 9, duty, start, 20, target);
+    }
+    for round in 1..=2 {
+        p.observe_duty(game(round, 2, true, true));
+        p.observe_duty(game(round, 1, false, true));
+    }
+    p.verify_promises(d(2026, 1, 22), Some(5));
+    assert_eq!(
+        p.decision_history
+            .assurance_outcomes
+            .iter()
+            .map(|r| r.kept)
+            .collect::<Vec<_>>(),
+        [true, false, false]
+    );
+}
+
+#[test]
+fn review_preserves_the_original_speaker_and_a_teammates_account_is_not_personal() {
+    use crate::club::player::model::duties::{Duty, RevisionReason};
+    use crate::club::player::model::settlement::AssuranceId;
+    let mut p = build_player_with_status(PlayerSquadStatus::FirstTeamRegular);
+    let date = d(2026, 1, 1);
+    for duty in [Duty::ConsiderCaptain, Duty::Captain, Duty::SeekLoan] {
+        p.agree_duty(5, 9, duty, date, 30, 1);
+        p.duty_action(5, d(2026, 1, 2), duty, duty != Duty::Captain);
+    }
+    let id = AssuranceId::ordinary(p.id, &p.promises[1]);
+    let mut listener = p.clone();
+    listener.id += 1;
+    assert!(listener.hear_account(p.id, id, false, date));
+    assert!(!listener.hear_account(p.id, id, false, d(2026, 1, 8)));
+    assert!(listener.decision_history.assurance_outcomes.is_empty());
+    assert_eq!(listener.service.testimony.len(), 1);
+    for agreed in [false, true] {
+        assert!(p.negotiate_duty(
+            id,
+            Duty::ViceCaptain,
+            10,
+            d(2026, 1, 5),
+            30,
+            1,
+            RevisionReason::NewManager,
+            agreed
+        ));
+        assert_eq!(
+            p.promises.iter().any(|p| p.origin.source == id.source),
+            !agreed
+        );
+    }
+    assert_eq!(
+        p.service.negotiations[1].original.origin.evidence.eligible,
+        1
+    );
+    p.duty_action(5, d(2026, 1, 6), Duty::ViceCaptain, false);
+    p.verify_promises(d(2026, 2, 14), Some(5));
+    assert_eq!(
+        p.decision_history
+            .assurance_outcomes
+            .iter()
+            .map(|r| (r.id.speaker, r.kept))
+            .collect::<Vec<_>>(),
+        [(Some(9), true), (Some(9), true), (Some(10), false)]
     );
 }

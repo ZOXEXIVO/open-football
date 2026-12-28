@@ -2,15 +2,18 @@
 //! not change a player's employment spell, but a return from loan does.
 use super::{CompetitionStage, CompetitionTier, ContinentalCompetitions};
 use crate::club::player::events::discipline::CompetitionFamily;
-use crate::club::player::mind::observation::CareerComparison;
-use crate::club::player::statistics::StuckCareerScan;
+use crate::club::player::model::registration::{
+    ListDecision, NextSubmission, Submission, TrainingCredit,
+};
 use crate::club::staff::perception::SeniorRole;
+use crate::competitions::rules::{FootballRules, Registration};
+use crate::competitions::{AssociationId, CompetitionId, EditionId, TeamLevel};
 use crate::league::simulation::matchday::MatchdayCommitments;
 use crate::r#match::squad::selection::helpers::PlayerAvailability;
 use crate::r#match::squad::selection::model::{
     EligibilityDecision, EligibilityEvaluator, FixtureEligibility,
 };
-use crate::{Club, Country, Person, Player, Team};
+use crate::{Club, Country, Player, Team};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
@@ -35,21 +38,96 @@ pub(crate) struct Review {
     competition: &'static str,
     edition: u16,
     knockout: bool,
+    identity: EditionId,
+    rule: Registration,
+    revision: u8,
 }
 
 impl Review {
+    pub(super) fn for_stage(
+        tier: &CompetitionTier,
+        year: u16,
+        stage: CompetitionStage,
+        rules: &FootballRules,
+    ) -> Self {
+        let mut review = Self::new(tier, year, stage);
+        if let Some(profile) = rules.club(review.identity.competition, year) {
+            review.rule = profile.registration;
+            review.identity.profile_version = profile.version;
+        }
+        review
+    }
+
+    /// An opening invitation cannot rely on a future signing or renewal.
+    /// Count keepers in every squad, including potential List B players.
+    pub(super) fn has_keeper_cover(self, club: &Club, day: NaiveDate) -> bool {
+        if !matches!(self.rule, Registration::Uefa { .. }) {
+            return true;
+        }
+        let Some(main) = club.teams.main() else {
+            return false;
+        };
+        club.teams
+            .players_by_side()
+            .filter(|(_, p)| {
+                p.position().is_goalkeeper()
+                    && (p.is_on_loan() || p.contract.as_ref().is_some_and(|c| c.expiration > day))
+                    && self.eligible(p, club.id, &main.slug, day)
+            })
+            .take(ContinentalSquad::UEFA_TOTAL_KEEPERS)
+            .count()
+            == ContinentalSquad::UEFA_TOTAL_KEEPERS
+    }
+
+    fn loan_allows(p: &Player, club: u32, day: NaiveDate) -> bool {
+        p.contract_loan.as_ref().is_none_or(|loan| {
+            loan.loan_to_club_id.is_none_or(|id| id == club)
+                && loan.started.is_none_or(|start| start <= day)
+                && day <= loan.expiration
+        })
+    }
+
     fn eligible(self, p: &Player, club: u32, slug: &str, day: NaiveDate) -> bool {
         !p.is_retired()
-            && !p
-                .contract_loan
-                .as_ref()
-                .is_some_and(|loan| loan.expiration < day)
-            && !p.cup_tied_for(self.competition, Some(self.edition), Some(club), slug, day)
+            && Self::loan_allows(p, club, day)
+            && (self.waives_prior_appearance()
+                || !p.cup_tied_for(self.competition, Some(self.edition), Some(club), slug, day))
     }
 
     fn supersedes(self, other: Self) -> bool {
         self.competition == other.competition
-            && (self.edition, self.knockout) > (other.edition, other.knockout)
+            && (self.edition, self.revision) > (other.edition, other.revision)
+    }
+
+    fn waives_prior_appearance(self) -> bool {
+        self.knockout && matches!(self.rule, Registration::Uefa { .. })
+    }
+
+    fn limits(self) -> (usize, usize, usize, usize) {
+        match self.rule {
+            Registration::Uefa {
+                senior,
+                local,
+                club_trained,
+                amendments,
+            } => (
+                usize::from(senior),
+                usize::from(senior - local),
+                usize::from(senior - club_trained),
+                usize::from(amendments),
+            ),
+            Registration::Libertadores => (
+                50,
+                50,
+                50,
+                match self.revision {
+                    2 => 5,
+                    3 | 4 => 3,
+                    _ => 0,
+                },
+            ),
+            _ => (usize::MAX, usize::MAX, usize::MAX, usize::MAX),
+        }
     }
 
     pub(super) fn new(tier: &CompetitionTier, edition: u16, stage: CompetitionStage) -> Self {
@@ -59,10 +137,41 @@ impl Review {
                 | CompetitionStage::Qualifying
                 | CompetitionStage::GroupStage
         );
+        let cup = tier == &CompetitionTier::CopaLibertadores;
+        let revision = if cup {
+            match stage {
+                CompetitionStage::RoundOf32 | CompetitionStage::RoundOf16 => 2,
+                CompetitionStage::QuarterFinals => 3,
+                CompetitionStage::SemiFinals | CompetitionStage::Final => 4,
+                _ => 1,
+            }
+        } else if knockout {
+            2
+        } else {
+            1
+        };
         Self {
             competition: tier.slug(),
             edition,
             knockout,
+            identity: EditionId {
+                competition: CompetitionId::Continental(tier.league_id()),
+                association: AssociationId::Confederation(if cup { 3 } else { 1 }),
+                level: TeamLevel::Senior,
+                start_year: edition,
+                profile_version: 1,
+            },
+            rule: if cup {
+                Registration::Libertadores
+            } else {
+                Registration::Uefa {
+                    senior: 25,
+                    local: 8,
+                    club_trained: 4,
+                    amendments: 3,
+                }
+            },
+            revision,
         }
     }
 }
@@ -75,12 +184,14 @@ pub struct ContinentalSquad {
     senior: Vec<Place>,
     youth: Vec<Place>,
     cover: Vec<Place>,
+    keeper_minimum_met: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ContinentalSquads {
     entries: Vec<ContinentalSquad>,
     pub(crate) next: Option<Review>,
+    approvals: Vec<KeeperApproval>,
 }
 
 impl ContinentalSquads {
@@ -121,10 +232,8 @@ impl ContinentalCompetitions {
         countries: &mut [Country],
         day: NaiveDate,
         commitments: &MatchdayCommitments,
+        rules: &FootballRules,
     ) {
-        if !CareerComparison::enabled() {
-            return;
-        }
         let competitions = [
             (
                 CompetitionTier::ChampionsLeague,
@@ -153,7 +262,7 @@ impl ContinentalCompetitions {
                 .iter()
                 .filter(|m| m.date == day && m.result.is_none())
             {
-                let review = Review::new(&tier, year, tie.stage);
+                let review = Review::for_stage(&tier, year, tie.stage, rules);
                 fixtures.insert(tie.home_team, (review, tie.away_team));
                 fixtures.insert(tie.away_team, (review, tie.home_team));
             }
@@ -169,7 +278,30 @@ impl ContinentalCompetitions {
     }
 }
 
+#[derive(Clone, Debug)]
+pub struct KeeperApproval {
+    pub edition: EditionId,
+    pub club: u32,
+    pub replacement: u32,
+    pub injured: u32,
+    pub from: NaiveDate,
+    pub through: NaiveDate,
+    pub source: String,
+}
+
 impl Club {
+    pub fn approve_continental_keeper(&mut self, approval: KeeperApproval) -> bool {
+        if approval.club != self.id
+            || approval.from > approval.through
+            || approval.source.trim().is_empty()
+            || approval.replacement == approval.injured
+        {
+            return false;
+        }
+        self.continental_squads.approvals.push(approval);
+        true
+    }
+
     fn submit_continental_squad(
         &mut self,
         review: Review,
@@ -191,7 +323,13 @@ impl Club {
         let existing = current.filter(|s| s.review == review);
         let mut list = match existing {
             Some(current) => current.clone(),
-            None => ContinentalSquad::select(self, main, review, day),
+            None => ContinentalSquad::select(
+                self,
+                main,
+                review,
+                day,
+                current.filter(|s| s.review.edition == review.edition),
+            ),
         };
         list.matchday = day;
         list.emergency_cover(self, main, opponent, commitments);
@@ -208,9 +346,15 @@ struct Candidate {
     declared_keeper: bool,
     first_team: bool,
     level: u8,
+    club_trained: bool,
+    local: bool,
 }
 
 impl Candidate {
+    fn keeper(&self) -> bool {
+        self.group == 0
+    }
+
     fn read(player: &Player, side: &Team, main: &Team, date: NaiveDate) -> Self {
         let role = player.position();
         let declared_keeper = role.is_goalkeeper()
@@ -218,12 +362,24 @@ impl Candidate {
                 plan.number_one() == Some(player.id) || plan.deputy() == Some(player.id)
             });
         let level = SeniorRole::read(player, role, main, date).level(main, role);
+        let history = &player.playing_record;
+        let club_trained = history
+            .training(player.birth_date, date, true, |s| s.club == main.club_id)
+            == TrainingCredit::Qualified;
+        let local = club_trained
+            || history.current().is_some_and(|active| {
+                history.training(player.birth_date, date, true, |s| {
+                    s.association == active.association
+                }) == TrainingCredit::Qualified
+            });
         Self {
             place: Place::of(player),
             group: role.position_group().index(),
             declared_keeper,
             first_team: side.id == main.id,
             level: level.unwrap_or_default(),
+            club_trained,
+            local,
         }
     }
 
@@ -239,9 +395,24 @@ impl Candidate {
 }
 
 impl ContinentalSquad {
+    #[cfg(test)]
     const LIMIT: usize = 25;
     // Leave four flexible places once the lines of the side have cover.
     const COVER: [usize; 4] = [3, 7, 7, 4];
+    const UEFA_LIST_A_KEEPERS: usize = 2;
+    const UEFA_TOTAL_KEEPERS: usize = 3;
+
+    pub(crate) fn waives_prior_appearance(&self) -> bool {
+        self.review.waives_prior_appearance()
+    }
+
+    pub(super) fn valid(&self) -> bool {
+        self.keeper_minimum_met
+    }
+
+    pub(crate) fn identity(&self) -> EditionId {
+        self.review.identity
+    }
 
     pub(crate) fn edition(&self) -> u16 {
         self.review.edition
@@ -252,50 +423,83 @@ impl ContinentalSquad {
     }
 
     pub(crate) fn admits(&self, player: &Player) -> bool {
-        self.registered(player) || self.covers(player)
+        (self.keeper_minimum_met && self.registered(player)) || self.covers(player)
     }
 
     fn registered(&self, player: &Player) -> bool {
-        // A loan joins the borrower's list on arrival, including between
-        // submission dates. It never uses a permanent member's place.
-        if let Some(loan) = &player.contract_loan {
-            return loan.loan_to_club_id == Some(self.club)
-                && loan.started.is_none_or(|day| day <= self.matchday)
-                && self.matchday <= loan.expiration;
+        if !Review::loan_allows(player, self.club, self.matchday) {
+            return false;
         }
         let place = Place::of(player);
         self.senior.contains(&place) || self.youth.contains(&place)
     }
 
-    fn select(club: &Club, main: &Team, review: Review, day: NaiveDate) -> Self {
+    fn select(
+        club: &Club,
+        main: &Team,
+        review: Review,
+        day: NaiveDate,
+        previous: Option<&Self>,
+    ) -> Self {
+        let europe = matches!(review.rule, Registration::Uefa { .. });
+        let cutoff = NaiveDate::from_ymd_opt(i32::from(review.edition) - 21, 1, 1).unwrap();
         let mut youth = Vec::new();
         let mut candidates = Vec::new();
+        let mut youth_keepers = Vec::new();
         for (side, p) in club.teams.players_by_side() {
-            if p.is_on_loan() || !review.eligible(p, club.id, &main.slug, day) {
+            if !review.eligible(p, club.id, &main.slug, day) {
                 continue;
             }
-            if p.age(day) <= 21
-                && StuckCareerScan::club_tenure_days(p, day).is_some_and(|days| days >= 730)
+            if europe
+                && p.birth_date >= cutoff
+                && p.playing_record.current().is_some_and(|active| {
+                    p.playing_record
+                        .list_b(club.id, active.association, p.birth_date, day)
+                })
             {
-                youth.push(Place::of(p));
+                if p.position().is_goalkeeper() {
+                    youth_keepers.push(Candidate::read(p, side, main, day));
+                } else {
+                    youth.push(Place::of(p));
+                }
             } else {
                 candidates.push(Candidate::read(p, side, main, day));
             }
         }
+        let required = if europe {
+            Self::allocate_keepers(&mut candidates, youth_keepers, &mut youth)
+        } else {
+            0
+        };
         candidates.sort_unstable_by_key(|p| Reverse(p.rank()));
+        // The unrestricted places can run out before the positional cover
+        // targets are met. Submit the mandatory keepers against the same
+        // quotas and amendment limit before ranking the rest of the squad.
+        let mut priority = candidates.iter().filter(|p| p.keeper()).take(required);
         let mut remaining = Self::COVER;
-        let mut senior = Vec::with_capacity(Self::LIMIT);
-        for p in &candidates {
-            if remaining[p.group] > 0 {
-                senior.push(p.place);
-                remaining[p.group] -= 1;
-            }
-        }
-        for p in &candidates {
-            if senior.len() == Self::LIMIT {
-                break;
-            }
-            if !senior.contains(&p.place) {
+        let mut senior = Vec::new();
+        let (limit, open, outside, changes) = review.limits();
+        let (mut foreign, mut external, mut added) = (0, 0, 0);
+        let mut keepers = 0;
+        for fill in [false, true] {
+            for p in priority.by_ref().chain(&candidates) {
+                let new = previous.is_some_and(|list| !list.senior.contains(&p.place));
+                if senior.len() == limit
+                    || senior.contains(&p.place)
+                    || (!fill && remaining[p.group] == 0)
+                    || (new && added >= changes)
+                    || (!p.local && foreign >= open)
+                    || (!p.club_trained && external >= outside)
+                {
+                    continue;
+                }
+                foreign += usize::from(!p.local);
+                external += usize::from(!p.club_trained);
+                added += usize::from(new);
+                keepers += usize::from(p.keeper());
+                if !fill {
+                    remaining[p.group] -= 1;
+                }
                 senior.push(p.place);
             }
         }
@@ -306,6 +510,28 @@ impl ContinentalSquad {
             senior,
             youth,
             cover: Vec::new(),
+            keeper_minimum_met: keepers >= required,
+        }
+    }
+
+    /// A List B keeper can take a senior place if the club needs him
+    /// there. Only a keeper left on List B can cover the third place.
+    fn allocate_keepers(
+        candidates: &mut Vec<Candidate>,
+        mut youth_keepers: Vec<Candidate>,
+        youth: &mut Vec<Place>,
+    ) -> usize {
+        let seniors = candidates.iter().filter(|p| p.keeper()).count();
+        youth_keepers.sort_unstable_by_key(|p| Reverse(p.rank()));
+        let promote = Self::UEFA_LIST_A_KEEPERS
+            .saturating_sub(seniors)
+            .min(youth_keepers.len());
+        candidates.extend(youth_keepers.drain(..promote));
+        if youth_keepers.is_empty() {
+            Self::UEFA_TOTAL_KEEPERS
+        } else {
+            youth.extend(youth_keepers.into_iter().map(|p| p.place));
+            Self::UEFA_LIST_A_KEEPERS
         }
     }
 
@@ -318,6 +544,28 @@ impl ContinentalSquad {
                 .review
                 .eligible(player, club.id, &main.slug, self.matchday)
             {
+                let decision = if self.youth.contains(&Place::of(player)) {
+                    ListDecision::Youth
+                } else if self.registered(player) {
+                    ListDecision::Senior
+                } else {
+                    ListDecision::OutsideQuota
+                };
+                player.playing_record.decisions.push(Submission {
+                    edition: self.review.identity,
+                    club: club.id,
+                    registration: player.registration,
+                    effective: self.matchday,
+                    next: (!self.registered(player)).then_some(
+                        match (self.review.rule, self.review.revision) {
+                            (_, 1) => NextSubmission::Knockout,
+                            (Registration::Libertadores, 2) => NextSubmission::QuarterFinals,
+                            (Registration::Libertadores, 3) => NextSubmission::SemiFinals,
+                            _ => NextSubmission::NextEdition,
+                        },
+                    ),
+                    decision,
+                });
                 player
                     .mind
                     .career
@@ -335,6 +583,7 @@ impl ContinentalSquad {
     ) {
         self.cover.clear();
         let fixture = FixtureEligibility {
+            competition: Some(self.review.identity.competition),
             team_id: main.id,
             club_id: Some(self.club),
             team_slug: main.slug.clone(),
@@ -345,49 +594,35 @@ impl ContinentalSquad {
             ..Default::default()
         };
         let unavailable = commitments.spoken_for(club, main.id);
-        let mut keepers = 0usize;
-        let mut outfield = 0usize;
-        let mut spare = Vec::new();
-        for (side, p) in club.teams.players_by_side() {
-            if unavailable.contains(&p.id)
-                || !self.review.eligible(p, club.id, &main.slug, self.matchday)
-                || !PlayerAvailability::is_available(p, false)
-                || !matches!(
-                    EligibilityEvaluator::evaluate(p, &fixture, self.matchday, false),
-                    EligibilityDecision::Eligible | EligibilityDecision::SoftLimited { .. }
-                )
+        for approval in &club.continental_squads.approvals {
+            if approval.edition != self.review.identity
+                || approval.from > self.matchday
+                || approval.through < self.matchday
             {
                 continue;
             }
-            if self.admits(p) {
-                if p.positions.is_goalkeeper() {
-                    keepers += 1;
-                } else {
-                    outfield += 1;
-                }
-            } else if !p.is_on_loan() {
-                spare.push((side, p));
+            let injured = club.teams.players_by_side().any(|(_, p)| {
+                p.id == approval.injured
+                    && p.positions.is_goalkeeper()
+                    && p.player_attributes.is_injured
+                    && self.registered(p)
+            });
+            if !injured {
+                continue;
             }
-        }
-        if keepers > 0 && outfield >= 10 {
-            return;
-        }
-        spare.sort_by_cached_key(|(side, p)| {
-            Reverse(Candidate::read(p, side, main, self.matchday).rank())
-        });
-        for (_, p) in spare {
-            if p.positions.is_goalkeeper() {
-                if keepers > 0 {
-                    continue;
-                }
-                keepers += 1;
-            } else {
-                if outfield >= 10 {
-                    continue;
-                }
-                outfield += 1;
+            if let Some((_, player)) = club.teams.players_by_side().find(|(_, p)| {
+                p.id == approval.replacement
+                    && p.positions.is_goalkeeper()
+                    && !unavailable.contains(&p.id)
+                    && self.review.eligible(p, club.id, &main.slug, self.matchday)
+                    && PlayerAvailability::is_available(p, false)
+                    && matches!(
+                        EligibilityEvaluator::evaluate(p, &fixture, self.matchday, false),
+                        EligibilityDecision::Eligible | EligibilityDecision::SoftLimited { .. }
+                    )
+            }) {
+                self.cover.push(Place::of(player));
             }
-            self.cover.push(Place::of(p));
         }
     }
 }

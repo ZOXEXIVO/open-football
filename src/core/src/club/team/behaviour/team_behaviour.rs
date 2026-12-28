@@ -163,7 +163,13 @@ impl TeamBehaviour {
         // a high-leadership / high-professionalism captain is present,
         // the friction softens. The opposite case — a controversial
         // captain — is handled by the general mood-spread already.
-        Self::process_captain_mediation(players, official_captain, official_vice, &mut result);
+        Self::process_captain_mediation(
+            players,
+            official_captain,
+            official_vice,
+            ctx.simulation.date.date(),
+            &mut result,
+        );
 
         // Contract jealousy — a teammate's new big deal unsettles the
         // lower-paid players around them, especially ones who weren't

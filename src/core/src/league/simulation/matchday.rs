@@ -1,7 +1,9 @@
+use crate::club::board::Rivalries;
 use crate::club::finance::RevenueModel;
 use crate::club::staff::perception::{
     AbilityEstimator, CoachProfile, DevelopmentFormEvidence, SeniorRole, SeniorStandard,
 };
+use crate::competitions::{AssociationId, CompetitionId, EditionId, FixtureId, RoundId, TeamLevel};
 use crate::context::GlobalContext;
 use crate::league::simulation::context::MatchdaySide;
 use crate::league::{
@@ -123,7 +125,7 @@ impl League {
         scheduled_matches
             .par_iter()
             .map(|scheduled_match| {
-                Self::build_match(
+                let mut game = Self::build_match(
                     scheduled_match,
                     clubs,
                     &lookup,
@@ -135,9 +137,73 @@ impl League {
                     is_cup,
                     self.regulations.bench_size,
                     commitments,
-                )
+                );
+                if !friendly {
+                    game.fixture.identity =
+                        self.fixture_identity(scheduled_match, &lookup, knockout);
+                }
+                game
             })
             .collect()
+    }
+
+    fn fixture_identity(
+        &self,
+        game: &LeagueMatch,
+        lookup: &MatchdayLookup<'_>,
+        knockout: bool,
+    ) -> Option<FixtureId> {
+        let calendar = self.settings.season_calendar();
+        let start_year = game.cup_edition.unwrap_or_else(|| {
+            let opening = self
+                .schedule
+                .tours
+                .first()
+                .and_then(|tour| tour.items.first())
+                .map_or(game.date, |item| item.date);
+            calendar.season_of(opening.date()).opening_year as u16
+        });
+        let (competition, round) = if self.is_cup {
+            (
+                CompetitionId::DomesticCup(game.league_id),
+                RoundId::Knockout(game.cup_round?),
+            )
+        } else if knockout {
+            (
+                CompetitionId::DomesticLeague(game.league_id),
+                RoundId::Playoff(game.cup_round?),
+            )
+        } else {
+            let (index, tour) = self
+                .schedule
+                .tours
+                .iter()
+                .enumerate()
+                .find(|(_, tour)| tour.items.iter().any(|item| item.id == game.id))?;
+            let split = self
+                .split_stage_tour_boundary()
+                .map(|limit| if index < limit { 1 } else { 2 });
+            (
+                CompetitionId::DomesticLeague(game.league_id),
+                RoundId::League {
+                    split,
+                    matchday: tour.num,
+                },
+            )
+        };
+        Some(FixtureId {
+            edition: EditionId {
+                competition,
+                association: AssociationId::Domestic(self.country_id),
+                level: TeamLevel::Senior,
+                start_year,
+                profile_version: self.profile_version,
+            },
+            round,
+            leg: 1,
+            home: lookup.team(game.home_team_id)?.into(),
+            away: lookup.team(game.away_team_id)?.into(),
+        })
     }
 
     /// Stamp played results back onto `scheduled_matches` (paired by
@@ -208,7 +274,9 @@ impl League {
         let date = ctx.simulation.date.date();
         let home_club = lookup.club(home_team.club_id);
         let away_club = lookup.club(away_team.club_id);
-        let is_derby = Self::match_is_derby(home_club, away_club);
+        let is_derby = home_club
+            .zip(away_club)
+            .is_some_and(|(home, away)| Rivalries::between(home, away, date) >= 0.6);
         let bracket = Self::match_bracket(scheduled_match, knockout);
         let home_rep = home_team.reputation.market_value_score();
         let away_rep = away_team.reputation.market_value_score();
@@ -217,7 +285,13 @@ impl League {
             scheduled_match.cup_edition,
         ));
 
+        let competition_id = if is_cup {
+            CompetitionId::DomesticCup(scheduled_match.league_id)
+        } else {
+            CompetitionId::DomesticLeague(scheduled_match.league_id)
+        };
         let home_side = Self::build_match_side(
+            competition_id,
             home_team,
             home_club,
             away_team,
@@ -235,6 +309,7 @@ impl League {
             cup_slug,
         );
         let away_side = Self::build_match_side(
+            competition_id,
             away_team,
             away_club,
             home_team,
@@ -256,7 +331,7 @@ impl League {
             Self::select_match_squads(&home_side, &away_side, clubs, ctx, friendly, commitments);
 
         let competition = Self::match_competition_kind(friendly, is_cup);
-        let fixture = Self::build_match_fixture(
+        let mut fixture = Self::build_match_fixture(
             scheduled_match,
             date,
             competition,
@@ -267,6 +342,8 @@ impl League {
             is_derby,
             ctx,
         );
+        fixture.managers =
+            [home_team, away_team].map(|team| team.staffs.social_head_coach().map(|s| s.id));
         Match::make(
             scheduled_match.id.clone(),
             scheduled_match.league_id,
@@ -287,14 +364,6 @@ impl League {
         }
     }
 
-    /// Either club listing the other as a rival makes the fixture a derby.
-    fn match_is_derby(home_club: Option<&Club>, away_club: Option<&Club>) -> bool {
-        match (home_club, away_club) {
-            (Some(h), Some(a)) => h.is_rival(a.id) || a.is_rival(h.id),
-            _ => false,
-        }
-    }
-
     /// A tie with no round on it is the only one there is.
     fn match_bracket(scheduled_match: &LeagueMatch, knockout: bool) -> Option<(u8, u8)> {
         knockout.then(|| {
@@ -306,6 +375,7 @@ impl League {
     /// Build one side's selection context.
     #[allow(clippy::too_many_arguments)]
     fn build_match_side<'a>(
+        competition_id: CompetitionId,
         team: &'a Team,
         club: Option<&'a Club>,
         opponent: &'a Team,
@@ -323,6 +393,7 @@ impl League {
         cup_slug: Option<(&'a str, Option<u16>)>,
     ) -> MatchdaySide<'a> {
         MatchdaySide {
+            competition_id: Some(competition_id),
             team,
             club,
             opponent,
@@ -534,14 +605,25 @@ impl League {
         is_derby: bool,
         ctx: &GlobalContext<'_>,
     ) -> FixtureContext {
+        let rivalry = home_side
+            .club
+            .zip(away_side.club)
+            .map_or(f32::from(u8::from(is_derby)), |(h, a)| {
+                Rivalries::between(h, a, date)
+            });
+        let form = home_team.match_history.recent_wins_ratio(5);
+        let factor = ctx
+            .country
+            .as_ref()
+            .map_or(1.0, |c| c.stadium_attendance_factor);
         let mut fixture = FixtureContext::new(&scheduled_match.id, date, competition, knockout)
             .with_importance((home_side.stakes + away_side.stakes) * 0.5)
-            .with_gate(RevenueModel::utilisation(
+            .with_gate(RevenueModel::demand(
                 home_team.reputation.overall_score(),
-                1.0,
-                1.0,
+                1.0 + (form - 0.5) * 0.4 + rivalry * 0.2,
+                factor,
             ))
-            .with_rivalry(if is_derby { 1.0 } else { 0.0 });
+            .with_rivalry(rivalry);
         fixture.cup_edition = scheduled_match.cup_edition;
         if let Some(continent) = &ctx.continent {
             fixture = fixture.on_continent(continent.id());
@@ -840,7 +922,7 @@ impl MatchdayPool {
         let mut reserves: Vec<_> = commitments.assigned_to(club, team_id).collect();
 
         let available = |p: &&Player| {
-            League::is_player_available(p, is_friendly) && ctx.eligibility.registered(p)
+            League::is_player_available(p, is_friendly) && ctx.eligibility.registered(p, ctx.date)
         };
         if let Some(squad) = &ctx.eligibility.continental {
             for p in club
@@ -956,7 +1038,9 @@ impl YouthSeniorCallUp {
             if p.positions.is_goalkeeper() {
                 continue;
             }
-            if !League::is_player_available(p, ctx.is_friendly) || !ctx.eligibility.registered(p) {
+            if !League::is_player_available(p, ctx.is_friendly)
+                || !ctx.eligibility.registered(p, ctx.date)
+            {
                 continue;
             }
             if spoken_for.contains(&p.id) || reserves.iter().any(|r| r.id == p.id) {
@@ -1265,7 +1349,7 @@ mod tests {
         Club::new(
             id,
             "Club".to_string(),
-            Location::new(1),
+            Location::new(id),
             ClubFinances::new(10_000_000, Vec::new()),
             ClubAcademy::new(3),
             ClubStatus::Professional,
@@ -1632,6 +1716,7 @@ mod tests {
         use crate::{StaffClubContract, StaffPosition, StaffStatus, StaffStub};
         let mut main = md_team(1, 12, TeamType::Main, md_full_squad(100, 116));
         let mut coach = StaffStub::build();
+        coach.id = 7;
         coach.contract = Some(StaffClubContract::new(
             50000,
             md_date() + Duration::days(700),

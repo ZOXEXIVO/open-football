@@ -17,7 +17,7 @@ pub use formatting::*;
 pub use logging::*;
 pub use numeric::*;
 pub use performance::{
-    AllocationCount, AllocationProbe, PerformanceProfiler, PhaseScope, StageScope,
+    AllocationCount, AllocationProbe, PhaseScope, SimulationProfiler, StageScope,
 };
 pub use random::*;
 pub use strings::*;

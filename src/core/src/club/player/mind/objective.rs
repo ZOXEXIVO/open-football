@@ -51,6 +51,7 @@ pub enum Measure {
     Work(SkillKey),
     CallUp,
     Caps,
+    Tournament,
     Registration,
     Promotion,
     Honours,
@@ -545,6 +546,7 @@ impl Deliberation<'_> {
         let competition = self.competition();
         let personal = self.personal();
         let prospects = self.prospects();
+        let international = self.international();
         let senior = self.situation.considers_senior_football()
             && self.player.can_seek_football_move(self.date);
         let access = if senior {
@@ -556,7 +558,7 @@ impl Deliberation<'_> {
         let best = [
             access.or_else(|| if senior { self.football() } else { None }),
             self.continental(),
-            self.international(),
+            international,
             placement,
             competition,
             personal,
@@ -567,6 +569,10 @@ impl Deliberation<'_> {
         .max_by(|a, b| a.strength.total_cmp(&b.strength));
         if let Some(current) = self.player.mind.career.objective
             && current.club == self.club
+            && (!matches!(
+                current.measure,
+                Measure::CallUp | Measure::Caps | Measure::Tournament
+            ) || international.is_some_and(|aim| aim.measure == current.measure))
             && (!matches!(current.measure, Measure::Minutes | Measure::Starts(_))
                 || access.map_or(senior, |next| {
                     next.action == current.action && next.reason == current.reason
@@ -659,6 +665,7 @@ impl Player {
         if !CareerComparison::enabled() || self.is_retired() || club == 0 {
             return;
         }
+        self.review_ambitions(situation, date, club);
         self.update_isolation(situation, date);
         self.consider_invitation(situation, date, club);
         if self.mind.career.history.review_window(situation, date)

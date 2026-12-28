@@ -41,3 +41,27 @@ release or a signing as they were before it.
 #### Scenario: Tired legs travel
 - **WHEN** a player with heavy recovery debt moves on loan
 - **THEN** his recovery debt at the borrowing club is what it was at the lending club
+
+### Requirement: A player carries one physical workload across teams
+
+All actual minutes and exertion SHALL contribute once to the player's physical load, fatigue, recovery needs and relevant risk, including additional periods, internationals and play outside the senior side. The competitive and friendly minute windows SHALL retain their separate classifications. Physical exertion SHALL remain distinct from competitive standing. Match records, club processing and national-team processing SHALL NOT charge the same work twice. Recovery and injury progression SHALL continue once per day across call-ups, release, transfer and return.
+
+#### Scenario: A long knockout tie
+
+- **WHEN** an international completes 120 competitive minutes and his club processes the result and his return twice
+- **THEN** 120 minutes enter his competitive record once, his condition and recovery reflect one full performance and any resulting injury remains with him
+- **AND** an unused substitute incurs no match exertion
+
+#### Scenario: Youth work counts physically
+
+- **WHEN** a player completes a youth-league match before joining the seniors for the next fixture
+- **THEN** his physical recovery reflects the work even though he gains no senior competitive minutes or first-team standing
+
+### Requirement: A season change preserves actual availability
+
+Opening a club season SHALL preserve ongoing international duty, last appearance dates, injuries and outstanding recovery needs. Fitness and sharpness SHALL reflect actual recovery and eligible work. A date change alone SHALL NOT count as rest, attendance or a release from national duty.
+
+#### Scenario: A tournament overlaps preseason
+
+- **WHEN** a club opens preseason one day after its player completes a tournament match and the player remains with his country
+- **THEN** the club still sees yesterday's workload and match date, cannot select him and awards no camp benefit until he actually attends

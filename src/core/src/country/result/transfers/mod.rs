@@ -1,4 +1,5 @@
 use std::mem::take;
+mod clearance;
 pub(crate) mod config;
 pub(crate) mod execution;
 pub mod free;
@@ -33,7 +34,7 @@ use crate::transfers::squad::SquadReviewPass;
 use crate::transfers::view::world::ForeignPool;
 use crate::transfers::view::world::WorldPool;
 use crate::transfers::{MarketMap, ScoutMarketDesk};
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::{Country, PlayerStatusType};
 use chrono::NaiveDate;
@@ -268,7 +269,7 @@ impl TransferTick {
         // country — the buyer was debited during the parallel Phase-A
         // pass; the foreign seller is credited here or the money is
         // destroyed.
-        let stage = PerformanceProfiler::stage_scope("drain_clause_credits", 3);
+        let stage = SimulationProfiler::stage_scope("Credit transfer clauses", 3);
         for credit in &ops.cross_country_clause_credits {
             if let Some(club) = data.club_mut(credit.club) {
                 club.finance.adjust_cash(credit.amount);
@@ -289,7 +290,7 @@ impl TransferTick {
         // the seller's country is addressable. Delivered BEFORE the
         // deferred executions below so a player whose deal collapsed
         // hears about it before any unrelated roster churn.
-        PerformanceProfiler::stage("drain_player_signals", 3, || {
+        SimulationProfiler::stage("Apply player signals", 3, || {
             Self::deliver_pending_player_signals(data, &ops.player_signals)
         });
 
@@ -312,7 +313,7 @@ impl TransferTick {
         // Phase 2: move every completed transfer (domestic + foreign). The
         // interest sweep and everything that must follow it wait for
         // [`Self::conclude`].
-        let stage = PerformanceProfiler::stage_scope("drain_execute_transfers", 3);
+        let stage = SimulationProfiler::stage_scope("Execute transfers", 3);
         let moves = TransferExecutor::move_all(data, &ops.deferred_transfers, current_date);
         drop(stage);
 
@@ -342,7 +343,7 @@ impl TransferTick {
         date: NaiveDate,
     ) {
         let offers = tails.iter_mut().flat_map(|t| take(&mut t.global_signings));
-        let pool_signings = PerformanceProfiler::stage("drain_pool_signings", 2, || {
+        let pool_signings = SimulationProfiler::stage("Sign free agents", 2, || {
             GlobalFreeAgentPool::settle_offers(data, offers, date)
         });
         let swept: Vec<u32> = tails
@@ -351,7 +352,7 @@ impl TransferTick {
             .chain(pool_signings)
             .chain(tails.iter().flat_map(|t| t.moves.moved.iter().copied()))
             .collect();
-        PerformanceProfiler::stage("drain_interest_sweep", 2, || {
+        SimulationProfiler::stage("Review transfer interest", 2, || {
             ApproachPass::cleanup_player_transfer_interest_batch(data, &swept)
         });
 
@@ -410,7 +411,7 @@ impl TransferTick {
 
     fn open_foreign_markets(data: &mut SimulatorData, date: NaiveDate, markets: &mut Vec<u32>) {
         if !markets.is_empty() {
-            PerformanceProfiler::phase("drain_foreign_negotiations", 2, || {
+            SimulationProfiler::phase("Process foreign negotiations", 2, || {
                 ApproachPass::open_foreign_markets(data, markets, date)
             });
             markets.clear();
@@ -490,15 +491,15 @@ impl TransferTick {
         summary: &mut TransferActivitySummary,
         ops: &mut DeferredTransferOps,
     ) {
-        let country_name = country.name.clone();
+        let country_name = SimulationProfiler::capture_label(&country.name);
 
         // Resolve pending negotiations — club-to-club moves for the
         // deferred execution queue, plus free-agent negotiation
         // outcomes: pool signings whose medical just cleared (executed
         // against `data.free_agents` in Phase C) and rejected-offer
         // counters for pool players who declined personal terms.
-        let outcomes = PerformanceProfiler::stage_labelled(
-            "tm_resolve_negotiations",
+        let outcomes = SimulationProfiler::stage_labelled(
+            "Resolve negotiations",
             3,
             || country_name.clone(),
             || {
@@ -540,8 +541,8 @@ impl TransferTick {
         // actually lands on the books over time. Credits owed to
         // foreign sellers can't be applied inside this country borrow —
         // they ride up on `ops` and drain globally in Phase C.
-        ops.cross_country_clause_credits = PerformanceProfiler::stage_labelled(
-            "tm_clause_settle",
+        ops.cross_country_clause_credits = SimulationProfiler::stage_labelled(
+            "Settle transfer clauses",
             3,
             || country_name.clone(),
             || TransferClauseSettler::settle_due(country, current_date),
@@ -551,8 +552,8 @@ impl TransferTick {
         // signings sourced from the global pool (`data.free_agents`),
         // which we execute after the country borrow ends — appended to
         // the negotiation-driven pool signings collected above.
-        let pool_signings = PerformanceProfiler::stage_labelled(
-            "tm_handle_free_agents",
+        let pool_signings = SimulationProfiler::stage_labelled(
+            "Process free agents",
             3,
             || country_name.clone(),
             || {
@@ -581,8 +582,8 @@ impl TransferTick {
         // renew, so they move directly to a domestic rival on expiry
         // instead of lingering in the open pool. Window-independent — a
         // pre-contract is legal year-round inside the six-month window.
-        PerformanceProfiler::stage_labelled(
-            "tm_pre_contracts",
+        SimulationProfiler::stage_labelled(
+            "Review pre-contracts",
             3,
             || country_name.clone(),
             || PreContractManager::stage(country, current_date, config),
@@ -609,7 +610,7 @@ impl TransferTick {
         foreign_players: ForeignPool<'_>,
         market_map: &MarketMap,
     ) {
-        let country_name = country.name.clone();
+        let country_name = SimulationProfiler::capture_label(&country.name);
 
         // ── Year-round: planning and knowledge ──────────────────────
         //
@@ -625,14 +626,14 @@ impl TransferTick {
         // the work by the length of the year — it spreads the same work
         // across it, which is the point. The passes that MOVE money or
         // players stay inside the window below.
-        PerformanceProfiler::stage_labelled(
-            "tm_evaluate_squads",
+        SimulationProfiler::stage_labelled(
+            "Evaluate squads",
             3,
             || country_name.clone(),
             || SquadReviewPass::evaluate_squads(country, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_staff_recommendations",
+        SimulationProfiler::stage_labelled(
+            "Gather staff recommendations",
             3,
             || country_name.clone(),
             || {
@@ -644,8 +645,8 @@ impl TransferTick {
                 )
             },
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_process_staff_recs",
+        SimulationProfiler::stage_labelled(
+            "Process staff recommendations",
             3,
             || country_name.clone(),
             || {
@@ -666,44 +667,44 @@ impl TransferTick {
         // markets it wants covered and hires the person who covers one it
         // does not. The only channel by which a corridor the shipped data
         // never named can appear in a save — see [`ScoutMarketDesk`].
-        PerformanceProfiler::stage_labelled(
-            "tm_scout_market_desk",
+        SimulationProfiler::stage_labelled(
+            "Review scouting market",
             3,
             || country_name.clone(),
             || ScoutMarketDesk::run(country, market_map, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_refresh_watchlists",
+        SimulationProfiler::stage_labelled(
+            "Refresh watchlists",
             3,
             || country_name.clone(),
             || Watchlist::refresh_watchlists(country, world_pool, market_map, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_assign_scouts",
+        SimulationProfiler::stage_labelled(
+            "Assign scouts",
             3,
             || country_name.clone(),
             || ScoutingPass::assign_scouts(country, world_pool, market_map, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_assign_match_scouts",
+        SimulationProfiler::stage_labelled(
+            "Assign match scouts",
             3,
             || country_name.clone(),
             || ScoutingPass::assign_scouts_to_matches(country, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_match_scouting",
+        SimulationProfiler::stage_labelled(
+            "Scout matches",
             3,
             || country_name.clone(),
             || ScoutingPass::process_match_scouting(country, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_process_scouting",
+        SimulationProfiler::stage_labelled(
+            "Process scouting reports",
             3,
             || country_name.clone(),
             || ScoutingPass::process_scouting(country, foreign_players, current_date, market_map),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_recruitment_meetings",
+        SimulationProfiler::stage_labelled(
+            "Hold recruitment meetings",
             3,
             || country_name.clone(),
             || MeetingPass::run_recruitment_meetings(country, current_date),
@@ -721,11 +722,11 @@ impl TransferTick {
         placement_reach: &PlacementReachIndex,
         summary: &mut TransferActivitySummary,
     ) {
-        let country_name = country.name.clone();
+        let country_name = SimulationProfiler::capture_label(&country.name);
 
         debug!("Transfer window is OPEN - simulating pipeline-driven market activity");
-        PerformanceProfiler::stage_labelled(
-            "tm_list_players",
+        SimulationProfiler::stage_labelled(
+            "List players",
             3,
             || country_name.clone(),
             || ListingPass::list_players_from_pipeline(country, current_date, summary),
@@ -734,14 +735,14 @@ impl TransferTick {
         // coherent block reason for) every available signed player,
         // right after the recommendation sweep so this tick's interest
         // is already visible.
-        PerformanceProfiler::stage_labelled(
-            "tm_circulate_available",
+        SimulationProfiler::stage_labelled(
+            "Circulate available players",
             3,
             || country_name.clone(),
             || MarketCirculation::circulate_available_players(country, market_map, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_build_shortlists",
+        SimulationProfiler::stage_labelled(
+            "Build shortlists",
             3,
             || country_name.clone(),
             || {
@@ -753,14 +754,14 @@ impl TransferTick {
                 )
             },
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_board_approvals",
+        SimulationProfiler::stage_labelled(
+            "Review board approvals",
             3,
             || country_name.clone(),
             || ShortlistPass::evaluate_board_approvals(country, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_initiate_negotiations",
+        SimulationProfiler::stage_labelled(
+            "Start negotiations",
             3,
             || country_name.clone(),
             || ApproachPass::initiate_negotiations(country, market_map, current_date),
@@ -772,8 +773,8 @@ impl TransferTick {
         // scanning lower club snatching him first. The scan then fills
         // everything the broadcast didn't place — the bulk of loan volume —
         // so prospects are never starved of takers (no scan deferral).
-        PerformanceProfiler::stage_labelled(
-            "tm_broadcast_loans",
+        SimulationProfiler::stage_labelled(
+            "Broadcast loan listings",
             3,
             || country_name.clone(),
             || LoanPipeline::broadcast_listed_loans(country, current_date),
@@ -784,20 +785,20 @@ impl TransferTick {
         // tier reach widening cumulatively downward until a buyer
         // responds. What the club does when a whole window goes by
         // unanswered is its board's call, at the window's close.
-        PerformanceProfiler::stage_labelled(
-            "tm_broadcast_transfers",
+        SimulationProfiler::stage_labelled(
+            "Broadcast transfer listings",
             3,
             || country_name.clone(),
             || LoanPipeline::broadcast_listed_transfers(country, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_scan_loan_market",
+        SimulationProfiler::stage_labelled(
+            "Scan the loan market",
             3,
             || country_name.clone(),
             || LoanPipeline::scan_loan_market(country, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_scan_foreign_loans",
+        SimulationProfiler::stage_labelled(
+            "Scan foreign loans",
             3,
             || country_name.clone(),
             || {
@@ -820,12 +821,12 @@ impl TransferTick {
         foreign_players: ForeignPool<'_>,
         market_map: &MarketMap,
     ) {
-        let country_name = country.name.clone();
+        let country_name = SimulationProfiler::capture_label(&country.name);
 
         // The department re-reads its own files weekly and closes those
         // whose case has gone.
-        PerformanceProfiler::stage_labelled(
-            "tm_review_files",
+        SimulationProfiler::stage_labelled(
+            "Review recruitment files",
             3,
             || country_name.clone(),
             || {
@@ -838,8 +839,8 @@ impl TransferTick {
             },
         );
 
-        PerformanceProfiler::stage_labelled(
-            "tm_shadow_reports",
+        SimulationProfiler::stage_labelled(
+            "Prepare shadow reports",
             3,
             || country_name.clone(),
             || ScoutingPass::refresh_shadow_reports(country, current_date),
@@ -848,14 +849,14 @@ impl TransferTick {
         // buyers' books even with the window shut. Runs outside the window
         // block (weekly cadence enforced inside) and only records scout
         // monitoring — never a negotiation.
-        PerformanceProfiler::stage_labelled(
-            "tm_breakout_form",
+        SimulationProfiler::stage_labelled(
+            "Check breakout form",
             3,
             || country_name.clone(),
             || FormWatch::scan_breakout_form(country, foreign_players, market_map, current_date),
         );
-        PerformanceProfiler::stage_labelled(
-            "tm_sync_wanted",
+        SimulationProfiler::stage_labelled(
+            "Update wanted players",
             3,
             || country_name.clone(),
             || ApproachPass::sync_wanted_status(country),

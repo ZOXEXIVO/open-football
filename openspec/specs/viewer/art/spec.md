@@ -60,7 +60,7 @@ Each perimeter hoarding SHALL display a lockup of a mark (initials in a rounded 
 
 ### Requirement: Goal netting visibly moves and reads as cord, not a flat sheet
 
-Both goals SHALL show a continuous grid of softly edged, off-white cords with open spaces between them. At rest the spacing between adjacent cords SHALL be approximately 12 cm across the back, sides and sloping roof. Cords SHALL have enough apparent thickness to remain visible during play, with a shaded profile and small, distinct joins at close range. The pattern SHALL stay attached to the net as it stretches and recovers.
+Both goals SHALL show a continuous grid of softly edged, off-white cords with open spaces between them. At rest the spacing between adjacent cords SHALL be approximately 12 cm across the back, sides and roof. Cords SHALL have enough apparent thickness to remain visible during play, with a shaded profile and small, distinct joins at close range. The pattern SHALL stay attached to the net as it stretches and recovers.
 
 #### Scenario: Looking through the back and side of a goal
 - **WHEN** a close camera looks through the back of either goal and moves around a corner towards the side and roof

@@ -525,13 +525,13 @@ impl Player {
         self.pending_pre_contract.as_ref()
     }
 
-    /// Stage (or replace) a pre-contract. The player keeps playing under
-    /// his current deal; the expiry pass executes the move when it lapses.
-    /// Stamps the `Trn` badge — the player has agreed a move that
-    /// executes later, which is exactly that status's meaning (and match
-    /// selection protects a near-departed asset accordingly).
+    /// A binding future arrival remains visible on the market. The
+    /// player remains eligible for his current club until registration.
     pub fn stage_pre_contract(&mut self, agreement: PreContractAgreement, date: NaiveDate) {
-        if self.future_purchase.is_some() {
+        if self.future_purchase.is_some()
+            || self.pending_pre_contract.is_some()
+            || !self.permits_contract(date, agreement.contract_years)
+        {
             return;
         }
         self.pending_pre_contract = Some(agreement);

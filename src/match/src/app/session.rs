@@ -126,12 +126,8 @@ impl Session {
     /// still-loading tick may leave the canvas drawing buffer empty.
     pub fn tick(&mut self, frame_ms: f64) -> Result<bool, JsValue> {
         let now = Instant::now();
-        let real = self.cost.begin(now, frame_ms);
-        self.delta = real.min(0.25);
-        let elapsed = Elapsed {
-            real,
-            step: f64::from(self.delta),
-        };
+        let elapsed = Elapsed::from_seconds(self.cost.begin(now, frame_ms));
+        self.delta = elapsed.step as f32;
         if self.surface.gl.is_context_lost() {
             return Err("match viewer lost its graphics context".into());
         }
@@ -206,19 +202,23 @@ impl Session {
         );
         self.controls
             .layout(&mut self.overlay, &self.config, &self.captions);
-        self.controls.draw(
-            &mut self.overlay,
-            &self.config,
-            &self.captions,
-            &self.view,
-            &self.recording,
-        );
+        let bar = self.controls.opacity(&self.config, &self.recording);
+        self.overlay.layer(bar, |canvas| {
+            self.controls.draw(
+                canvas,
+                &self.config,
+                &self.captions,
+                &self.view,
+                &self.recording,
+            );
+        });
         self.captions.over(
             &mut self.overlay,
             &self.config,
             &self.view,
             squad,
             &self.recording,
+            1. - bar,
         );
         self.controls.flight_pad(&mut self.overlay);
         let stadium = self.stadium.as_mut().ok_or("unfinished ground")?;

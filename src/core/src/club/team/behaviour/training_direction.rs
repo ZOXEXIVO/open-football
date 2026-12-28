@@ -28,15 +28,12 @@ use std::cmp::Ordering;
 pub(super) struct TrainingDirection;
 
 impl TrainingDirection {
-    /// Retraining is for the mouldable — past this age a player is what
-    /// he is.
+    /// Unprompted depth projects favour youth. Senior adaptations need
+    /// evidence of a role which better fits the player's remaining skills.
     const RETRAIN_MAX_AGE: u8 = 26;
     /// A secondary position must already be half-formed to build on.
     const RETRAIN_MIN_LEVEL: u8 = 10;
     const RETRAIN_MAX_LEVEL: u8 = 14;
-    /// Retraining tops out at solid-backup familiarity — the training
-    /// pitch makes a usable option, not a natural.
-    const RETRAIN_TARGET_LEVEL: u8 = 15;
     /// Plans lapse when they've run their course.
     const RETRAIN_MAX_DAYS: i64 = 240;
     const FITNESS_MAX_DAYS: i64 = 120;
@@ -193,22 +190,8 @@ impl TrainingDirection {
         for focus in &plan.focus_areas {
             match focus {
                 TrainingFocus::PositionRetraining(target) => {
-                    if let Some(entry) = player
-                        .positions
-                        .positions
-                        .iter_mut()
-                        .find(|p| p.position == *target)
-                    {
-                        if entry.level < Self::RETRAIN_TARGET_LEVEL {
-                            entry.level += 1;
-                        }
-                        if entry.level >= Self::RETRAIN_TARGET_LEVEL {
-                            done = true;
-                        }
-                    }
-                    if age_days >= Self::RETRAIN_MAX_DAYS {
-                        done = true;
-                    }
+                    done |=
+                        player.review_position(*target, today, age_days >= Self::RETRAIN_MAX_DAYS);
                 }
                 TrainingFocus::FitnessBuilding => {
                     if player.player_attributes.injury_proneness > 10 {
@@ -295,7 +278,7 @@ impl TeamBehaviour {
         // Squad shape: contracted, present players per position group.
         let mut group_counts: FxHashMap<PlayerFieldPositionGroup, usize> = FxHashMap::default();
         for p in players.players.iter() {
-            if p.is_on_loan() || p.contract.is_none() {
+            if p.contract.is_none() && !p.is_on_loan() {
                 continue;
             }
             *group_counts
@@ -321,7 +304,7 @@ impl TeamBehaviour {
         let coach_runs_mental_programs = head_coach.staff_attributes.mental.man_management >= 12;
 
         for player in players.players.iter_mut() {
-            if player.individual_training.is_some() || player.is_on_loan() {
+            if player.individual_training.is_some() || player.statuses.is_on_international_duty() {
                 continue;
             }
             let age = player.age(today);
@@ -421,13 +404,15 @@ impl Player {
         thin_groups: &[PlayerFieldPositionGroup],
         cfg: &HappinessConfig,
     ) -> bool {
-        if age > TrainingDirection::RETRAIN_MAX_AGE {
-            return false;
-        }
         let own_group = self.position().position_group();
         let overfull =
             group_counts.get(&own_group).copied().unwrap_or(0) > own_group.ideal_squad_depth();
-        let Some(target) = TrainingDirection::retrain_target(self, overfull, thin_groups) else {
+        let Some(target) = self.adaptation_target(age).or_else(|| {
+            if age > TrainingDirection::RETRAIN_MAX_AGE {
+                return None;
+            }
+            TrainingDirection::retrain_target(self, overfull, thin_groups)
+        }) else {
             return false;
         };
         // A role change reads as investment to the willing pro and as a
@@ -620,40 +605,69 @@ mod tests {
     }
 
     #[test]
-    fn retraining_plan_raises_familiarity_monthly_and_completes() {
-        let mut p = player_with_positions(
-            1,
-            vec![
-                (PlayerPositionType::Striker, 20),
-                (PlayerPositionType::MidfielderCenter, 13),
-            ],
-        );
-        let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
-        p.individual_training = Some(IndividualTrainingPlan {
-            player_id: 1,
-            focus_areas: vec![TrainingFocus::PositionRetraining(
-                PlayerPositionType::MidfielderCenter,
-            )],
-            intensity_modifier: 1.0,
-            special_instructions: Vec::new(),
-            started: Some(start),
-        });
-
-        // Month 1: 13 → 14, not done yet.
-        assert!(!TrainingDirection::progress(&mut p, start));
-        // Month 2: 14 → 15 — target familiarity reached, plan done.
+    fn an_ageing_winger_converts_only_after_attended_work_and_successful_games() {
+        use crate::TrainingType;
+        use chrono::Duration;
+        let wing = PlayerPositionType::AttackingMidfielderLeft;
+        let target = PlayerPositionType::MidfielderCenter;
+        let start = NaiveDate::from_ymd_opt(2035, 6, 1).unwrap();
+        let mut p = player_with_positions(1, vec![(wing, 20)]);
+        p.skills.technical.passing = 14.0;
+        p.skills.mental.decisions = 13.0;
+        p.skills.physical.pace = 9.0;
+        assert_eq!(p.adaptation_target(p.age(start)), Some(target));
+        p.install_training_plan(start, TrainingFocus::PositionRetraining(target), 1.0, 0.0);
+        let before = p.player_attributes.potential_ability;
+        p.trial_minutes(target, start, 90, 8.0);
+        assert!(!TrainingDirection::progress(
+            &mut p,
+            start + Duration::days(30)
+        ));
+        assert_eq!(p.positions.positions.len(), 1);
+        for n in 31..79 {
+            let day = start + Duration::days(n);
+            p.practise_position(day, &TrainingType::Passing, 14.0);
+            if n % 7 == 0 {
+                p.trial_minutes(target, day, 90, 7.2);
+            }
+        }
         assert!(TrainingDirection::progress(
             &mut p,
-            NaiveDate::from_ymd_opt(2026, 7, 1).unwrap()
+            start + Duration::days(85)
         ));
-        let level = p
-            .positions
-            .positions
-            .iter()
-            .find(|e| e.position == PlayerPositionType::MidfielderCenter)
-            .unwrap()
-            .level;
-        assert_eq!(level, 15, "retraining tops out at solid-backup familiarity");
+        assert_eq!(p.position(), target);
+        assert_eq!(p.positions.positions[1].position, wing);
+        assert_eq!(p.skills.physical.pace, 9.0);
+        assert_eq!(p.player_attributes.potential_ability, before);
+        assert_eq!(p.adaptation_target(p.age(start)), None);
+    }
+
+    #[test]
+    fn cover_and_poor_defensive_work_do_not_give_a_new_position() {
+        use crate::TrainingType;
+        use chrono::Duration;
+        let wing = PlayerPositionType::MidfielderLeft;
+        let target = PlayerPositionType::DefenderLeft;
+        let start = NaiveDate::from_ymd_opt(2026, 6, 1).unwrap();
+        let mut p = player_with_positions(1, vec![(wing, 20)]);
+        p.skills.technical.tackling = 4.0;
+        p.skills.mental.positioning = 5.0;
+        p.install_training_plan(start, TrainingFocus::PositionRetraining(target), 1.0, 0.0);
+        p.practise_position(start, &TrainingType::Defending, 9.0);
+        p.trial_minutes(target, start, 90, 6.7);
+        assert!(!TrainingDirection::progress(
+            &mut p,
+            start + Duration::days(1)
+        ));
+        for n in 1..10 {
+            p.practise_position(start + Duration::days(n), &TrainingType::Defending, 8.0);
+        }
+        assert!(TrainingDirection::progress(
+            &mut p,
+            start + Duration::days(30)
+        ));
+        assert_eq!(p.positions.positions.len(), 1);
+        assert_eq!(p.position(), wing);
     }
 
     fn specialty_plan(player: &mut Player, skill: SkillType, start: NaiveDate) {

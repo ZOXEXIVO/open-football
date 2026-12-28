@@ -48,14 +48,16 @@ zone k (in id order) SHALL pair with group k (in id order).
 - **THEN** each zone is allotted one place
 
 ### Requirement: Both sides of a boundary report the same crossing counts
-A league's promoted count SHALL equal the places the league or leagues on the rung above allot to it. Its relegated
-count SHALL equal the sum of the places it allots across the rung below. A split-season league SHALL report no
-relegation from a tournament table; its relegation is read from the annual aggregate.
+Each pair of rungs SHALL agree on the maximum places available and the actual number changing divisions. The ladder's allotted places SHALL be partitioned into automatic and contested places under the edition rules. The contested portion SHALL remain conditional until decided. An interdivision playoff won by the incumbent yields no exchange for that place. Split-season relegation SHALL use the designated annual aggregate. Closed leagues SHALL report no exchanges.
 
 #### Scenario: Group allotment shown on the group's own table
-- **WHEN** a division relegates three over two groups promoting two each
-- **THEN** the first group reports two promoted, the second reports one, and the division reports three relegated
+- **WHEN** a division has three automatic exchanges over two groups capable of two each
+- **THEN** the groups report two and one respectively and the upper league reports three
 
 #### Scenario: A group nobody relegates into
-- **WHEN** a league declares promotion places but no league on the rung above allots it any
-- **THEN** it reports zero promoted
+- **WHEN** a group has nominal promotion places but no partner allots any
+- **THEN** the effective count is zero
+
+#### Scenario: Incumbent survives
+- **WHEN** one of three potential exchanges is an interdivision place and the upper club wins it
+- **THEN** both leagues report exactly two actual exchanges

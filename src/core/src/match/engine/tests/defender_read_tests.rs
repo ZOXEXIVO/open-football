@@ -1158,7 +1158,9 @@ fn a_defender_who_wins_a_cross_heads_it() {
     for x in [770.0, 735.0] {
         let mut pitch = Pitch::new();
         pitch.stand(DCL, x, 272.0);
-        pitch.field.get_player_mut(DCL).unwrap().on_aerial_award();
+        let defender = pitch.field.get_player_mut(DCL).unwrap();
+        defender.on_aerial_award();
+        defender.height = 0.2;
         pitch.field.ball.current_owner = None;
         pitch.field.ball.position = Vector3::new(x + 0.4, 272.0, 2.0);
         pitch.field.ball.velocity = Vector3::new(0.1, 0.0, -0.02);

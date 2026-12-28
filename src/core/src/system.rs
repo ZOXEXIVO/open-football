@@ -78,9 +78,15 @@ impl<T: SystemMeta + ?Sized> SystemMeta for Box<T> {
     }
 }
 
-/// The one fact the shared runner needs from a prepared scope context.
+/// Calendar and diagnostic policy for a prepared scope.
 pub trait TickContext {
     fn calendar(&self) -> TickCalendar;
+
+    /// Direct schedule calls return a trace. A simulation that discards
+    /// every report can skip both clock reads and the report buffer.
+    fn trace_systems(&self) -> bool {
+        true
+    }
 }
 
 /// How much a system changed and decided during one run. A system that only
@@ -305,15 +311,18 @@ impl<S: SystemMeta> SystemSchedule<S> {
         Ctx: TickContext,
     {
         let mut trace = SystemTrace::new();
+        let recording = ctx.trace_systems();
         for system in self.due(&ctx.calendar()) {
-            let started = Instant::now();
+            let started = recording.then(Instant::now);
             let outcome = apply(system, subject, ctx, out);
-            trace.record(SystemReport::new(
-                system.id(),
-                system.cadence(),
-                started.elapsed(),
-                outcome,
-            ));
+            if let Some(started) = started {
+                trace.record(SystemReport::new(
+                    system.id(),
+                    system.cadence(),
+                    started.elapsed(),
+                    outcome,
+                ));
+            }
         }
         trace
     }
@@ -593,6 +602,37 @@ mod schedule_tests {
             SystemOutcome::unchanged()
         });
         assert_eq!(trace.ids().collect::<Vec<_>>(), vec![A, B]);
+    }
+
+    #[test]
+    fn untraced_run_applies_the_same_due_systems_without_allocating_reports() {
+        struct Untraced;
+        impl TickContext for Untraced {
+            fn calendar(&self) -> TickCalendar {
+                calendar(true, false)
+            }
+
+            fn trace_systems(&self) -> bool {
+                false
+            }
+        }
+
+        let schedule = SystemSchedule::new(vec![
+            TestSystem::new(A, Cadence::Daily, &[]),
+            TestSystem::new(B, Cadence::Monthly, &[]),
+            TestSystem::new(C, Cadence::Weekly, &[A]),
+        ])
+        .unwrap();
+        let mut applied = Vec::new();
+        let mut subject = 0;
+        let trace = schedule.run_with(&mut subject, &Untraced, &mut applied, |s, n, _, out| {
+            *n += 1;
+            out.push(s.id());
+            SystemOutcome::new(1, 1)
+        });
+        assert_eq!(subject, 2);
+        assert_eq!(applied, [A, C]);
+        assert_eq!(trace.reports.capacity(), 0);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Goalkeeper-only timing derived from the recording; no simulation changes.
 use super::keeper_dive::TakeOff;
 use super::*;
-use crate::players::body::{Block, Deflection, Gloves};
+use crate::players::body::{Block, Deflection, DiveReach, Gloves, Lunge};
 
 impl Actors {
     pub(super) fn sustained_hold(tracks: &mut ReplayTracks, id: u32, now: f64) -> bool {
@@ -118,9 +118,8 @@ impl PlayerActor {
                     sample.on_pitch = true;
                     sample.position = pos;
                     sample.drawn = Some(pos);
-                    if let Some(since) = frame.held {
+                    if frame.held.is_some() {
                         sample.held_by = Some(self.id);
-                        sample.drawn = Some(self.held_centre(frame, since, pos));
                     }
                 }
                 &sample
@@ -250,19 +249,6 @@ impl PlayerActor {
         self.jump_foot = -f.support;
     }
 
-    pub(super) fn held_centre(&self, f: KeeperFrame, since: u32, at: Vec3) -> Vec3 {
-        let gather = Actors::ease((f.time - since as f64) as f32 / 320.);
-        let prone = f
-            .action
-            .is_some_and(|a| matches!(a.kind, Kind::Dive | Kind::Smother));
-        let offset = if prone { 0.10 } else { 0.32 };
-        let release = f
-            .contact
-            .filter(|(_, c)| matches!(c.result, Outcome::Throw | Outcome::Drop))
-            .map_or(1., |(t, _)| Actors::ease((t as f64 - f.time) as f32 / 210.));
-        at + Vec3::new(f.yaw.cos(), 0., f.yaw.sin()) * (offset * gather * release)
-    }
-
     pub(super) fn recorded_flight(&mut self) {
         let Some(f) = self.recorded else { return };
         let Some(a) = f.action.filter(|a| a.kind != Kind::Stand) else {
@@ -290,7 +276,7 @@ impl PlayerActor {
         self.hop = 0.;
         self.bounce = false;
         let elapsed = (f.time - a.push as f64).max(0.) as f32 * 0.001;
-        let contact = ((a.meet - a.push) as f32 * 0.001).clamp(0.06, 0.38);
+        let contact = ((a.meet - a.push) as f32 * 0.001).clamp(0.06, 0.42);
         self.down = a
             .land
             .map_or(0., |t| (f.time - t as f64).max(0.) as f32 * 0.001);
@@ -311,12 +297,28 @@ impl PlayerActor {
         };
         self.flat = if high { 0. } else { 1. };
         self.dive = Actors::ease((elapsed + 0.01) / 0.085) * (1. - up);
-        self.stretch = Actors::ease(elapsed / contact) * (1. - up);
+        let extend = match a.kind {
+            Kind::Dive => (contact * 0.78).clamp(0.115, 0.27),
+            Kind::Smother => contact.max(0.09),
+            _ => contact.max(0.15),
+        };
+        self.stretch = Actors::ease(elapsed / extend) * (1. - up);
+        if high {
+            // Fold the arms as he comes down from the cross. Waiting for
+            // touchdown compresses the whole overhead swing into 80 ms.
+            self.stretch *= 1. - Actors::ease((elapsed - contact - 0.05) / 0.28);
+        }
         let high_ball = ((a.target[2] - 0.8) / 1.45).clamp(0., 1.);
-        let descend = Actors::ease((elapsed - contact) / 0.17);
-        let roll = 1. - 0.92 * high_ball * (1. - descend);
-        // Rotation builds with the push and carries through the reach.
-        let angle = (elapsed / (contact * 1.1)).clamp(0., 1.);
+        // A reflex save can be made within one tick of the push. The hands
+        // can arrive that soon, but the hips still have to fall under gravity.
+        let fall = if a.kind == Kind::Smother {
+            0.14
+        } else {
+            0.205 + 0.05 * high_ball
+        };
+        let descend = Actors::ease((elapsed - contact) / (0.17 + 0.10 * high_ball));
+        let roll = 1. - 0.84 * high_ball * (1. - descend);
+        let angle = (elapsed / (contact * (0.92 + 0.15 * high_ball)).max(fall)).clamp(0., 1.);
         self.turned = (0.55 * angle + 0.45 * Actors::ease(angle)) * (1. - up) * roll;
         self.dive_rate = 0.;
         self.stretch_rate = 0.;
@@ -333,12 +335,23 @@ impl PlayerActor {
             .held
             .map_or(0., |t| Actors::ease((f.time - t as f64) as f32 / 180.));
         self.push = self.pushing();
-        self.lead_drawn = self.lead();
+        // The split step is airborne before the dive. Keep the chosen
+        // leading arm through it even while there is no lateral travel.
+        self.lead_drawn = f
+            .action
+            .or(f.preparation)
+            .filter(|a| a.kind == Kind::Dive && !a.launched)
+            .map_or_else(|| self.lead(), |a| -f32::from(a.side));
         if let Some(a) = f.action {
             self.jump_foot = -(a.side as f32);
             let d = self.down;
-            self.thud = if a.land.is_some() {
-                (PI * (d / 0.18).min(1.)).sin() * 0.32
+            self.thud = if let Some(land) = a.land {
+                let fall = (land - a.push) as f32 * 0.001;
+                let impact = (0.12 + fall * 0.45).min(0.46);
+                let give = Actors::ease(d / 0.068) * (1. - Actors::ease((d - 0.068) / 0.12));
+                let rebound =
+                    Actors::ease((d - 0.12) / 0.09) * (1. - Actors::ease((d - 0.21) / 0.13));
+                impact * (give - 0.22 * rebound)
             } else {
                 0.
             };
@@ -387,6 +400,13 @@ impl PlayerActor {
     /// Ballistic progress: knees drive up during ascent, then unfold before
     /// touchdown. The height gate handles short, low flights as well.
     pub(super) fn jump_progress(&self) -> f32 {
+        if let Some(f) = self.recorded
+            && let Some(a) = f.action.filter(|a| a.kind == Kind::Jump && a.launched)
+        {
+            let ascent = (a.meet - a.push).clamp(140, 370) as f32;
+            let elapsed = (f.time - f64::from(a.push)) as f32;
+            return (elapsed / (2. * ascent)).clamp(0., 1.);
+        }
         if self.vertical_speed < 0.0 {
             0.5 + 0.5 * Actors::ease(1.0 - self.height / 0.28)
         } else if self.climb > 0.1 {
@@ -440,12 +460,65 @@ impl PlayerActor {
 }
 
 impl PlayerActor {
+    fn dive_reach(f: KeeperFrame) -> DiveReach {
+        let Some(a) = f.action.or(f.preparation).filter(|a| a.kind == Kind::Dive) else {
+            return DiveReach::default();
+        };
+        let since_push = (f.time - f64::from(a.push)) as f32;
+        let duration = (a.meet - a.push) as f32;
+        // Lead with the hands. In a late save they can move towards
+        // the shot before the trunk has had time to fall on its side.
+        let extend = (0.55 * duration).clamp(85., 180.);
+        let drive = Actors::ease((since_push + 55.) / (extend + 55.));
+        let after = since_push - duration;
+        // Let the elbow take the weight after the attempt instead of
+        // extending a second time when the contact constraint fades.
+        let brace = Actors::ease((after - 35.) / 165.);
+        let release = a
+            .land
+            .map_or(0., |t| Actors::ease((f.time - f64::from(t)) as f32 / 130.));
+        DiveReach {
+            drive: drive * (1. - release),
+            elevation: ((a.target[2] - 1.12) * 0.86).clamp(-0.88, 1.20),
+            brace,
+        }
+    }
+
+    pub(super) fn standing_reach(&self) -> Lunge {
+        let Some(f) = self.recorded else {
+            return Lunge::default();
+        };
+        let Some((t, c)) = f.contact.filter(|_| self.arrival.is_some()) else {
+            return Lunge::default();
+        };
+        if f.action
+            .or(f.preparation)
+            .is_some_and(|a| a.kind != Kind::Stand)
+            || self.height > Actors::AIRBORNE_FEET
+        {
+            return Lunge::default();
+        }
+        let since = (f.time - f64::from(t)) as f32;
+        let across = (self.aim.x * Actors::SAVE_REACH / 0.85).clamp(-1., 1.);
+        let low = c
+            .centre
+            .map_or(0., |p| 1. - Actors::ease((p[2] - 0.12) / 0.94));
+        let planted = 1. - Actors::ease((self.speed - 0.6) / 2.4);
+        let load = Actors::ease(1. + since / 240.) * (1. - Actors::ease(since / 300.));
+        Lunge {
+            across,
+            low,
+            weight: low.max(across.abs()) * planted * load,
+        }
+    }
+
     pub(super) fn body_block(&self) -> Option<Block> {
         let f = self.recorded?;
-        let (t, c) = f.contact?;
-        if c.result != Outcome::Block
-            || f.held.is_some()
-            || f.action.is_some_and(|a| a.kind != Kind::Stand)
+        let (t, c) = f.block?;
+        if f.held.is_some()
+            || f.action
+                .or(f.preparation)
+                .is_some_and(|a| a.kind != Kind::Stand)
             || self.height > Actors::AIRBORNE_FEET
             || self.dive > 0.01
         {
@@ -454,7 +527,11 @@ impl PlayerActor {
         let height =
             (c.centre?[2] + Actors::BALL_RADIUS - self.height) / Complexion::height(self.id);
         let elapsed = (f.time - t as f64) as f32;
-        let weight = Actors::ease(1. + elapsed / 180.) * (1. - Actors::ease(elapsed / 290.));
+        let release = f
+            .hands
+            .filter(|(at, hit)| *at > t && matches!(hit.result, Outcome::Catch | Outcome::Scoop))
+            .map_or(290., |(at, _)| ((at - t) as f32).min(290.));
+        let weight = Actors::ease(1. + elapsed / 180.) * (1. - Actors::ease(elapsed / release));
         Some(Block {
             support: f.support,
             low: 1. - Actors::ease((height - 0.45) / 0.80),
@@ -490,7 +567,7 @@ impl PlayerActor {
             return;
         }
         let ms = (f.time - t as f64) as f32;
-        let release = Actors::ease(ms / 95.) * (1. - Actors::ease((ms - 180.) / 155.));
+        let release = Actors::ease(ms / 70.) * (1. - Actors::ease((ms - 180.) / 155.));
         if c.result == Outcome::Spill {
             self.pose.spill = f32::from(action.side) * release;
         }
@@ -502,46 +579,211 @@ impl PlayerActor {
         self.pose.look_pitch *= 1. - steady;
     }
 
-    pub(super) fn reach_ball(&mut self, root: &Transform, ball: &BallState) {
-        let Some(f) = self.recorded else { return };
-        self.release_loose_ball(f);
-        let held = f.held.is_some();
-        let (at, result, blend) = if held {
-            let Some(drawn) = ball.drawn else { return };
-            let kind = f
-                .contact
-                .filter(|(t, c)| {
-                    (*t as f64 - f.time) < 200.
-                        && matches!(c.result, Outcome::Throw | Outcome::Drop)
-                })
-                .map_or(Outcome::Catch, |(_, c)| c.result);
-            (drawn, kind, 1.)
+    // Express the impact relative to the keeper at that instant. A keeper
+    // sliding past a parry must not reach backwards to the spot on the grass.
+    fn meeting_point(&self, root: &Transform, context: &Animate<'_>, t: u32, at: Vec3) -> Vec3 {
+        let then = context
+            .tracks
+            .and_then(|tracks| tracks.players.get(&self.id))
+            .and_then(|track| track.position_read(f64::from(t)))
+            .map_or(root.translation + Vec3::Y * self.height, |[x, y, z]| {
+                Field::to_world(x, y, z)
+            });
+        let offset = at - then + Vec3::Y * (self.height + Actors::BALL_RADIUS);
+        (root.rotation.inverse() * offset) / root.scale
+    }
+
+    pub(super) fn secured_ball(&self, root: &Transform) -> Option<Vec3> {
+        let f = self.recorded?;
+        if f.time <= f64::from(f.held?) {
+            return None;
+        }
+        let (pitch, roll) = self.topple();
+        let body = Carriage::placed(pitch, roll, self.lift());
+        let target = self.pose.gloves?.centre;
+        Some(root.transform_point(body.transform_point(target)) - Vec3::Y * Actors::BALL_RADIUS)
+    }
+
+    fn gathered(
+        &self,
+        root: &Transform,
+        context: &Animate<'_>,
+        f: KeeperFrame,
+        t: u32,
+    ) -> Handling {
+        let since = (f.time - f64::from(t)) as f32;
+        // A low smother is pulled in before his weight settles on the grass.
+        let gather = if f.action.is_some_and(|a| a.kind == Kind::Smother) {
+            225.
         } else {
-            let Some((t, c)) = f.contact else { return };
-            if matches!(c.result, Outcome::Block | Outcome::Miss | Outcome::Lost) {
-                return;
-            }
-            let Some([x, y, z]) = c.centre else { return };
-            let since = (f.time - t as f64) as f32;
-            let response = if since < 0. {
-                let left = f
-                    .action
-                    .map_or(280., |a| (t.saturating_sub(a.push) as f32).clamp(50., 280.));
-                Actors::ease(1. + since / left)
-            } else {
-                1. - Actors::ease(since / 170.)
-            };
-            if response < 0.001 {
-                return;
-            }
-            (Field::to_world(x, y, z), c.result, response)
+            300.
         };
-        let single = matches!(
-            result,
-            Outcome::Punch | Outcome::Tip | Outcome::Parry | Outcome::Spill | Outcome::Throw
-        );
+        let mut reach = Handling {
+            result: Outcome::Catch,
+            local: Vec3::ZERO,
+            blend: 1.,
+            tuck: 1.,
+        };
+        if let Some((release, c)) = f.contact.filter(|(release, c)| {
+            f64::from(*release) >= f.time && matches!(c.result, Outcome::Throw | Outcome::Drop)
+        }) {
+            // Even a quick distribution starts from the gathered pose.
+            let window = (release - t) as f32 * 0.5;
+            let left = (f64::from(release) - f.time) as f32;
+            reach.tuck = Actors::ease(left / window.clamp(1., 210.));
+            reach.result = c.result;
+            let offset = context.ball.position + Vec3::Y * Actors::BALL_RADIUS - root.translation;
+            reach.local = (root.rotation.inverse() * offset) / root.scale;
+        } else if since < gather
+            && context
+                .spans
+                .is_none_or(|spans| spans.start_of(f.time) <= f64::from(t))
+        {
+            let at = context
+                .tracks
+                .and_then(|tracks| tracks.ball.position_read(f64::from(t)))
+                .map_or(context.ball.position, |[x, y, z]| Field::to_world(x, y, z));
+            reach.local = self.meeting_point(root, context, t, at);
+            // The ball arrives with speed. Give with it immediately, then
+            // decelerate into the chest instead of restarting from rest.
+            let u = (since / gather).clamp(0., 1.);
+            reach.tuck = u + u * u * (1. - u);
+        }
+        reach
+    }
+
+    fn handling(
+        &self,
+        root: &Transform,
+        context: &Animate<'_>,
+        f: KeeperFrame,
+    ) -> Option<Handling> {
+        if let Some(t) = f.held {
+            return context
+                .ball
+                .on_pitch
+                .then(|| self.gathered(root, context, f, t));
+        }
+        let (t, c) = f.contact?;
+        if matches!(
+            c.result,
+            Outcome::Block | Outcome::Miss | Outcome::Lost | Outcome::Drop
+        ) {
+            return None;
+        }
+        let [x, y, z] = c.centre?;
+        let since = (f.time - f64::from(t)) as f32;
+        let blend = if c.result == Outcome::Throw {
+            if since < 0. {
+                return None;
+            }
+            1. - Actors::ease(since / 155.)
+        } else if since < 0. {
+            let left = f
+                .action
+                .or(f.preparation)
+                .filter(|a| a.kind != Kind::Stand)
+                .map_or(280., |a| {
+                    (t.saturating_sub(a.push) as f32).clamp(150., 280.)
+                });
+            Actors::ease(1. + since / left)
+        } else {
+            1. - Actors::ease(since / 170.)
+        };
+        if blend < 0.001 {
+            return None;
+        }
+        let local = self.meeting_point(root, context, t, Field::to_world(x, y, z));
+        Some(Handling {
+            result: c.result,
+            local,
+            blend,
+            tuck: 0.,
+        })
+    }
+
+    /// Choose a glove once, in the keeper's frame at impact. As he turns to
+    /// follow a deflection the same patch of turf can pass across his chest.
+    fn striking_hand(&self, context: &Animate<'_>, f: KeeperFrame, local: Vec3) -> f32 {
+        if let Some(action) = f.action.or(f.preparation) {
+            return -f32::from(action.side);
+        }
+        let impact = f
+            .contact
+            .and_then(|(t, _)| {
+                let at = f64::from(t);
+                context.tracks?.keepers.at(self.id, at, at, at)
+            })
+            .unwrap_or(f);
+        let (sin, cos) = (impact.yaw - f.yaw).sin_cos();
+        let across = local.x * cos + local.z * sin;
+        if across.abs() < 0.02 {
+            -impact.support
+        } else {
+            across.signum()
+        }
+    }
+
+    pub(super) fn save_target(&self, root: &Transform, ball: &BallState) -> Option<(Vec3, f32)> {
+        let f = self.recorded.filter(|_| ball.on_pitch)?;
+        let action = f.action.or(f.preparation);
+        let contact = f
+            .hands
+            .filter(|(_, c)| !matches!(c.result, Outcome::Throw | Outcome::Drop | Outcome::Lost));
+        let at = f
+            .held
+            .or_else(|| contact.map(|(t, _)| t))
+            .or_else(|| action.map(|a| a.meet))?;
+        let since = (f.time - f64::from(at)) as f32;
+        let lead = action.filter(|a| a.kind != Kind::Stand).map_or(260., |a| {
+            (at.saturating_sub(a.push) as f32 + 140.).min(480.)
+        });
+        let release = if f.held.is_some() { 430. } else { 185. };
+        let weight = Actors::ease((since + lead) / 135.) * (1. - Actors::ease(since / release));
+        if weight <= 0. {
+            return None;
+        }
+        let (pitch, roll) = self.topple();
+        let body = Carriage::placed(pitch, roll, self.lift());
+        let offset = ball.position + Vec3::Y * Actors::BALL_RADIUS - root.translation;
+        let local = (root.rotation.inverse() * offset) / root.scale;
+        let incoming = body.rotation.inverse() * (local - body.translation);
+        // Keep watching the meeting point over impact. On a catch this
+        // follows the gloves as they draw the secured ball into the body.
+        let target = self.pose.gloves.map_or(incoming, |g| {
+            incoming.lerp(g.centre, Actors::ease(1. + since / 175.))
+        });
+        Some((target, weight))
+    }
+
+    pub(super) fn reach_ball(&mut self, root: &Transform, context: &Animate<'_>) {
+        let Some(mut f) = self.recorded else { return };
+        f.contact = f.hands;
+        self.release_loose_ball(f);
+        self.pose.dive_reach = Self::dive_reach(f);
+        self.pose.dive_reach.drive *= 1. - self.pose.spill.abs();
+        let Some(reach) = self.handling(root, context, f) else {
+            return;
+        };
+        let result = reach.result;
+        let side = match result {
+            Outcome::Throw => Complexion::footedness(self.id) * (1. - reach.tuck),
+            // Keep both hands behind a close spill so the free arm can
+            // help gather the ball even if it breaks loose for one tick.
+            Outcome::Spill
+                if f.action
+                    .or(f.preparation)
+                    .is_none_or(|a| a.kind == Kind::Stand)
+                    && reach.local.x.hypot(reach.local.z) < 0.6 =>
+            {
+                0.
+            }
+            Outcome::Punch | Outcome::Tip | Outcome::Parry | Outcome::Spill => {
+                self.striking_hand(context, f, reach.local)
+            }
+            _ => 0.,
+        };
         let length = match result {
-            // The closed glove meets the ball at the knuckles.
             Outcome::Punch => 0.098,
             Outcome::Tip => 0.151,
             _ => 0.075,
@@ -550,51 +792,67 @@ impl PlayerActor {
             Outcome::Punch => 1.,
             Outcome::Tip => 0.,
             Outcome::Parry => 0.11,
-            _ if held => 0.67,
+            _ if f.held.is_some() && f.hands.is_some_and(|(_, c)| c.result == Outcome::Scoop) => {
+                0.67
+            }
+            _ if let Some(t) = f.held => {
+                0.23 + 0.44 * Actors::ease((f.time - f64::from(t)) as f32 / 95.)
+            }
             _ => 0.23,
         };
         let deflection = Self::deflection(f);
         if deflection != Deflection::None {
             self.pose.save_recoil = 0.;
         }
+        // A standing scoop bends at the waist. After a lateral push the
+        // whole body has already rolled down to the height of the ball.
         let scoop = f
             .contact
-            .filter(|(_, c)| c.result == Outcome::Scoop)
+            .filter(|(_, c)| {
+                c.result == Outcome::Scoop && f.action.is_none_or(|a| a.kind == Kind::Stand)
+            })
             .map_or(0., |(t, _)| {
-                1. - Actors::ease((f.time - t as f64) as f32 / 220.)
+                1. - Actors::ease((f.time - f64::from(t)) as f32 / 220.)
             });
-        let centre = at + Vec3::Y * Actors::BALL_RADIUS;
-        let local = root.to_matrix().inverse().transform_point3(centre);
-        let side = if single {
-            if result == Outcome::Throw {
-                self.throwing_hand().unwrap_or(-f.support)
-            } else if let Some(action) = f.action {
-                // Keep the striking shoulder through contact even as the
-                // keeper's momentum takes him past the ball.
-                -(action.side as f32)
-            } else if local.x.abs() < 0.02 {
-                -f.support
-            } else {
-                local.x.signum()
-            }
-        } else {
-            0.
-        };
         let (pitch, roll) = self.topple();
-        let mut lift = self.lift_in(self.pose);
-        for _ in 0..2 {
-            let target = Carriage::placed(pitch, roll, lift)
-                .to_matrix()
-                .inverse()
-                .transform_point3(local);
+        let pocket = if reach.tuck > 0. {
+            Gloves::pocket(&self.pose)
+        } else {
+            Vec3::ZERO
+        };
+        let follow = f.contact.filter(|_| f.held.is_none()).map_or(0., |(t, _)| {
+            Actors::ease((f.time - f64::from(t)) as f32 / 55.)
+        });
+        let floor = Actors::BALL_RADIUS / root.scale.y;
+        // The free arm can be well below the turf before the gloves are
+        // fitted. Start a diving catch at the recorded height so this
+        // provisional pose cannot prop the keeper up over the ball.
+        let mut lift = if self.pose.dive > 0. && self.pose.jump == 0. {
+            self.height
+        } else {
+            self.lift_in(self.pose)
+        };
+        // Refit as the supporting elbow takes the keeper's weight.
+        for _ in 0..8 {
+            let body = Carriage::placed(pitch, roll, lift);
+            let centre = reach.centre(body, pocket, side, floor);
+            // At full extension the fingertips arrive first. Close the
+            // fingers as the ball settles into the palms.
+            let fingers = if matches!(result, Outcome::Catch | Outcome::Scoop) && self.dive > 0. {
+                let span = centre.distance(Vec3::Y * Physique::HIP);
+                Actors::ease((span - 1.18) / 0.18) * self.dive
+            } else {
+                0.
+            };
             self.pose.gloves = Some(Gloves {
-                centre: target,
+                centre,
                 scoop,
+                follow,
                 radius: Actors::BALL_RADIUS,
-                blend,
+                blend: reach.blend,
                 hand: side,
-                closure,
-                length,
+                closure: closure * (1. - fingers),
+                length: length + (0.151 - length) * fingers,
                 deflection,
             });
             let corrected = self.lift_in(self.pose);
@@ -603,6 +861,35 @@ impl PlayerActor {
             }
             lift = corrected;
         }
+    }
+}
+
+struct Handling {
+    result: Outcome,
+    /// Contact point in the goalkeeper's frame before the body rolls.
+    local: Vec3,
+    blend: f32,
+    /// Zero at contact or release, one when secured against the chest.
+    tuck: f32,
+}
+
+impl Handling {
+    fn centre(&self, body: Transform, pocket: Vec3, side: f32, floor: f32) -> Vec3 {
+        let contact = body.rotation.inverse() * (self.local - body.translation);
+        let mut centre = contact.lerp(pocket, self.tuck);
+        if self.result == Outcome::Throw {
+            // Roll into the throwing palm as the supporting hand lets go.
+            centre.x += side * self.tuck * 0.8;
+            centre.z += (1. - self.tuck) * self.tuck * 0.55;
+        } else if self.result == Outcome::Catch && self.tuck > 0. {
+            // Sweep a high claim around the face and a scoop out past the
+            // knees. Keep the whole ball above the turf during the roll.
+            let arc = 4. * self.tuck * (1. - self.tuck);
+            centre.z += arc * (0.41 - contact.z).clamp(0., 0.46);
+            let under = floor - body.transform_point(centre).y;
+            centre += body.rotation.inverse() * Vec3::Y * under.max(0.);
+        }
+        centre
     }
 }
 

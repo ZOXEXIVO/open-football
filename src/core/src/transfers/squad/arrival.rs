@@ -970,7 +970,7 @@ impl<'a> LoanFootballBoard<'a> {
                     team: Some(self.team.id),
                 },
             );
-            BorrowerShirts::read(self.team, &chart, &self.climate, self.date, None)
+            BorrowerShirts::read(self.team, &chart, &self.climate, self.date, None, true)
         })
     }
 
@@ -1567,7 +1567,7 @@ impl ArrivalProjection {
                 })
         });
         let required = slot.map_or_else(
-            || UpgradeMath::incumbent_level(club, candidate.position.position_group()),
+            || UpgradeMath::incumbent_level(club, candidate.position, None, date),
             |s| f32::from(s.incumbent_level),
         );
         (successor.map(|i| i.player_id), required)

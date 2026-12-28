@@ -15,8 +15,11 @@ use crate::club::PlayerFieldPositionGroup;
 use crate::club::player::condition::{ConditionRecoveryModel, InjuryRiskInputs};
 use crate::club::player::injury::InjuryType;
 use crate::club::player::player::Player;
+use crate::r#match::MatchResultRaw;
 use crate::r#match::engine::player::injury::InjuryGrade;
 use crate::utils::DateUtils;
+use rustc_hash::FxHasher;
+use std::hash::{Hash, Hasher};
 
 /// Compact inputs to the post-match physical exertion pass. Built
 /// either from a [`PlayerMatchPhysicalSnapshot`] (engine path — owns
@@ -152,7 +155,72 @@ struct MatchLoad {
     friendly_intensity: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum MatchWork {
+    Competitive,
+    Development,
+    Friendly,
+}
+
 impl Player {
+    /// Club and international matches share the same dated, once-only delivery.
+    /// The stint clock can resolve fractions of minutes and a dismissal that
+    /// the printed player line rounds down.
+    pub(crate) fn apply_match_exposure(
+        &mut self,
+        details: &MatchResultRaw,
+        team: u32,
+        starter: bool,
+        day: NaiveDate,
+        fixture: &str,
+        work: MatchWork,
+    ) {
+        let mut key = FxHasher::default();
+        fixture.hash(&mut key);
+        let id = key.finish();
+        if self
+            .load
+            .last_match_date
+            .is_some_and(|last| last > day || (last == day && self.load.last_fixture == id))
+        {
+            return;
+        }
+        let snapshot = details.physical_snapshots.get(&self.id);
+        let minutes = details
+            .participation
+            .duration_ms(team, self.id)
+            .map(|ms| ms as f32 / 60_000.0)
+            .or_else(|| snapshot.map(|s| s.minutes_played))
+            .or_else(|| {
+                details
+                    .player_stats
+                    .get(&self.id)
+                    .map(|s| f32::from(s.minutes_played))
+            })
+            .or_else(|| {
+                details
+                    .minutes_from_sheet(team, self.id, starter)
+                    .map(f32::from)
+            });
+        let Some(minutes) = minutes.filter(|m| m.is_finite() && *m > 0.0) else {
+            return;
+        };
+        let inputs = match snapshot {
+            Some(snap) => MatchExertionInputs {
+                minutes,
+                starting_condition: snap.starting_condition,
+                final_match_energy: snap.final_match_energy,
+                high_intensity_load_hint: snap.high_intensity_load_hint,
+                injury: snap.injury,
+            },
+            None => MatchExertionInputs::from_minutes(self, minutes),
+        };
+        self.load.last_fixture = id;
+        self.load
+            .daily_decay_with_form_target(day, self.training.form_recovery_baseline());
+        self.charge_exertion(inputs, day, work);
+    }
+
     /// Apply the physical cost of featuring in a match. The match engine
     /// already drained condition tick-by-tick during the sim — this hook
     /// owns *post-match* effects:
@@ -184,8 +252,26 @@ impl Player {
         now: NaiveDate,
         is_friendly: bool,
     ) {
+        let work = if is_friendly {
+            MatchWork::Friendly
+        } else {
+            MatchWork::Competitive
+        };
+        self.charge_exertion(inputs, now, work);
+    }
+
+    fn charge_exertion(&mut self, inputs: MatchExertionInputs, now: NaiveDate, work: MatchWork) {
         let minutes = inputs.minutes.max(0.0);
-        self.load.record_match_minutes(minutes, is_friendly);
+        if minutes == 0.0 {
+            return;
+        }
+        self.load.last_match_date = Some(now);
+        let is_friendly = work == MatchWork::Friendly;
+        if work == MatchWork::Development {
+            self.load.development_minutes_last_30 += minutes;
+        } else {
+            self.load.record_match_minutes(minutes, is_friendly);
+        }
 
         let factors = self.exertion_factors(&inputs, now, is_friendly);
         let condition_pct_after = self.apply_condition_drop(&inputs, now, is_friendly, &factors);

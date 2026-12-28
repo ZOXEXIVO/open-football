@@ -113,9 +113,9 @@ The swing SHALL subside even while the ball remains against the cords. Static co
 - **THEN** the net surrounds the visible ball at its resting depth without cutting through it, and the surrounding motion dies away
 - **AND** the pocket stays still until the ball moves away, after which the cords return to their resting positions
 
-#### Scenario: A shot that misses wide leaves the net still
-- **WHEN** the recorded ball crosses outside a post, runs behind the goal after a miss or passes over the crossbar and sloping roof
-- **THEN** none of the goal netting panels show any deformation
+#### Scenario: A shot that misses leaves the net still
+- **WHEN** the recorded ball crosses the goal line outside a post or above the bar
+- **THEN** the net stays still even if the ball later curves behind the post or drops below crossbar height behind the goal
 
 #### Scenario: A driven finish and a soft roll reach the back
 - **WHEN** a hard shot and a slower ball reach the same part of the back net in separate plays
@@ -135,11 +135,11 @@ The swing SHALL subside even while the ball remains against the cords. Static co
 
 ### Requirement: Goal nets hang from fixed attachments
 
-At both ends the net SHALL hang with slight slack. Its attachments to the posts, crossbar, ground line and two rear suspension points SHALL remain fixed. The seams between the back, sides and roof SHALL move with the net and stay joined throughout the swing. The goal mouth SHALL remain open.
+Both goals SHALL have rectangular side panels. The rear suspension points SHALL sit 1.9 m behind the goal line at crossbar height (2.44 m). The net SHALL hang with slight slack. Its attachments to the posts, crossbar, ground line and two rear suspension points SHALL remain fixed. The seams between the back, sides and roof SHALL move with the net and stay joined throughout the swing. The goal mouth SHALL remain open.
 
 #### Scenario: An empty goal seen from the side
 - **WHEN** play is away from either goal and the camera passes the side of the goal
-- **THEN** the roof slopes and sags gently from the crossbar to the lower rear edge, and the looser back bows slightly between its attachments
+- **THEN** the roof edges run level from the crossbar to the rear corners, the roof sags gently between the edges and the back bows slightly between its attachments
 - **AND** the net stays still, meets the ground and frame without gaps and never covers the entrance
 
 ### Requirement: Goal net motion follows the replay clock

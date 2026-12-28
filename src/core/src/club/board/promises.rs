@@ -181,15 +181,22 @@ impl ClubBoard {
     /// expects to finish. A comfortable mid-table brief makes no headline
     /// promise (returns `None`).
     pub(crate) fn season_outcome_promise(&self, ctx: &BoardContext) -> Option<PromiseType> {
+        let survival = ctx.distance_to_relegation != i16::MAX;
+        if ctx.newly_promoted && survival {
+            return Some(PromiseType::Survival);
+        }
         if let Some(goal) = self.vision.long_term_goal {
             match goal {
                 LongTermGoal::WinLeague | LongTermGoal::PromotionToTopFlight => {
                     return Some(PromiseType::TitleChallenge);
                 }
                 LongTermGoal::WinContinental | LongTermGoal::EstablishTopHalf => {
-                    return Some(PromiseType::ContinentalQualification);
+                    return ctx
+                        .races
+                        .continental
+                        .then_some(PromiseType::ContinentalQualification);
                 }
-                LongTermGoal::Survive => return Some(PromiseType::Survival),
+                LongTermGoal::Survive => return survival.then_some(PromiseType::Survival),
                 // A domestic-cup goal isn't a league-table promise.
                 LongTermGoal::WinDomesticCup => {}
             }
@@ -202,9 +209,9 @@ impl ClubBoard {
         let frac = targets.expected_position as f32 / ctx.league_size as f32; // 0 = top
         if frac <= 0.15 {
             Some(PromiseType::TitleChallenge)
-        } else if frac <= 0.35 {
+        } else if frac <= 0.35 && ctx.races.continental {
             Some(PromiseType::ContinentalQualification)
-        } else if frac >= 0.80 {
+        } else if frac >= 0.80 && survival {
             Some(PromiseType::Survival)
         } else {
             None
@@ -272,12 +279,14 @@ impl ClubBoard {
         // Season-outcome promises are judged once the table means something.
         if phase.can_judge_table() && ctx.league_position > 0 {
             if ctx.distance_to_relegation > 0
+                && ctx.distance_to_relegation != i16::MAX
                 && let Some(r) = self.promises.fulfil(PromiseType::Survival)
             {
                 reward += r as i32;
                 kept += 1;
             }
-            if ctx.distance_to_europe_or_playoff <= 0
+            if ctx.races.continental
+                && ctx.distance_to_europe_or_playoff <= 0
                 && let Some(r) = self.promises.fulfil(PromiseType::ContinentalQualification)
             {
                 reward += r as i32;

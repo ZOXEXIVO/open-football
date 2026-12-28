@@ -260,9 +260,13 @@ impl Squad {
             siege.observe(slot.actor.is_home, slot.root.translation);
         }
         let context = Actors::context(recording, &self.ball, &self.aftermath, siege);
+        if context.is_some() {
+            Contest::observe(&mut self.players, &self.ball);
+        }
         let mut claims = Claims::default();
         let mut dribbler = None;
         let mut held = self.ball.cradle;
+        let mut secured = None;
         for slot in &mut self.players {
             if let Some(context) = &context {
                 slot.animate(context);
@@ -272,6 +276,9 @@ impl Squad {
             }
             let actor = &slot.actor;
             let punt = actor.punting();
+            if self.ball.held_by == Some(actor.id) && !punt {
+                secured = actor.secured_ball(&slot.root);
+            }
             if actor.protects_ball() && !punt {
                 continue;
             }
@@ -299,6 +306,9 @@ impl Squad {
         }
         if self.ball.on_pitch {
             let ball = &mut self.ball;
+            if let Some(centre) = secured {
+                ball.cradle_offset = centre - ball.position;
+            }
             ball.dribble(dribbler, &recording.playback);
             ball.drawn =
                 Some(claims.drawn(ball.carried(), ball.led_by.map(|by| (by, ball.lead)), held));

@@ -20,6 +20,7 @@
 //! rest directly.
 
 pub mod highlights;
+pub mod participation;
 pub mod player_stats;
 pub mod raw;
 pub mod score;
@@ -29,8 +30,9 @@ pub mod tally;
 pub mod team_census;
 
 pub use highlights::{ChanceDetail, GoalDetail, HighlightSelector};
+pub use participation::{CardEvent, CardKind, ExitReason, Participation, RoleStint};
 pub use player_stats::{PlayerMatchEndStats, PlayerMatchPhysicalSnapshot};
-pub use raw::{FieldSquad, MatchResult, MatchResultRaw, PenaltyShootoutKick};
+pub use raw::{FieldSquad, KickOutcome, MatchResult, MatchResultRaw, PenaltyShootoutKick};
 pub use score::{MatchResultOutcome, Score, TeamScore};
 pub use substitution::{SubstitutionInfo, SubstitutionReason};
 pub use tally::{DeadTime, MatchTally, OffenceTally, PeriodKind, PlayingTime};

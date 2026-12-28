@@ -59,6 +59,12 @@ impl TransferExecutor {
             .find(|league| Some(league.id) == destination.league_id);
         let term = LoanTerm::resolve(league, tomorrow, LoanLength::Seasons(seasons.clamp(1, 5)))
             .ok_or(LoanEditError::InvalidLoan)?;
+        if !player.parent_covers_loan(date, term.end)
+            || player.pending_pre_contract().is_some()
+            || !player.cleared_to_register(Some(country.id), borrower_country.id, borrower_id, date)
+        {
+            return Err(LoanEditError::InvalidLoan);
+        }
         let mut deal = DeferredTransfer::unnegotiated(
             player_id,
             country.id,

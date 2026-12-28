@@ -11,7 +11,7 @@ use crate::{
     TeamType,
 };
 use chrono::{Datelike, NaiveDate};
-use log::{debug, info};
+use log::info;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 impl Country {
@@ -89,19 +89,58 @@ impl Country {
         }
     }
 
-    pub(crate) fn on_end_of_period(&mut self, date: NaiveDate, club_results: &[ClubResult]) {
+    /// Run once the last result has reached the clubs, even when it came
+    /// after a postponement or a playoff outside the normal playing dates.
+    pub(crate) fn settle_campaigns(&mut self, date: NaiveDate) {
+        let mut active = false;
+        let mut complete = true;
+        let mut due = true;
+        let mut unpaid = false;
+        for league in &mut self.leagues.leagues {
+            league.close_campaign(&self.clubs, &self.playoffs, date);
+            if league.friendly || league.table.rows.len() < 2 {
+                continue;
+            }
+            active = true;
+            complete &= league.final_table.is_some();
+            unpaid |= !league.awards_paid;
+            if let Some(settlement) = &league.last_settlement {
+                let end = league
+                    .settings
+                    .season_calendar()
+                    .playing_window(settlement.opening_year)
+                    .1;
+                due &= (date.year(), date.month()) > (end.year(), end.month());
+            }
+        }
+        if !active || !complete || self.playoffs.iter().any(|p| p.winner().is_none()) {
+            return;
+        }
+        if unpaid {
+            self.review_competition_pledges(date);
+            CountryResult::process_season_awards(self, &[], date);
+            CountryResult::process_player_retirements(self, date);
+        }
+        if due {
+            CountryResult::age_parachute_entitlements(self);
+            CountryResult::process_promotion_relegation(self, date);
+        }
+    }
+
+    pub(crate) fn on_end_of_period(&mut self, date: NaiveDate, _club_results: &[ClubResult]) {
         if date.weekday() == chrono::Weekday::Mon || self.season_dates().is_season_end(date) {
             self.review_competition_pledges(date);
         }
         // Get season dates from league settings
         let season = self.season_dates();
 
-        if season.is_season_end(date) {
-            debug!("End of season processing");
-
-            CountryResult::process_season_awards(self, club_results, date);
-            // NOTE: loan returns are handled in a separate phase (process_loan_returns)
-            // that runs AFTER club results, so ClubResult references remain valid
+        if season.is_season_end(date)
+            && !self
+                .leagues
+                .leagues
+                .iter()
+                .any(|l| !l.friendly && l.table.rows.len() >= 2)
+        {
             CountryResult::process_player_retirements(self, date);
         }
 
@@ -119,31 +158,6 @@ impl Country {
                     team.on_month_tick();
                 }
             }
-        }
-
-        // Promotion/relegation: runs on the 1st of the month AFTER the latest
-        // non-friendly league in the country has finished its season. Using
-        // the tier-1 end date alone can fire before lower tiers are done,
-        // leaving their final_table empty and silently skipping the swap.
-        let latest_end_month = self
-            .leagues
-            .leagues
-            .iter()
-            .filter(|l| !l.friendly)
-            .map(|l| l.settings.season_ending_half.to_month)
-            .max()
-            .unwrap_or(season.end_month);
-        let promo_month = if latest_end_month == 12 {
-            1u8
-        } else {
-            latest_end_month + 1
-        };
-        if DateUtils::is_month_beginning(date) && date.month() as u8 == promo_month {
-            // Age parachute entitlements before the swap runs: a club
-            // relegated *this* season is then stamped back to season zero
-            // below, and one whose three seasons are up drops off.
-            CountryResult::age_parachute_entitlements(self);
-            CountryResult::process_promotion_relegation(self, date);
         }
 
         // Late-season relegation-fear audit — runs once a month, scoped

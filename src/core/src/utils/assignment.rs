@@ -1,4 +1,12 @@
+use std::cell::RefCell;
 use std::mem::swap;
+
+thread_local! {
+    // At most 65 rows per worker. No parallel work or callbacks run while
+    // borrowed, and every score row is overwritten before it is read.
+    static OUTFIELD: RefCell<Vec<[f32; 1024]>> = const { RefCell::new(Vec::new()) };
+}
+
 /// Maximum-total assignment of candidates to slots by bitmask DP: each
 /// candidate takes at most one slot, and as many slots are filled as there
 /// are candidates to fill them.
@@ -22,14 +30,20 @@ impl SlotAssignment {
                 .iter()
                 .all(|v| v.abs() < f32::MAX / 16.0)
         {
-            return Self::outfield(scores, must_place);
+            return OUTFIELD.with_borrow_mut(|table| Self::outfield(scores, must_place, table));
         }
         Self::general(scores, slots, must_place)
     }
 
-    fn outfield(scores: &[f32], required: &[bool]) -> Vec<Option<usize>> {
+    fn outfield(
+        scores: &[f32],
+        required: &[bool],
+        table: &mut Vec<[f32; 1024]>,
+    ) -> Vec<Option<usize>> {
         let n = required.len();
-        let mut table = vec![[f32::NEG_INFINITY; 1024]; n + 1];
+        if table.len() <= n {
+            table.resize(n + 1, [f32::NEG_INFINITY; 1024]);
+        }
         table[0][0] = 0.0;
         for (i, row) in scores.as_chunks::<10>().0.iter().take(n).enumerate() {
             let (done, rest) = table.split_at_mut(i + 1);
@@ -38,6 +52,8 @@ impl SlotAssignment {
             // With ten or fewer candidates every one must be assigned.
             if n > 10 && !required[i] {
                 *next = *prev;
+            } else {
+                next.fill(f32::NEG_INFINITY);
             }
             Self::advance::<1>(prev, next, row[0]);
             Self::advance::<2>(prev, next, row[1]);

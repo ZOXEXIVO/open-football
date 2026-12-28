@@ -25,14 +25,20 @@ mod boot;
 mod build;
 use build::Variants;
 mod dive;
+pub(crate) use dive::DiveReach;
+mod dribble;
+pub(crate) use dribble::Dribble;
+mod duel;
+pub(crate) use duel::Duel;
 pub(crate) mod figure;
 mod garment;
 mod gloves;
 mod keeper;
 mod stride;
+mod touch;
 use gloves::ArmPose;
 pub(crate) use gloves::{Deflection, Gloves};
-pub(crate) use keeper::Block;
+pub(crate) use keeper::{Block, Lunge};
 use stride::{Step, Stride};
 mod head;
 pub(crate) mod rig;
@@ -1175,7 +1181,7 @@ impl Physique {
     /// fast as a straight leg swings up. See
     /// [`PlayerActor::lift`](crate::players::actors::PlayerActor), which is
     /// where the ground gets the last word.
-    pub(crate) fn underside(gait: Gait) -> [Vec3; 9] {
+    pub(crate) fn underside(gait: Gait) -> [Vec3; 11] {
         let posture = Posture::of(&gait);
         let hung = |limb: Limb, side: f32, origin: Vec3| {
             let joint = Joint::new(limb, side, origin);
@@ -1194,13 +1200,21 @@ impl Physique {
                     side,
                     Vec3::new(side * Self::SHOULDER_SPREAD, Self::SHOULDER, 0.0),
                 );
-            let elbow = upper.transform_point(Vec3::new(0.0, -Self::UPPER_ARM, 0.0));
-            (elbow, Self::hand(side, gait).translation)
+            let elbow = upper * hung(Limb::Elbow, side, Vec3::NEG_Y * Self::UPPER_ARM);
+            let wrist = elbow
+                * hung(
+                    Limb::Wrist,
+                    side,
+                    Vec3::NEG_Y * (Self::FOREARM + Self::WRIST_DROP),
+                );
+            // An extended palm can still be below ground with the wrist clear.
+            let palm = wrist.transform_point(Vec3::NEG_Y * Self::PALM);
+            (elbow.translation, wrist.translation, palm)
         };
         let (left_knee, left_boot) = leg(-1.0);
         let (right_knee, right_boot) = leg(1.0);
-        let (left_elbow, left_glove) = arm(-1.0);
-        let (right_elbow, right_glove) = arm(1.0);
+        let (left_elbow, left_wrist, left_palm) = arm(-1.0);
+        let (right_elbow, right_wrist, right_palm) = arm(1.0);
         let head = Self::head(&gait, &posture).transform_point(Vec3::new(0.0, 0.10, 0.0));
         [
             left_knee,
@@ -1209,8 +1223,10 @@ impl Physique {
             right_boot,
             left_elbow,
             right_elbow,
-            left_glove,
-            right_glove,
+            left_wrist,
+            right_wrist,
+            left_palm,
+            right_palm,
             head,
         ]
     }
@@ -2668,7 +2684,11 @@ impl Footfall {
     fn of(reach: f32) -> Self {
         let contact = (Joint::SWEEP / reach).clamp(0.6, 2.4);
         let touchdown = contact * Joint::TOUCHDOWN_SHARE;
-        let off = (2.0 * Joint::LINGER / reach).clamp(0.4, 1.8);
+        // A short step spends more of its cycle in contact. Leave at
+        // least 1.9 radians to bring the boot forward before it starts
+        // pawing back, even when the heel has room to travel farther.
+        let recovery = TAU - contact - Joint::LANDING;
+        let off = (2.0 * Joint::LINGER / reach).clamp(0.4, (recovery - 1.9).min(1.8));
         let planted = PI - touchdown;
         let leaving = PI + contact - touchdown;
         Footfall {
@@ -2863,6 +2883,7 @@ pub struct Gait {
     /// Ratchets: it climbs over the flight and is given back only by the
     /// recovery, because nobody folds himself up again mid-air.
     pub stretch: f32,
+    pub(crate) dive_reach: DiveReach,
     /// 0..1: how long he has been down since the landing.
     ///
     /// The pose he lands in is not the pose he lies in. This is what takes
@@ -2914,9 +2935,9 @@ pub struct Gait {
     /// single most repeated action in football was a thing that happened to
     /// the ball rather than a thing anybody did.
     pub swing: f32,
-    /// How hard, 0..1 — a five-yard pass and a shot from twenty are the same
-    /// movement at very different amplitudes. Doubles as the gate on the
-    /// whole kick: at zero none of it applies.
+    /// Blend from the free stride when a touch is detected late.
+    pub touch_blend: f32,
+    /// How hard, 0..1. Determines the travel and opening of the kicking boot.
     pub power: f32,
     /// Additional hip flexion to meet an elevated ball, in radians.
     pub volley: f32,
@@ -3101,11 +3122,8 @@ pub struct Gait {
     /// Runs on the match clock and a per-player offset, so no two keepers
     /// are ever doing it at once and nothing has to be recorded.
     pub urging: f32,
-    /// …and pointing somebody into position, SIGNED: negative for the left
-    /// arm, positive for the right, magnitude 0..1.
-    ///
-    /// One field rather than two because only one arm ever goes, and which
-    /// one is as much a part of the gesture as how far.
+    /// Direct a teammate or call for a pass on the run. Negative values
+    /// lift the left arm, positive values the right, with magnitude 0..1.
     pub pointing: f32,
     /// **How far off the floor he has pushed**, 0 flat out and 1 back on his
     /// feet — and 0 for anybody who never went down.
@@ -3265,7 +3283,14 @@ pub struct Gait {
     /// goalkeeper's set, which is what [`Joint::armed`] would give him.
     pub keeper: f32,
     pub(crate) gloves: Option<Gloves>,
+    /// Neck rotation relative to the reaching torso.
+    pub(crate) save_focus: Option<Quat>,
     pub(crate) block: Block,
+    pub(crate) lunge: Lunge,
+    pub(crate) duel: Duel,
+    /// Preparation for a stationary kick, signed by the striking foot.
+    pub(crate) setup: f32,
+    pub(crate) dribble: Dribble,
     /// Signed opening of the free arm as the other glove loses the ball.
     pub(crate) spill: f32,
     /// **How THIS step differs from the last one**, −1..1 on each axis: `x`
@@ -3325,6 +3350,7 @@ impl Gait {
             carry: 0.0,
             dive: 0.0,
             stretch: 0.0,
+            dive_reach: DiveReach::default(),
             grounded: 0.0,
             lead: 0.0,
             claimed: 0.0,
@@ -3340,6 +3366,7 @@ impl Gait {
             thud: 0.0,
             coil: Vec2::ZERO,
             swing: 0.0,
+            touch_blend: 1.0,
             power: 0.0,
             volley: 0.0,
             foot: 0.0,
@@ -3380,7 +3407,12 @@ impl Gait {
             land: 0.0,
             keeper: 0.0,
             gloves: None,
+            save_focus: None,
             block: Block::default(),
+            lunge: Lunge::default(),
+            duel: Duel::default(),
+            setup: 0.,
+            dribble: Dribble::default(),
             spill: 0.,
             jitter: Vec2::ZERO,
             stance: 0.0,
@@ -3443,20 +3475,10 @@ impl Gait {
             .max(0.0)
     }
 
-    /// **How much of him a throw has**, `amount` being its amplitude: all of
-    /// it from the wind-up to the release, and back to the run cycle over the
-    /// end of the follow-through. A throw comes out of the hold rather than
-    /// out of a stride — the amplitude itself brings it on, over the second
-    /// he stands holding the ball — and tapered at the far end of the swing
-    /// as well, the ball went over his head in two frames. See
-    /// [`Joint::taper`].
+    /// A throw starts from a hold. Keep the arm fully extended through
+    /// release and give only the final fifth of its sweep back to the run.
     fn wound(self, amount: f32) -> f32 {
-        amount
-            * if self.swing < 0.0 {
-                1.0
-            } else {
-                Joint::taper(self.swing)
-            }
+        amount * Actors::ease((1. - self.swing) / 0.20)
     }
 
     /// **The drive as it shows on him**: none of it while a throw-in has him.
@@ -3487,52 +3509,17 @@ pub struct Posture {
     throwing: f32,
     tossing: f32,
     swing: [ArmSwing; 2],
-    support: SupportLeg,
 }
 
-/// Load the opposite sole through a touch. The plant solver can then
-/// anchor it even if the free stride would have been in flight.
-#[derive(Clone, Copy, Default)]
-struct SupportLeg {
-    weight: f32,
-    knee: f32,
+impl Default for Gait {
+    fn default() -> Self {
+        Self::resting()
+    }
 }
 
-impl SupportLeg {
-    fn at(gait: &Gait) -> Self {
-        let action = gait.power.max(gait.trap);
-        if action <= 0.0 {
-            return Self::default();
-        }
-        let load = Actors::ease((0.82 - gait.swing.abs()) / 0.62);
-        Self {
-            weight: load * Actors::ease(action * 4.0),
-            knee: Joint::PLANT_KNEE
-                + 0.12 * gait.power
-                + 0.08 * gait.trap
-                + 0.50 * Joint::afoot(gait)
-                - 0.09 * gait.swing.min(0.0),
-        }
-    }
-
-    fn rise(self, free: f32, standing: f32) -> f32 {
-        if self.weight == 0.0 {
-            return free;
-        }
-        let (sin, cos) = (0.5 * self.knee).sin_cos();
-        let planted =
-            (Physique::THIGH - Physique::ANKLE.y) * cos + Physique::ANKLE.z * sin + Physique::SOLE
-                - Physique::HIP
-                + Joint::BREATHE * 0.5 * standing;
-        free + (planted - free) * self.weight
-    }
-
-    fn blend(self, free: Quat, striking: f32, angle: f32) -> Quat {
-        Joint::held(
-            free,
-            Quat::from_rotation_x(angle * self.knee),
-            self.weight * (-striking).max(0.0),
-        )
+impl Default for Posture {
+    fn default() -> Self {
+        Self::of(&Gait::resting())
     }
 }
 
@@ -3543,15 +3530,11 @@ impl Posture {
         let opened = Joint::opened(gait);
         let stride = Stride::plan(gait);
         let standing = 1.0 - Joint::cycling(gait);
-        let support = SupportLeg::at(gait);
         let mut posture = Posture {
             arms: None,
-            support,
             opened,
             turn: Quat::from_rotation_y(opened),
-            rise: gait
-                .block
-                .rise(support.rise(Joint::rise(gait, stride.shift.y), standing)),
+            rise: Joint::rise(gait, stride.shift.y),
             stride,
             standing,
             weight: Joint::swaying(gait.idle * 0.5) * standing,
@@ -3560,6 +3543,8 @@ impl Posture {
             tossing: gait.wound(gait.throw_in),
             swing: ArmSwing::pair(gait),
         };
+        posture.play_ball(gait);
+        posture.rise = gait.lunge.rise(gait.block.rise(posture.rise));
         if let Some(gloves) = gait.gloves {
             posture.arms = Some(gloves.solve(gait, &posture));
         }
@@ -3598,7 +3583,7 @@ impl Joint {
     /// further behind him than a folded leg reaches — past that the hip
     /// solve saturates and the foot goes up instead, seventy centimetres
     /// into the air.
-    const LINGER: f32 = 0.28;
+    const LINGER: f32 = 0.245;
     /// …and how long the foot takes to get back onto the turf's rate before
     /// it lands, in radians of the cycle: the paw back onto the grass.
     const LANDING: f32 = 0.71;
@@ -4284,30 +4269,10 @@ impl Joint {
     /// Curled over the crest of a hip, and laid flat on a knee.
     const HAND_ON_HIP: f32 = 0.48;
     const HAND_FLAT: f32 = 0.20;
-    /// The kick, as the three angles the kicking leg passes through: the top
-    /// of the backswing, the instant of contact, and the end of the follow
-    /// through.
-    ///
-    /// Hip first — positive carries the thigh BACK, so the backswing is
-    /// positive and everything after it is negative. The leg finishes higher
-    /// than it was at contact because a struck ball is hit through, not at:
-    /// the boot keeps going and takes the hip with it.
-    const KICK_HIP: (f32, f32, f32) = (0.85, -0.72, -1.30);
-    /// And the knee, which folds hard on the way back, snaps straight through
-    /// the ball, and stays nearly straight into the follow through. The whip
-    /// of that fold is most of where a kick's power reads from.
-    const KICK_KNEE: (f32, f32, f32) = (1.70, 0.06, 0.34);
-    /// What the standing leg does: bends to take the whole body's weight as
-    /// the other one comes through, and pushes back up out of it.
-    const PLANT_KNEE: f32 = 0.58;
-    /// And how far the whole figure sinks over it, in metres — the same
-    /// bookkeeping as [`Joint::SET_DROP`]. A bent standing leg is shorter than
-    /// a straight one, and without paying for it he kicks the ball while
-    /// hovering six centimetres above the pitch.
-    const KICK_DROP: f32 = 0.058;
-    /// How much of each end of the swing is given over to blending into and
-    /// out of the run cycle, as a fraction of it.
-    const KICK_BLEND: f32 = 0.20;
+    /// Fraction of the wind-up and follow-through blended with running.
+    /// The shorter follow-through needs a larger share so the chest and
+    /// arms return with the recovering foot over roughly a tenth of a second.
+    const KICK_BLEND: (f32, f32) = (0.20, 0.38);
     /// How far the hips and then the chest rotate through the ball. The hips
     /// lead and the shoulders follow, which is the sequence that makes a kick
     /// look like it came from the ground up rather than from the knee.
@@ -4396,17 +4361,7 @@ impl Joint {
     const CARRY_LEAN: f32 = 0.16;
     const CARRY_SPREAD: f32 = 0.16;
     const CARRY_ELBOW: f32 = -0.30;
-    /// **The trap.** How far out the receiving leg is at the top of the
-    /// reach, at contact and in the follow-through, as a share of the
-    /// reach [`Gait::trap_at`] asks for — see [`Joint::trap_leg`]; the
-    /// knee under it at the same three keys; how far the boot turns out
-    /// at the ankle so its inside faces the ball, in radians, and how far
-    /// the toes come up.
-    const TRAP_HIP: (f32, f32, f32) = (0.38, 1.0, 0.18);
-    const TRAP_KNEE: (f32, f32, f32) = (0.53, 0.28, 0.64);
-    const TRAP_OPEN: f32 = 0.55;
-    const TRAP_TOE_UP: f32 = 0.25;
-    /// The trunk over it and away from it, and the arms out.
+    /// Lean over the receiving boot and spread the arms for balance.
     const TRAP_STOOP: f32 = 0.20;
     const TRAP_LEAN: f32 = 0.14;
     const TRAP_ARM_SPREAD: f32 = 0.30;
@@ -4472,10 +4427,6 @@ impl Joint {
             // actually gains, which is the other end of the
             // same axis. See [`Joint::SAVE_RISE_HIP`].
             + Self::SAVE_RISE * Self::reaching(gait)
-            - Self::KICK_DROP * gait.power * Self::taper(gait.swing)
-            // The standing knee under a trap is the standing
-            // knee under a kick, and costs the same.
-            - Self::KICK_DROP * gait.trap * Self::taper(gait.swing)
             - Self::stagger_drop(gait)
     }
 
@@ -4547,8 +4498,6 @@ impl Joint {
         // side. Zero for everybody not kicking, which leaves both halves equal
         // and every term below at rest.
         let striking = self.side * gait.foot;
-        // …and how much of the trap THIS leg is: the receiving one.
-        let receiving = trapping * striking.max(0.0);
         // Which of the four ways he took it, split rather than blended — see
         // [`Gait::hands_to_head`]. All four are zero for every player for all
         // but the few seconds after a goal, so every layer they drive
@@ -4587,7 +4536,6 @@ impl Joint {
             tossing,
             trapping,
             striking,
-            receiving,
             on_head,
             on_hips,
             doubled,
@@ -4599,6 +4547,7 @@ impl Joint {
         let base = match self.limb {
             Limb::Pelvis => self.pose_pelvis(&pose),
             Limb::Torso => self.pose_torso(&pose),
+            Limb::Head if let Some(focus) = gait.save_focus => return focus,
             Limb::Head => self.pose_head(&pose),
             Limb::Shoulder => self.pose_shoulder(&pose),
             Limb::Elbow => self.pose_elbow(&pose),
@@ -4613,12 +4562,15 @@ impl Joint {
         // Hip and knee take the block before the held sole correction.
         match self.limb {
             Limb::Hip | Limb::Knee => base,
+            Limb::Ankle => gait
+                .lunge
+                .pose(self, gait.block.pose(self, gait.duel.pose(self, base))),
             Limb::Shoulder if self.side * gait.spill > 0. => Self::lifted(
                 base,
                 Quat::from_rotation_z(self.side * 1.41) * Quat::from_rotation_x(-0.49),
                 gait.spill.abs() * (1. - grassed) * (1. - gait.propping()),
             ),
-            _ => gait.block.pose(self, base),
+            _ => gait.block.pose(self, gait.duel.pose(self, base)),
         }
     }
 
@@ -4685,6 +4637,7 @@ impl Joint {
         let running = Quat::from_rotation_x(Self::leaning(gait) + Self::nodding(gait))
             * Quat::from_rotation_y(
                 (Self::chest_twist(gait) + Self::wind_up(gait)) * settle
+                    + Self::shoulder_check(gait)
                     + Self::OPEN_CHEST * posture.opened,
             )
             * Quat::from_rotation_z(roll * settle);
@@ -4713,6 +4666,7 @@ impl Joint {
                             + Self::BEATEN_CURL * gait.beaten
                             + Self::RISE_CURL * Self::kneeling(gait),
                     )
+                    * Self::spill_support(gait)
                     // An outfielder's leap is a much smaller version of the
                     // same arch, and none of the turn: he is going up at a
                     // ball, not across a goal.
@@ -4831,7 +4785,22 @@ impl Joint {
     /// into the first step away. A defender keeps the play in view.
     fn wind_up(gait: &Gait) -> f32 {
         (0.42 * gait.steer.x + 0.17 * gait.swivel - 0.14 * gait.turn * gait.steer.y)
-            * (1. - gait.power.max(gait.trap))
+            * (1. - Self::support_load(gait))
+            + 0.27 * gait.setup
+    }
+
+    /// Once the glance goes past the corner of the eye, the upper spine
+    /// follows. Leave the hips and the stride facing down the running lane.
+    fn shoulder_check(gait: &Gait) -> f32 {
+        // The raw contact strength drops to zero in one frame. Release
+        // the glance with the rest of the chest through the follow-through.
+        let touch = gait.power.max(gait.trap).max(gait.header) * Self::taper(gait.swing);
+        let busy = touch
+            .max(gait.wound(gait.throw_in))
+            .max(gait.carry)
+            .max(gait.jump)
+            .max(gait.keeper);
+        0.22 * gait.look * Actors::ease((gait.look.abs() - 0.42) / 0.58) * (1. - busy)
     }
 
     fn stabilise(gait: &Gait) -> Quat {
@@ -4857,6 +4826,7 @@ impl Joint {
         Self::stabilise(gait) *
         Quat::from_rotation_y(
                     gait.look
+                        - 0.4 * Self::shoulder_check(gait)
                         - Self::DIVE_TWIST * gait.lead * gait.stretch * (1.0 - 0.5 * gait.grounded),
                 ) * Quat::from_rotation_x(
                     -(Self::leaning(gait) + Self::nodding(gait)) * Self::HEAD_LEVEL - gait.look_pitch + chin,
@@ -4928,6 +4898,19 @@ impl Joint {
         self.shoulder_mood(pose, swinging, swing.shoulder, asymmetry)
     }
 
+    /// A runner signals ahead and above shoulder height. Compensate for
+    /// his chest turning under the arm as he looks back at the passer.
+    fn pointing_arm(&self, gait: &Gait) -> Quat {
+        let running = Actors::ease((gait.run - 0.18) / 0.32);
+        let aim = Self::course_of_chest(gait).x.clamp(-0.4, 0.4)
+            - Self::chest_twist(gait)
+            - Self::shoulder_check(gait)
+            - self.side * 0.20;
+        let lift = running * (0.38 + 0.06 * (gait.phase - Self::CHEST_LAG).sin() * self.side);
+        Quat::from_rotation_y(self.side * Self::POINT_YAW + aim * running)
+            * Quat::from_rotation_x(Self::POINT_SHOULDER - lift)
+    }
+
     fn shoulder_mood(
         &self,
         pose: &Pose<'_>,
@@ -4991,12 +4974,11 @@ impl Joint {
             ) * Quat::from_rotation_x(Self::URGE_SHOULDER),
             urging,
         );
-        let organising = Self::lifted(
-            barking,
-            Quat::from_rotation_y(self.side * Self::POINT_YAW)
-                * Quat::from_rotation_x(Self::POINT_SHOULDER),
-            pointing,
-        );
+        let organising = if pointing > 1e-3 {
+            Self::lifted(barking, self.pointing_arm(gait), pointing)
+        } else {
+            barking
+        };
         let cheering = Self::lifted(
             organising,
             Quat::from_rotation_z(-self.side * Self::CHEER_SPREAD)
@@ -5119,7 +5101,7 @@ impl Joint {
         // inversion [`Self::REACH_SPREAD`] documents — a roll about
         // +Z carries a hanging arm outward and a raised one inward,
         // and this one is raised.
-        self.shoulder_land(pose, out)
+        self.shoulder_land(pose, gait.dive_reach.shoulder(gait, self.side, out))
     }
 
     fn shoulder_land(&self, pose: &Pose<'_>, out: Quat) -> Quat {
@@ -5274,6 +5256,7 @@ impl Joint {
             + (Self::REACH_ELBOW - Self::LAUNCH_ELBOW) * Self::unfolding(gait)
             + Self::TRAIL_ELBOW * trailing * gait.stretch;
         let out = Self::held(holding, Quat::from_rotation_x(elbow), gait.reach);
+        let out = gait.dive_reach.elbow(gait, self.side, out);
         let down = Self::held(
             out,
             Quat::from_rotation_x(Self::DOWN_ELBOW + Self::thud_elbow(gait)),
@@ -5476,9 +5459,6 @@ impl Joint {
         let posture = pose.posture;
         let leading = pose.leading;
         let trailing = pose.trailing;
-        let kicking = pose.kicking;
-        let striking = pose.striking;
-        let receiving = pose.receiving;
         let step = posture.step(self.side);
         let near_leg = (self.side * gait.save_aim.x).clamp(0.0, 1.0);
         // ⚠ Composed onto the WHOLE branch below rather than into the
@@ -5499,7 +5479,7 @@ impl Joint {
         let across = posture.turn
             * Quat::from_rotation_z(
                 (step.splay + Self::SAVE_STEP * Self::rooted(gait) * gait.save_aim.x * near_leg)
-                    * (1. - gait.block.weight)
+                    * (1. - gait.block.weight.max(gait.lunge.weight))
                     + hold.splay * hold.weight,
             );
         // The run, plus what his legs do about a change of pace: feet
@@ -5580,29 +5560,12 @@ impl Joint {
             Quat::from_rotation_x(-(gait.over + Self::RISE_THIGH)),
             Self::kneeling(gait),
         );
-        // And the kick, on the striking leg only — the other one is
-        // planted and keeps its stride.
-        let (back, contact, through) = Self::KICK_HIP;
-        let swing = (back, contact - gait.volley, through - 0.65 * gait.volley);
-        let kicked = Self::held(
-            down,
-            Quat::from_rotation_x(Self::through(swing, gait.swing)),
-            kicking * striking.max(0.0),
-        );
-        // …and the trap, likewise: the receiving leg out to the ball.
         // …and last of all, outside every layer, the turn that keeps a
         // planted sole where it came down: it is worked off the leg as
         // all of the above leaves it.
         across
             * Quat::from_rotation_x(hold.flex * hold.weight + Self::STEP_HIP * hold.lift)
-            * gait.block.pose(
-                self,
-                posture.support.blend(
-                    Self::held(kicked, Self::trap_leg(gait), receiving),
-                    striking,
-                    -0.5,
-                ),
-            )
+            * gait.lunge.pose(self, gait.block.pose(self, down))
     }
 
     fn pose_knee(&self, pose: &Pose<'_>) -> Quat {
@@ -5659,10 +5622,7 @@ impl Joint {
         let gait = pose.gait;
         let leading = pose.leading;
         let trailing = pose.trailing;
-        let kicking = pose.kicking;
         let tossing = pose.tossing;
-        let striking = pose.striking;
-        let receiving = pose.receiving;
         let hopping = Self::held(
             saving,
             Quat::from_rotation_x(Self::SET_KNEE + Self::HOP_KNEE),
@@ -5688,21 +5648,8 @@ impl Joint {
             Quat::from_rotation_x(Self::RISE_KNEE),
             Self::kneeling(gait),
         );
-        // The kicking knee whips through the ball; the standing one
-        // bends to take the weight while it does.
-        let swung = Self::held(
-            down,
-            Quat::from_rotation_x(Self::through(Self::KICK_KNEE, gait.swing)),
-            kicking * striking.max(0.0),
-        );
-        let planted = pose.posture.support.blend(swung, striking, 1.0);
-        let received = Self::held(
-            planted,
-            Quat::from_rotation_x(Self::through(Self::TRAP_KNEE, gait.swing)),
-            receiving,
-        );
         let tossed = Self::held(
-            received,
+            down,
             Quat::from_rotation_x(Self::through(
                 Self::heaved(Self::TOSS_KNEE, gait.heft, 0.55),
                 gait.swing,
@@ -5712,17 +5659,25 @@ impl Joint {
         // The fold that keeps a planted sole where it came down, on
         // the knee as every layer leaves it — see the hip.
         Quat::from_rotation_x(hold.fold * hold.weight + Self::STEP_KNEE * hold.lift)
-            * gait.block.pose(self, tossed)
+            * gait.lunge.pose(self, gait.block.pose(self, tossed))
     }
 
     fn pose_ankle(&self, pose: &Pose<'_>) -> Quat {
         let gait = pose.gait;
-        let kicking = pose.kicking;
-        let striking = pose.striking;
-        let receiving = pose.receiving;
-
         let hold = gait.hold[usize::from(self.side > 0.)];
-        let rolling = pose.posture.step(self.side).ankle
+        let step = pose.posture.step(self.side);
+        let load = Self::support_load(gait);
+        let ankle = if load > 0. && self.side * gait.foot < 0. && hold.weight > 0. {
+            // Keeping the original plant changes both knee flexion and
+            // hip splay. Undo those changes at the ankle to keep the sole flat.
+            let pitch = step.hip + step.knee + (hold.flex + hold.fold) * hold.weight;
+            let roll = step.splay + hold.splay * hold.weight;
+            let flat = Quat::from_rotation_x(-pitch) * Quat::from_rotation_z(-roll);
+            Self::held(step.ankle, flat, load)
+        } else {
+            step.ankle
+        };
+        let rolling = ankle
             * Quat::from_rotation_y(hold.yaw * hold.weight)
             * Quat::from_rotation_x(
                 Self::ANKLE_PLANTAR * Self::SAVE_RISE_TOE * Self::reaching(gait),
@@ -5737,51 +5692,14 @@ impl Joint {
         );
         // Off his feet there is nothing to push against and the
         // toes fall into a point.
-        let flying = Self::held(
+        Self::held(
             hopping,
             Quat::from_rotation_x(
                 Self::DIVE_ANKLE
                     * (1.0 - gait.keeper * gait.jump * Actors::ease((gait.jump_phase - 0.5) * 2.0)),
             ),
             gait.dive.max(gait.jump),
-        );
-        // …and the standing leg locks under a kick while the
-        // striking foot points through the ball.
-        let struck = Self::held(
-            flying,
-            Quat::from_rotation_x(Self::ANKLE_PLANTAR * 0.8),
-            kicking * striking.max(0.0),
-        );
-        // Taking a pass the foot turns out and the toes come up, so
-        // it is the inside of the boot the ball meets. At the ankle
-        // rather than the hip, so the boot turns where it lands.
-        Self::held(
-            pose.posture.support.blend(struck, striking, -0.5),
-            Quat::from_rotation_y(gait.foot * Self::TRAP_OPEN)
-                * Quat::from_rotation_x(-Self::TRAP_TOE_UP),
-            receiving,
         )
-    }
-
-    /// **The receiving leg, out to the ball**: yawed toward where it will
-    /// meet it and swung forward far enough for a straight leg to reach,
-    /// both by how far through the trap he is, plus the turn-out that puts
-    /// the inside of the boot on it.
-    fn trap_leg(gait: &Gait) -> Quat {
-        let out = Self::through(Self::TRAP_HIP, gait.swing);
-        // From the socket the leg hangs off, not from his centreline, and
-        // against the leg as the knee under it leaves it — the same
-        // two-link solve the stride makes, see [`Stride`].
-        let from_socket = gait.trap_at - Vec2::new(gait.foot * Physique::HIP_SPREAD, 0.0);
-        let yaw = from_socket.x.atan2(from_socket.y.max(0.02));
-        let knee = Self::through(Self::TRAP_KNEE, gait.swing);
-        let along = Self::THIGH_LINK + Self::SHIN_LINK * knee.cos();
-        let back = Self::SHIN_LINK * knee.sin();
-        let reach = (from_socket.length() / along.hypot(back))
-            .clamp(0.0, 0.95)
-            .asin()
-            + back.atan2(along);
-        Quat::from_rotation_y(yaw * out) * Quat::from_rotation_x(-reach * out)
     }
 
     /// How much authority a swing has over the pose at this point in it.
@@ -5792,7 +5710,12 @@ impl Joint {
     /// so fading the authority out toward them cancels the two halves of a
     /// kick that are not the moment of contact — which is to say, all of it.
     fn taper(swing: f32) -> f32 {
-        Actors::ease((1.0 - swing.abs()) / Self::KICK_BLEND)
+        let blend = if swing < 0. {
+            Self::KICK_BLEND.0
+        } else {
+            Self::KICK_BLEND.1
+        };
+        Actors::ease((1.0 - swing.abs()) / blend)
     }
 
     /// **The opening as the rig applies it**: [`Gait::open`], less whatever
@@ -5812,7 +5735,7 @@ impl Joint {
     /// have to agree. Legs swung from sockets that turned by a different
     /// amount is not a pose, it is a hip out of its joint.
     fn opened(gait: &Gait) -> f32 {
-        gait.open * (1.0 - gait.power * Self::taper(gait.swing))
+        gait.open * (1. - Self::support_load(gait))
     }
 
     fn blend(range: (f32, f32), run: f32) -> f32 {
@@ -6042,9 +5965,9 @@ impl Joint {
         Actors::ease((gait.run - Self::LOADING.0) / (Self::LOADING.1 - Self::LOADING.0))
             * gait.course.y.abs()
     }
-    /// The walk-to-run transition, in shares of a sprint: a walk below the
-    /// first, a run above the second. 1.1 and 3.0 m/s.
-    const LOADING: (f32, f32) = (0.18, 0.50);
+    /// Blend from a walk at 1.1 m/s into supported jogging steps by
+    /// 2.4 m/s. The free heel and pelvis follow the same transition.
+    const LOADING: (f32, f32) = (0.18, 0.40);
 
     /// **What the stagger costs him in height**, in metres: a straight leg
     /// swung `θ` off vertical reaches `L·cos θ` down, so two feet planted
@@ -6063,16 +5986,6 @@ impl Joint {
         let lift = |along: f32| Physique::LEG * (1.0 - (1.0 - along * along).sqrt());
         lift(reach(Self::HIP_SWING.0 + gait.stance)) - lift(reach(Self::HIP_SWING.0))
     }
-
-    /// **The two links of a leg**: hip to knee, and knee to the sole of the
-    /// boot.
-    ///
-    /// The second carries the shin, the ankle's own drop and the boot,
-    /// because as far as a stride is concerned they are one rigid piece
-    /// hanging off the knee — and the pair sum to [`Physique::LEG`], which
-    /// is what the stride model turns ground into an angle against.
-    const THIGH_LINK: f32 = Physique::THIGH;
-    const SHIN_LINK: f32 = Physique::LEG - Physique::THIGH;
 
     /// …and what that costs in amplitude.
     ///
@@ -6274,7 +6187,10 @@ impl Joint {
     /// pose for the whole cycle while the legs work underneath it, which is
     /// a mechanism with a body bolted on top and is exactly what rendered.
     fn carried(gait: &Gait) -> f32 {
-        Self::tread(gait.phase + PI).1 - Self::tread(gait.phase).1
+        // Transfer weight continuously through double support. The free
+        // boot can touch down quickly without jerking the arms to a stop.
+        let offset = PI * (Self::SHUFFLE_DUTY - 0.5);
+        -(gait.phase - offset).cos()
     }
 
     const SIDE_PLANT: f32 = 0.45;
@@ -6323,6 +6239,10 @@ impl Joint {
             (gait.run * Actors::SPRINT - Actors::SQUARE_UP.0)
                 / (Actors::SQUARE_UP.1 - Actors::SQUARE_UP.0),
         );
+        // The split step interrupts the run cycle. Keep the hands up
+        // through landing so they do not swing back between hop and push.
+        let plant = gait.push.max(gait.split_step()).max(gait.hop * gait.keeper);
+        let running = running * (1. - plant);
         gait.set
             .max(Self::sidling(gait) * Self::SIDLE_READY * gait.keeper)
             * (1.0 - running)
@@ -6660,7 +6580,6 @@ struct Pose<'a> {
     tossing: f32,
     trapping: f32,
     striking: f32,
-    receiving: f32,
     on_head: f32,
     on_hips: f32,
     doubled: f32,
@@ -6863,8 +6782,9 @@ pub(crate) mod skeleton {
     /// live [`Physique::underside`], which is the one the rig places him
     /// with, so a dump cannot report a burial the renderer does not have.
     pub fn landmarks(gait: Gait) -> Vec<(&'static str, Vec3)> {
-        const NAMES: [&str; 9] = [
-            "knee", "knee", "boot", "boot", "elbow", "elbow", "glove", "glove", "head",
+        const NAMES: [&str; 11] = [
+            "knee", "knee", "boot", "boot", "elbow", "elbow", "wrist", "wrist", "glove", "glove",
+            "head",
         ];
         NAMES.into_iter().zip(Physique::underside(gait)).collect()
     }
@@ -8819,6 +8739,22 @@ mod tests {
     /// linearly against a slerp and the two only have to agree to a
     /// centimetre. Same bookkeeping [`Joint::SET_DROP`] does for the set.
     #[test]
+    fn landing_a_split_step_at_pace_keeps_the_gloves_ready_for_the_push() {
+        let mut gait = still();
+        gait.set = 1.;
+        gait.keeper = 1.;
+        gait.run = 0.75;
+        for (hop, land, push) in [(1., 0., 0.), (0., 1., 0.), (0., 0., 1.)] {
+            gait.hop = hop;
+            gait.land = land;
+            gait.push = push;
+            assert!(Joint::armed(&gait) > 0.99);
+        }
+        gait.push = 0.;
+        assert!(Joint::armed(&gait) < 0.01);
+    }
+
+    #[test]
     fn the_landing_keeps_his_boots_on_the_grass() {
         let mut set = still();
         set.set = 1.0;
@@ -9316,6 +9252,29 @@ mod tests {
             "his hip socket is {:.3} m off the line of his chest at contact",
             socket.translation.z
         );
+    }
+
+    #[test]
+    fn a_look_back_resumes_progressively_after_a_strike_or_first_touch() {
+        let running = Gait {
+            look: 1.,
+            run: 0.5,
+            ..Gait::resting()
+        };
+        let free = Joint::shoulder_check(&running);
+        for (power, trap) in [(1., 0.), (0., 1.)] {
+            let glance = |swing| {
+                Joint::shoulder_check(&Gait {
+                    power,
+                    trap,
+                    swing,
+                    ..running
+                })
+            };
+            assert_eq!(glance(0.), 0.);
+            assert!(glance(0.8) > 0. && glance(0.8) < free);
+            assert!((glance(0.99) - free).abs() < 0.001);
+        }
     }
 
     /// The hips lead a kick and the shoulders follow, which is what makes it

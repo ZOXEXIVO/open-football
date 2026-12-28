@@ -17,11 +17,7 @@ pub struct RunLine;
 
 impl RunLine {
     pub fn of(ctx: &StateProcessingContext) -> Option<f32> {
-        OffsideLine::for_run(
-            ctx.players().opponents().all().map(|o| o.position.x),
-            ctx.player.side?,
-            ctx.context.field_size.width as f32 / 2.0,
-        )
+        ctx.player().passing().offside_line(ctx.player.side?)
     }
 
     /// Is he in an offside position now: beyond the line and the ball?

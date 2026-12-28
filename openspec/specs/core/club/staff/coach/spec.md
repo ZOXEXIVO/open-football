@@ -359,3 +359,36 @@ At each existing plan review the manager SHALL compare players in the duty requi
 
 - **WHEN** the replacement manager gives different weight to the same mixed record and has no access to the outgoing coach's private impressions
 - **THEN** his first plan reflects his own assessment while the former manager's record and the club's existing commitments retain their attribution
+
+### Requirement: Coaching authority is independent of staff order
+
+For each team the serving manager SHALL have precedence over a caretaker, then an assistant and finally an authorised stand-in. Selection, planning, observations, team talks, player discussions, credibility and settlement of promises SHALL agree on the person in charge for the date. A delegated action SHALL identify its actual speaker and the scope of delegation. A vacant position SHALL confer no invented personal history.
+
+#### Scenario: The manager joins after his assistants
+
+- **WHEN** a permanent manager joins a staff containing a coach and assistant in either order
+- **THEN** the manager owns his new plan, selection decisions and match observations, and is the default speaker in the dressing room
+- **AND** neither subordinate acquires the manager's decisions or personal credit
+
+#### Scenario: An interim appointment
+
+- **WHEN** the seat is vacant, a caretaker takes charge and an assistant delivers a delegated conversation
+- **THEN** the caretaker owns selection and the assistant is recorded as speaker, including after a permanent appointment
+
+### Requirement: A manager carries a football identity between jobs
+
+A manager SHALL retain recognisable preferences for style, tactical adjustment, selection, recruitment and developing young players across appointments. Current players, evidence of performance, competition rules and club constraints SHALL influence how he adapts. He SHALL form a fresh club plan while retaining attributable experience with individuals. Prior trust, a debut, protection after mistakes or a dispute SHALL be able to affect an approach and the player's response without bypassing assessment, eligibility or consent.
+
+Preferences SHALL include build-up, pressing, block height, risk, rotation, use of experienced players, communication and adaptation to the match. The coach's actual choices SHALL remain sensitive to opponents, player readiness and score.
+
+#### Scenario: A coach changes clubs
+
+- **WHEN** a coach who prefers pressing and promotes youngsters takes over a squad lacking the fitness for sustained pressure
+- **THEN** he can reduce the pressing demand while prioritising suitable recruits and development opportunities consistent with his preferences
+- **AND** he carries no old club's depth order or playing-time budget into the job
+
+#### Scenario: A reunion after a breakthrough
+
+- **WHEN** a manager compares two similarly qualified recruits for a vacancy after giving one his debut and backing him through a poor run
+- **THEN** that experience can favour a reunion while a past dispute can weaken it
+- **AND** the appointment alone creates no vacancy, guaranteed start or transfer

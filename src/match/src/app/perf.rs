@@ -87,15 +87,15 @@ impl FrameCost {
     /// Pace motion by the page's animation clock. The worker can receive
     /// successive requests with different delays even during a steady pan.
     /// Keep a local start time for measuring the work inside this frame.
-    pub(crate) fn begin(&mut self, now: Instant, frame_ms: f64) -> f32 {
+    pub(crate) fn begin(&mut self, now: Instant, frame_ms: f64) -> f64 {
         Draws::begin();
         let milliseconds = self
             .opened
             .replace((now, frame_ms))
-            .map_or(0., |(_, last)| (frame_ms - last).max(0.)) as f32;
+            .map_or(0., |(_, last)| (frame_ms - last).max(0.));
         if milliseconds > 0. {
-            self.frame.push(milliseconds);
-            self.spike = self.spike.max(milliseconds);
+            self.frame.push(milliseconds as f32);
+            self.spike = self.spike.max(milliseconds as f32);
         }
         milliseconds / 1000.
     }

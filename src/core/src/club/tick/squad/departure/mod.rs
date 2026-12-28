@@ -47,6 +47,20 @@ use chrono::NaiveDate;
 pub struct SquadDepartures;
 
 impl SquadDepartures {
+    fn end_support(team: &mut Team, departing: u32, today: NaiveDate) {
+        let Some(player) = team.players.find_mut(departing) else {
+            return;
+        };
+        let country = player.country_id;
+        player.close_mentoring(today);
+        for p in team.players.iter_mut() {
+            if p.active_pair().is_some_and(|m| m.partner == departing) {
+                p.mentor_left(departing, today, country);
+                p.close_mentoring(today);
+            }
+        }
+    }
+
     /// A player is leaving `club`. Close his spell with whoever has been
     /// picking him, and record the parting.
     ///
@@ -54,6 +68,9 @@ impl SquadDepartures {
     /// with nobody in the dugout, and twice for the same departure.
     pub fn notify(club: &mut Club, player_id: u32, cause: SeparationCause, today: NaiveDate) {
         let club_id = club.id;
+        for team in &mut club.teams.teams {
+            Self::end_support(team, player_id, today);
+        }
         let Some(report) = Self::report(club, player_id, club_id, today) else {
             return;
         };
@@ -75,6 +92,7 @@ impl SquadDepartures {
     /// whole club — the end-of-season sweeps walk teams directly.
     pub fn notify_team(team: &mut Team, player_id: u32, cause: SeparationCause, today: NaiveDate) {
         let club_id = team.club_id;
+        Self::end_support(team, player_id, today);
         let Some(report) = Self::report_from_team(team, player_id, club_id, today) else {
             return;
         };

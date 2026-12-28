@@ -1,6 +1,7 @@
-use crate::league::{LeagueStatistics, LeagueTable};
+use crate::league::{LeagueStatistics, LeagueTable, Schedule};
 use chrono::{Datelike, NaiveDate};
 use log::debug;
+use rustc_hash::FxHashMap;
 
 #[derive(Debug, Clone)]
 pub struct LeagueMilestones {
@@ -54,31 +55,22 @@ impl LeagueMilestones {
         }
     }
 
-    pub fn check_season_milestones(&mut self, matches_played: u8, table: &LeagueTable) {
-        let total_matches = 38;
-        let matches_remaining = total_matches - matches_played;
-
-        if table.rows.len() >= 2 {
+    pub fn check_season_milestones(
+        &mut self,
+        table: &LeagueTable,
+        schedule: &Schedule,
+        table_crown: bool,
+    ) {
+        if table_crown
+            && !self.title_announced()
+            && let Some(left) = Self::clinched(table, schedule)
+        {
             let leader = &table.rows[0];
-            let second = &table.rows[1];
-            let max_possible_points_second = second.points + (matches_remaining * 3);
-
-            if leader.points > max_possible_points_second {
-                let milestone = Milestone {
-                    milestone_type: MilestoneType::TitleWon,
-                    team_id: leader.team_id,
-                    description: format!("Title won with {} matches to spare!", matches_remaining),
-                    matches_played,
-                };
-                self.season_milestones.push(milestone);
-                debug!(
-                    "🏆 {} wins the title with {} matches remaining!",
-                    leader.team_id, matches_remaining
-                );
-            }
+            self.announce_title(leader.team_id, leader.played, left);
         }
 
         for row in &table.rows {
+            let matches_played = row.played;
             if row.lost == 0 && matches_played >= 10 {
                 let milestone = Milestone {
                     milestone_type: MilestoneType::UnbeatenRun,
@@ -98,6 +90,52 @@ impl LeagueMilestones {
                 }
             }
         }
+    }
+
+    fn title_announced(&self) -> bool {
+        self.season_milestones
+            .iter()
+            .any(|m| m.milestone_type == MilestoneType::TitleWon)
+    }
+
+    pub(crate) fn announce_title(&mut self, team_id: u32, matches_played: u8, remaining: usize) {
+        if !self.title_announced() {
+            self.season_milestones.push(Milestone {
+                milestone_type: MilestoneType::TitleWon,
+                team_id,
+                description: format!("Title won with {remaining} matches to spare!"),
+                matches_played,
+            });
+        }
+    }
+
+    /// An unplayed fixture counts wherever it moved on the calendar. Points
+    /// equality can only prove the title once all relevant results are fixed.
+    fn clinched(table: &LeagueTable, schedule: &Schedule) -> Option<usize> {
+        let (leader, rivals) = table.rows.split_first()?;
+        if rivals.is_empty() || leader.played == 0 || schedule.tours.is_empty() {
+            return None;
+        }
+        let mut left = FxHashMap::<u32, usize>::default();
+        for game in schedule.tours.iter().flat_map(|tour| &tour.items) {
+            if game.result.is_none() {
+                *left.entry(game.home_team_id).or_default() += 1;
+                *left.entry(game.away_team_id).or_default() += 1;
+            }
+        }
+        let remaining = |id| left.get(&id).copied().unwrap_or_default();
+        let points = usize::from(leader.effective_points());
+        for rival in rivals {
+            let available = remaining(rival.team_id) * usize::from(LeagueTable::WIN_POINTS);
+            let maximum = (usize::from(rival.points) + available)
+                .saturating_sub(usize::from(rival.points_deduction));
+            if maximum > points
+                || (maximum == points && (!left.is_empty() || table.tied_at(1).is_some()))
+            {
+                return None;
+            }
+        }
+        Some(remaining(leader.team_id))
     }
 
     pub fn record_champion(&mut self, team_id: u32, date: NaiveDate) {

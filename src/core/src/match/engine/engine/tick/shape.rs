@@ -72,7 +72,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         }
         if relaid {
             context.tactics = TeamsTactics::from_field(field);
-            context.invalidate_skill_aggregates();
+            context.sync_roles(field);
         }
     }
 
@@ -90,8 +90,13 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let away_metrics = totals.away.counters(&context.coach_away, totals.home.xg);
 
         let minute = context.total_match_time as f32 / 60_000.0;
-        let minutes_left = MATCH_TIME_MS.saturating_sub(context.total_match_time) as f32 / 60_000.0;
-        let home_difference = home_goals as i32 - away_goals as i32;
+        let minutes_left = context.minutes_left();
+        let home_difference = if context.behavioral_score_visible() {
+            i32::from(home_goals) - i32::from(away_goals)
+                + i32::from(context.environment.first_leg_lead)
+        } else {
+            0
+        };
         context.coach_home.observe(
             Situation {
                 difference: home_difference,

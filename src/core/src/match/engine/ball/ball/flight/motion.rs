@@ -619,6 +619,12 @@ impl Ball {
     /// (`should_force_takeball` sends him) — unless he is beyond any reach
     /// of it, when it is not his at all.
     fn follow_owner(&mut self, owner: u32, carrier: Carrier) {
+        // The restart taker may approach the placed ball but cannot carry
+        // it away before the strike. note_release ends this restriction.
+        if self.goal_kick_taker == Some(owner) {
+            self.velocity = Vector3::zeros();
+            return;
+        }
         let dx = carrier.position.x - self.position.x;
         let dy = carrier.position.y - self.position.y;
         let gap_sq = dx * dx + dy * dy;
@@ -748,14 +754,13 @@ impl Ball {
         // while still keeping the ball in the corner/touchline area of the pitch.
         const BOUNDARY_INSET: f32 = 10.0;
 
+        let crossed = context.goal_positions.endline(self.position.x).is_some();
         // Reaching here still past an endline and still between the posts
         // means every endline resolver declined the ball and the clamp
         // below is about to strand it in the goalmouth with no restart.
         // That must not happen — see `ENDLINE_CLAMPED_IN_MOUTH`.
         #[cfg(feature = "match-logs")]
-        if self.current_owner.is_none()
-            && (self.position.x <= 0.0 || self.position.x >= field_width)
-        {
+        if self.current_owner.is_none() && crossed {
             let goal_center_y = if self.position.x <= 0.0 {
                 context.goal_positions.left.y
             } else {
@@ -767,22 +772,18 @@ impl Ball {
         }
 
         #[cfg(feature = "match-logs")]
-        if self.position.x <= 0.0
-            || self.position.x >= field_width
-            || self.position.y <= 0.0
-            || self.position.y >= field_height
-        {
+        if crossed || self.position.y <= 0.0 || self.position.y >= field_height {
             ball::frame_trace::FrameTrace::note(format!(
                 "check_boundary_collision: CLAMP from ({:.1}, {:.1}, {:.2}) owner {:?}",
                 self.position.x, self.position.y, self.position.z, self.current_owner
             ));
         }
 
-        if self.position.x <= 0.0 {
-            self.position.x = BOUNDARY_INSET;
-            self.velocity = Vector3::zeros();
-        } else if self.position.x >= field_width {
-            self.position.x = field_width - BOUNDARY_INSET;
+        if crossed {
+            self.position.x = self
+                .position
+                .x
+                .clamp(BOUNDARY_INSET, field_width - BOUNDARY_INSET);
             self.velocity = Vector3::zeros();
         }
 

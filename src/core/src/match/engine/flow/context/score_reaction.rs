@@ -127,16 +127,6 @@ impl MatchContext {
         *OFF.get_or_init(|| var("OF_MIDFIELDER_MARK_PACE").is_ok_and(|v| v == "off"))
     }
 
-    /// A/B control: with `OF_CROSS_OWN_GOAL=off` a goal is credited as it
-    /// was before the football rule: a defending touch of under 0.3 s hands
-    /// the goal to the most recent opposing passer. Read once per process —
-    /// debug infrastructure, do not remove.
-    pub fn cross_own_goal_off() -> bool {
-        use std::sync::OnceLock;
-        static OFF: OnceLock<bool> = OnceLock::new();
-        *OFF.get_or_init(|| var("OF_CROSS_OWN_GOAL").is_ok_and(|v| v == "off"))
-    }
-
     /// A/B control: with `OF_CROSS_HEAD_ARRIVAL=off` a won delivery arrives
     /// within a boot's reach of its winner and a midfielder or a defender
     /// plays the header he won by his role's old rule, as before. Read once

@@ -7,10 +7,12 @@
 //! Parsing happens exactly once per process via [`OnceLock`]; every `*Loader`
 //! reads from the cached [`CompiledDatabase`].
 
+use super::profiles::{ProfileData, RuleLoader};
+use core::competitions::rules::FootballRules;
 use flate2::read::GzDecoder;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use serde::Deserialize;
 
@@ -39,6 +41,10 @@ pub struct CompiledDatabase {
     #[serde(default)]
     pub country_transfers: Vec<CountryTransferProfileEntity>,
     pub national_competitions: Vec<NationalCompetitionEntity>,
+    #[serde(default)]
+    pub(crate) football_rules: ProfileData,
+    #[serde(skip)]
+    pub rules: Arc<FootballRules>,
     /// Named domestic cups, keyed by country slug. Optional — older
     /// databases predate the field and parse to an empty list.
     #[serde(default)]
@@ -71,12 +77,12 @@ impl CompiledDatabase {
         })
     }
 
-    fn decode(compressed: &[u8]) -> Result<CompiledDatabase, String> {
+    pub(super) fn decode(compressed: &[u8]) -> Result<CompiledDatabase, String> {
         let mut dec = GzDecoder::new(compressed);
         let mut json = String::new();
         dec.read_to_string(&mut json)
             .map_err(|e| format!("gunzip: {e}"))?;
-        let parsed: CompiledDatabase =
+        let mut parsed: CompiledDatabase =
             serde_json::from_str(&json).map_err(|e| format!("parse: {e}"))?;
         if parsed.version != SUPPORTED_VERSION {
             return Err(format!(
@@ -90,6 +96,7 @@ impl CompiledDatabase {
                 return Err(format!("invalid or duplicate staff id {}", member.id));
             }
         }
+        parsed.rules = Arc::new(RuleLoader::load(&parsed)?);
         Ok(parsed)
     }
 

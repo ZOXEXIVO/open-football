@@ -228,7 +228,7 @@ impl RevenueModel {
     /// Average revenue per attendee: ticket face value blended with
     /// hospitality and corporate, which is why a big club's per-head figure
     /// runs well above its cheapest seat.
-    fn revenue_per_attendee(reputation_score: f32, price_level: f32) -> f64 {
+    pub(crate) fn revenue_per_attendee(reputation_score: f32, price_level: f32) -> f64 {
         let base = 9.0 + reputation_score.clamp(0.0, 1.0) as f64 * 62.0;
         base * price_level.max(0.1) as f64
     }
@@ -237,10 +237,14 @@ impl RevenueModel {
     /// supporters' mood (`form_multiplier`) and the country's appetite for
     /// going to football.
     pub fn utilisation(reputation_score: f32, form_multiplier: f32, attendance_factor: f32) -> f32 {
+        Self::demand(reputation_score, form_multiplier, attendance_factor).min(1.0)
+    }
+
+    pub fn demand(reputation_score: f32, form_multiplier: f32, attendance_factor: f32) -> f32 {
         (Self::base_utilisation(reputation_score)
             * form_multiplier
             * attendance_factor.clamp(0.3, 1.2))
-        .clamp(0.20, 1.0)
+        .max(0.2)
     }
 
     /// Matchday income for the month, plus the gate that produced it.

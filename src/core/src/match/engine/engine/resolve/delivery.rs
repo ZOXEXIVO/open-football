@@ -115,14 +115,13 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         #[cfg(feature = "match-logs")]
         Self::note_delivery_arming(source, &field.ball, &plan, kept, launch);
 
-        if let Some((velocity, aim, ticks)) = kept
+        // A ball directly overhead has no horizontal launch direction.
+        // Keep its descent and check the winner's reach like any other delivery.
+        let (velocity, aim, ticks) = kept
             .map(|(drop, ticks)| (field.ball.velocity, drop, ticks))
             .or_else(|| launch.map(|(velocity, ticks)| (velocity, plan.target, ticks)))
-        {
-            Self::arm_aerial_delivery(field, plan, velocity, aim, ticks, force_heading);
-        } else {
-            Self::apply_aerial_outcome_now(field, plan, force_heading);
-        }
+            .unwrap_or((field.ball.velocity, plan.target, 0));
+        Self::arm_aerial_delivery(field, plan, velocity, aim, ticks, force_heading);
     }
 
     /// The winner, the aim point and the outcome the delivery is solved
@@ -267,67 +266,6 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         });
     }
 
-    /// Neither arm has anything to fly: the ball is not in the band, and
-    /// it is already standing on the target so there is no arc to solve
-    /// either. Apply the outcome now; the "relocation" is under a unit.
-    fn apply_aerial_outcome_now(
-        field: &mut MatchField,
-        plan: AerialDeliveryPlan,
-        force_heading: bool,
-    ) {
-        // A `Header` outcome is a HOLD in the heading band, over
-        // in a tick — its own guard (`aerial_contest_winner`) is
-        // what protects it. A `HookedBehind` is a real 5 m arc,
-        // and the window has to cover it or the states are sent
-        // at a ball still climbing. See
-        // [`FlightProtection::for_launch`].
-        let b = &mut field.ball;
-        b.flags.in_flight_state = match plan.outcome {
-            AerialOutcome::Header { drift } => {
-                b.velocity = drift;
-                1
-            }
-            AerialOutcome::HookedBehind {
-                attacked_goal,
-                field_height,
-            } => {
-                b.record_aerial_contact(plan.winner_id);
-                #[cfg(feature = "match-logs")]
-                HEADED_BEHIND_FIRED.fetch_add(1, Ordering::Relaxed);
-                b.velocity = Ball::hook_behind_velocity(b.position, attacked_goal, field_height);
-                FlightProtection::for_launch(b.velocity, b.position.z)
-            }
-            // …and so is a headed clear: a 6 m arc that has to
-            // travel twenty metres, which nothing may claim off
-            // him while it is still going up.
-            AerialOutcome::Cleared {
-                attacked_goal,
-                range,
-                apex: clear_apex,
-                turn,
-            } => {
-                b.record_aerial_contact(plan.winner_id);
-                b.velocity = Ball::skew(
-                    Ball::headed_clear_velocity(b.position, attacked_goal, range, clear_apex),
-                    turn,
-                );
-                FlightProtection::for_launch(b.velocity, b.position.z)
-            }
-            AerialOutcome::HeadedAway { velocity, .. } => {
-                b.record_aerial_contact(plan.winner_id);
-                b.velocity = velocity;
-                FlightProtection::for_launch(b.velocity, b.position.z)
-            }
-        };
-        // There is no delivery to carry the heading transition, so
-        // it is stashed straight away — the arrival is now.
-        if force_heading {
-            b.pending_aerial_strike = Some(plan.winner_id);
-        }
-    }
-
-    /// What the arming ACTUALLY did, not what the unused arc would have
-    /// done — booked at the strike, in the units the census reads.
     #[cfg(feature = "match-logs")]
     fn note_delivery_arming(
         source: usize,

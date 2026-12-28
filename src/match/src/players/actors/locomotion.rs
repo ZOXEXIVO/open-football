@@ -15,6 +15,7 @@ pub(super) struct Motion<'a> {
 impl PlayerActor {
     pub(super) fn reset_locomotion(&mut self, position: Vec3) {
         self.steering = Turn::default();
+        self.contest = Contest::default();
         self.ready = 0.;
         self.speed = 0.0;
         self.tread = 0.0;

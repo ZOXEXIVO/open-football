@@ -11,9 +11,7 @@
 //! | `resolve`         | What the tick does to the ball between those phases            |
 //! | `diagnostics`     | The profiler and the `match-logs` censuses                     |
 //!
-//! Only the flat type names and `phase_prof` are re-exported below; the
-//! groups themselves stay private, so the engine root's `pub use
-//! engine::*` surfaces exactly what it did before the grouping.
+//! The engine root re-exports the public types from these groups.
 
 use crate::r#match::PlayerSide;
 #[cfg(feature = "match-logs")]
@@ -40,7 +38,6 @@ use crate::r#match::{
     SubstitutionInfo, TacticalRefreshInputs, TeamPins, TeamShape, TeamTacticalState,
 };
 use crate::{MatchRuntime, PlayerFieldPositionGroup};
-use std::time::Instant;
 
 // ───────────────────────────────────────────────────────────────────────────────
 // FootballEngine — match orchestration
@@ -300,10 +297,7 @@ mod run;
 mod tick;
 mod types;
 
-// `phase_prof` was a public child of this module before the grouping, so it
-// stays reachable as `engine::engine::phase_prof` for the tick loop and the
-// development harnesses that name it directly.
-pub use diagnostics::phase_prof;
+pub use diagnostics::profiler::{MatchPhase, MatchProfiler};
 #[cfg(feature = "match-logs")]
 pub use diagnostics::state_counters::tackle_stats;
 pub use diagnostics::state_counters::{shot_gate_stats, stuck_exit_stats};

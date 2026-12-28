@@ -7,8 +7,9 @@
 //! competition convention.
 
 use crate::r#match::CompetitionKind;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MatchRules {
     /// Maximum substitutions per team across the whole match. Modern
     /// FA/UEFA convention is 5; classic rules used 3. Friendlies
@@ -16,6 +17,7 @@ pub struct MatchRules {
     /// +1 bonus on entering extra time — the engine applies that
     /// independently, *on top of* this cap.
     pub max_substitutions_per_team: usize,
+    pub max_windows: u8,
     /// Per-stoppage cap. Real referees typically allow up to three
     /// players to leave the pitch at one whistle; we cap at this in a
     /// single substitution pass so a manager can't unload the entire
@@ -37,6 +39,7 @@ impl MatchRules {
     pub const fn modern() -> Self {
         Self {
             max_substitutions_per_team: 5,
+            max_windows: 3,
             max_substitutions_per_pass: 3,
             bench_size: 9,
             allow_extra_time_extra_sub: true,
@@ -48,6 +51,7 @@ impl MatchRules {
     pub const fn classic() -> Self {
         Self {
             max_substitutions_per_team: 3,
+            max_windows: 3,
             max_substitutions_per_pass: 2,
             bench_size: 7,
             allow_extra_time_extra_sub: false,
@@ -59,6 +63,7 @@ impl MatchRules {
     pub const fn friendly() -> Self {
         Self {
             max_substitutions_per_team: usize::MAX,
+            max_windows: u8::MAX,
             max_substitutions_per_pass: usize::MAX,
             bench_size: usize::MAX,
             allow_extra_time_extra_sub: false,

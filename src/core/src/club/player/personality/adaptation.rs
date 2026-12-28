@@ -1156,14 +1156,13 @@ impl Player {
     /// when the player has a recent matching desire mood — the team's
     /// season delivered exactly what the player was asking for.
     /// Cooldown 365d: at most one satisfaction event per season.
-    pub fn on_continental_qualification_satisfaction(&mut self) {
-        let european = self
-            .happiness
-            .has_recent_event(&HappinessEventType::WantsEuropeanCompetition, 240);
-        let libertadores = self
-            .happiness
-            .has_recent_event(&HappinessEventType::WantsCopaLibertadores, 240);
-        if !(european || libertadores) {
+    pub fn on_continental_qualification_satisfaction(&mut self, libertadores: bool) {
+        let wanted = if libertadores {
+            HappinessEventType::WantsCopaLibertadores
+        } else {
+            HappinessEventType::WantsEuropeanCompetition
+        };
+        if !self.happiness.has_recent_event(&wanted, 240) {
             return;
         }
         let cfg = HappinessConfig::default();

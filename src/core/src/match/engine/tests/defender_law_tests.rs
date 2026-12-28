@@ -466,7 +466,7 @@ fn a_kept_block_is_one_block_and_no_interception() {
 
 // ── 3.7: a header awarded to another man ───────────────────────────────
 
-fn corner_header(awarded_to_him: bool) -> bool {
+fn corner_header(awarded_to_him: bool, height: f32) -> bool {
     let (mut field, context) = kickoff();
     let defenders: Vec<u32> = field
         .players
@@ -491,6 +491,7 @@ fn corner_header(awarded_to_him: bool) -> bool {
     field.ball.aerial_contest_winner = Some(if awarded_to_him { cb } else { other });
     let tick = GameTickContext::new(&field, &context.players);
     let player = field.players.iter_mut().find(|p| p.id == cb).unwrap();
+    player.height = height;
     let mut result = StateProcessor::new(10, player, &context, &tick)
         .process_inner(DefenderAttackingCornerState::default());
     result
@@ -501,12 +502,13 @@ fn corner_header(awarded_to_him: bool) -> bool {
 
 #[test]
 fn a_ball_awarded_to_another_man_is_left_to_him() {
+    assert!(!corner_header(true, 0.0), "flat-footed at 2.2 m");
     assert!(
-        corner_header(true),
+        corner_header(true, 0.4),
         "the man it was awarded to did not head it"
     );
     assert!(
-        !corner_header(false),
+        !corner_header(false, 0.4),
         "a centre-back headed a ball awarded to another man"
     );
 }

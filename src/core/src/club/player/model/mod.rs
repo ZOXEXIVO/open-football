@@ -2,6 +2,7 @@ pub mod assurance;
 pub mod builder;
 pub mod coaching;
 pub mod collection;
+pub mod duties;
 pub mod growth;
 pub mod placement;
 pub mod player;

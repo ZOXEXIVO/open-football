@@ -6217,14 +6217,13 @@ const TARGET_SIZE_WEIGHT: f32 = 0.33;
 const CLOSE_RANGE_RELIEF: f32 = 0.45;
 /// Bar units of relief at the peak of the normal-shooting band (~14 m).
 /// See the note at `box_relief`.
-/// How much a clean run at goal (nothing but the keeper left) lifts the
-/// urge. See `clear_run` — `GoalSight::cover` was previously unused.
+const BOX_RELIEF: f32 = 0.22;
+/// Maximum lift to the urge to shoot when only the keeper remains.
 const THROUGH_ON_GOAL_LIFT: f32 = 0.45;
 /// Distance over which the close-range bar relief decays, in units
 /// (100u = 12.5 m). An absolute span: point blank is a property of the
 /// pitch, not of the player. See `close_ease`.
 const POINT_BLANK_SPAN: f32 = 100.0;
-const BOX_RELIEF: f32 = 0.22;
 /// How much further from goal than the carrier a lay-off target may be
 /// and still count as a release rather than a recycle.
 ///
@@ -6937,6 +6936,68 @@ impl<'a> ForwardShot<'a> {
             .clamp(0.0, 1.0)
     }
 
+    /// Once the last defender is beaten, a clean lane can also be room to
+    /// carry. Keep the usual shot incentive if a defender is catching up,
+    /// the keeper is coming out, or the goal is exposed.
+    fn clear_run(&self) -> f32 {
+        let lift = (1.0 - self.sight_cover).clamp(0.0, 1.0) * THROUGH_ON_GOAL_LIFT;
+        let goal = self.ctx.player().opponent_goal_position();
+        let runner = self.ctx.player.position - goal;
+        let scale = self.ctx.context.field_size.width as f32 / 105.0;
+        if self.sight_cover > 0.0 || runner.x.abs() <= 16.5 * scale {
+            return 1.0 + lift;
+        }
+
+        let mut keeper = None;
+        let mut last_back = f32::MAX;
+        for opponent in self.ctx.players().opponents().all() {
+            if opponent.tactical_positions.is_goalkeeper() {
+                keeper = Some(opponent);
+            } else {
+                last_back = last_back.min((opponent.position.x - goal.x).abs());
+            }
+        }
+        let room = keeper.map_or(0.0, |gk| {
+            Self::carry_room(
+                runner,
+                gk.position - goal,
+                gk.velocity(self.ctx).x,
+                last_back,
+                scale,
+            )
+        });
+        1.0 + lift * (1.0 - room)
+    }
+
+    /// Positions relative to the centre of the goal being attacked.
+    fn carry_room(
+        runner: Vector3<f32>,
+        keeper: Vector3<f32>,
+        keeper_vx: f32,
+        last_back: f32,
+        scale: f32,
+    ) -> f32 {
+        let depth = runner.x.abs();
+        let advance = keeper.x * runner.x.signum();
+        // A keeper beyond 10 m or closing at 3 m/s invites the early shot.
+        if depth <= 16.5 * scale
+            || !(0.0..=10.0 * scale).contains(&advance)
+            || keeper_vx * runner.x.signum() >= 0.03 * scale
+        {
+            return 0.0;
+        }
+        // The keeper has to be between the lines to the two posts.
+        let fraction = advance / depth;
+        if (keeper.y - runner.y * fraction).abs() > GOAL_WIDTH * (1.0 - fraction) {
+            return 0.0;
+        }
+        // Fade the incentive back in over the final four metres before
+        // the box, or as the gap to the nearest chaser shrinks to 2 m.
+        let to_box = (depth / scale - 16.5) / 4.0;
+        let lead = ((last_back - depth) / scale - 2.0) / 2.0;
+        to_box.min(lead).clamp(0.0, 1.0)
+    }
+
     /// How big the goal looks, what is in the way, and the through-on-goal
     /// lift, combined into the raw urge.
     fn urge(&self) -> f32 {
@@ -6972,11 +7033,7 @@ impl<'a> ForwardShot<'a> {
 
         // ── HE IS THROUGH ON GOAL ─────────────────────────────────────────
         //
-        // `GoalSight::cover` answers "has the defence been beaten" — 0.0 when
-        // nothing but the goalkeeper stands between this player and the net.
-        // It is computed on every tick of every possession and, until now,
-        // **read by nothing at all**.
-        let clear_run = 1.0 + (1.0 - self.sight_cover).clamp(0.0, 1.0) * THROUGH_ON_GOAL_LIFT;
+        let clear_run = self.clear_run();
         (target_size
             * self.sight_angle_quality.powf(0.45)
             * corridor
@@ -7429,6 +7486,33 @@ impl ShotDecision {
             }
         }
         best.map(|(t, _)| t)
+    }
+}
+
+#[cfg(test)]
+mod breakaway_tests {
+    use super::ForwardShot;
+    use nalgebra::Vector3;
+
+    #[test]
+    fn room_to_carry_at_either_end_disappears_when_the_keeper_or_chaser_closes() {
+        // Sochi v Akhmat, 84:04.30. Meleshin shot 60 ms after gaining
+        // control, 24 m out with a seven-metre head start.
+        for direction in [-1.0, 1.0] {
+            let runner = Vector3::new(direction * 193.3, 35.3, 0.0);
+            let keeper = Vector3::new(direction * 61.3, 6.2, 0.0);
+            let room = |gk, vx, back| ForwardShot::carry_room(runner, gk, vx, back, 8.0);
+            assert_eq!(room(keeper, 0.0, 245.0), 1.0);
+            assert_eq!(room(keeper, 0.0, 201.0), 0.0);
+            assert_eq!(room(keeper, direction * 0.4, 245.0), 0.0);
+            assert_eq!(room(keeper * 2.0, 0.0, 245.0), 0.0);
+            let exposed = Vector3::new(keeper.x, -38.0, 0.0);
+            assert_eq!(room(exposed, 0.0, 245.0), 0.0);
+            assert_eq!(
+                ForwardShot::carry_room(runner * 0.6, keeper, 0.0, 245.0, 8.0),
+                0.0
+            );
+        }
     }
 }
 

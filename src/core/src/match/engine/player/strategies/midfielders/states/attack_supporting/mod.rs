@@ -104,8 +104,7 @@ impl MidfielderAttackSupportingState {
         let Some(side) = ctx.player.side else {
             return target;
         };
-        let line =
-            OffsideLine::second_last(ctx.players().opponents().all().map(|o| o.position.x), side);
+        let line = ctx.player().passing().offside_line(side);
         let Some(line_x) = line else {
             return target;
         };

@@ -1,50 +1,22 @@
 //! The profiler itself: the recording API and the report.
 
-use std::env::var_os;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::available_parallelism;
 use std::time::Instant;
 
 use super::clock::ProcessClock;
-use super::sampler::PerformanceSampler;
+use super::sampler::SimulationSampler;
+use super::{AllocationCount, AllocationProbe};
 
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static INITIALISED: OnceLock<()> = OnceLock::new();
 static ALLOCATION_PROBE: OnceLock<AllocationProbe> = OnceLock::new();
 
-/// Heap traffic as the host binary's allocator counted it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct AllocationCount {
-    pub allocations: u64,
-    pub reallocations: u64,
-    pub bytes: u64,
-}
-
 impl AllocationCount {
-    pub fn since(self, earlier: AllocationCount) -> AllocationCount {
-        AllocationCount {
-            allocations: self.allocations.saturating_sub(earlier.allocations),
-            reallocations: self.reallocations.saturating_sub(earlier.reallocations),
-            bytes: self.bytes.saturating_sub(earlier.bytes),
-        }
-    }
-
     fn add(&mut self, other: AllocationCount) {
         self.allocations += other.allocations;
         self.reallocations += other.reallocations;
         self.bytes += other.bytes;
     }
-}
-
-/// The counters a binary that owns the global allocator lends the profiler.
-/// `core` is a library and never picks the allocator, so it can only read
-/// one. A phase spans every worker and reads `process`; a stage item runs on
-/// one worker and reads `thread`.
-#[derive(Clone, Copy)]
-pub struct AllocationProbe {
-    pub process: fn() -> AllocationCount,
-    pub thread: fn() -> AllocationCount,
 }
 
 /// A counter reading taken when a region opened, and the counter to read
@@ -71,6 +43,7 @@ impl AllocationMark {
 /// One profiled region, accumulated across every tick in the run.
 struct MeasuredRegion {
     name: &'static str,
+    first_seen: usize,
     /// Nesting level, purely for report indentation. A nested row's time is
     /// also counted in its parent — the report is inclusive.
     depth: u8,
@@ -89,7 +62,7 @@ struct MeasuredRegion {
     /// process-CPU delta means nothing. `wall_ns` is then the SUM of every
     /// worker's time in the stage and `max_ns` the single slowest item, so
     /// `wall / max` is the widest that stage could ever run — its
-    /// load-balance ceiling. That ratio is printed in the `cores` column.
+    /// load-balance ceiling. The report calls this ratio `Sum/max`.
     is_stage: bool,
     /// `None` unless an allocation probe was installed. Like `wall_ns`, a
     /// stage's count is summed over its items, so work a worker stole while
@@ -97,117 +70,74 @@ struct MeasuredRegion {
     allocations: Option<AllocationCount>,
 }
 
+impl MeasuredRegion {
+    fn merge(&mut self, other: Self) {
+        self.first_seen = self.first_seen.min(other.first_seen);
+        self.wall_ns += other.wall_ns;
+        self.cpu_ns += other.cpu_ns;
+        self.calls += other.calls;
+        if other.max_ns > self.max_ns {
+            self.max_ns = other.max_ns;
+            self.max_label = other.max_label;
+        }
+        if let Some(count) = other.allocations {
+            self.allocations.get_or_insert_default().add(count);
+        }
+    }
+}
+
+// Each worker has a single writer. Only reporting needs to read another
+// worker's rows. Keep finished workers alive until their last report.
+type WorkerRegions = Arc<Mutex<Vec<MeasuredRegion>>>;
+static WORKERS: Mutex<Vec<WorkerRegions>> = Mutex::new(Vec::new());
+static FIRST_SEEN: AtomicUsize = AtomicUsize::new(0);
+
+thread_local! {
+    static REGIONS: WorkerRegions = {
+        let rows = WorkerRegions::default();
+        WORKERS.lock().expect("performance workers poisoned").push(Arc::clone(&rows));
+        rows
+    };
+}
+
 /// Namespace for the world-tick profiler. Unit struct so the whole API hangs
 /// off one type rather than loose module functions.
-pub struct PerformanceProfiler;
+pub struct SimulationProfiler;
 
-impl PerformanceProfiler {
-    /// Read `OF_PERFORMANCE` once and latch the global flag, starting the
-    /// width sampler if it is set. Idempotent — called at the top of every
-    /// tick, and costs one `OnceLock` load after the first.
-    pub fn init_from_env() {
-        INITIALISED.get_or_init(|| {
-            if var_os("OF_PERFORMANCE").is_some() {
-                ENABLED.store(true, Ordering::Relaxed);
-                PerformanceSampler::spawn();
-            }
-        });
-    }
-
-    #[inline(always)]
-    pub fn enabled() -> bool {
-        ENABLED.load(Ordering::Relaxed)
-    }
-
+impl SimulationProfiler {
     /// Lend the profiler the binary's allocation counters. First call wins.
     pub fn install_allocation_probe(probe: AllocationProbe) {
         let _ = ALLOCATION_PROBE.set(probe);
     }
 
-    fn allocation_probe() -> Option<&'static AllocationProbe> {
-        ALLOCATION_PROBE.get()
-    }
-
-    /// Run `f` as a *phase*, charging its wall time and the process CPU
-    /// burned while it ran. `depth` only indents the report.
-    ///
-    /// Must be called from the thread driving the tick — inside a rayon
-    /// closure the process-CPU delta belongs to the whole pool, so use
-    /// [`stage`][Self::stage] there instead.
-    #[inline(always)]
-    pub fn phase<R>(name: &'static str, depth: u8, f: impl FnOnce() -> R) -> R {
-        if !Self::enabled() {
-            return f();
-        }
-        let scope = Self::phase_scope(name, depth);
-        let out = f();
-        drop(scope);
-        out
-    }
-
-    /// Open a phase that ends when the returned guard drops. For regions
-    /// that produce bindings the rest of the tick needs, and so can't be
-    /// wrapped in a closure — end one early with `drop(guard)`.
-    #[inline(always)]
+    #[inline]
     pub fn phase_scope(name: &'static str, depth: u8) -> PhaseScope {
-        Self::open_phase(name, depth, Self::enabled(), Self::allocation_probe())
+        Self::open_phase(name, depth, ALLOCATION_PROBE.get())
     }
 
-    fn open_phase(
-        name: &'static str,
-        depth: u8,
-        on: bool,
-        probe: Option<&AllocationProbe>,
-    ) -> PhaseScope {
+    fn open_phase(name: &'static str, depth: u8, probe: Option<&AllocationProbe>) -> PhaseScope {
         PhaseScope {
             name,
             depth,
-            start_ns: if on { PerformanceSampler::now_ns() } else { 0 },
-            wall0: on.then(Instant::now),
-            cpu0: if on { ProcessClock::cpu_nanos() } else { 0 },
-            allocations: probe
-                .filter(|_| on)
-                .map(|p| AllocationMark::open(p.process)),
+            start_ns: SimulationSampler::now_ns(),
+            wall0: Instant::now(),
+            cpu0: ProcessClock::cpu_nanos(),
+            allocations: probe.map(|p| AllocationMark::open(p.process)),
         }
     }
 
-    /// Run `f` as a *stage* — a region inside the rayon tree, entered once
-    /// per item (per country, per club) on whatever worker picked it up.
-    ///
-    /// A stage records the SUM of every worker's time in it and the single
-    /// slowest item. `sum / max` is the widest the stage could ever run even
-    /// on an infinite machine: when one country's tail is half the stage's
-    /// total work, no amount of fan-out gets past 2×. The report prints that
-    /// ratio in the `cores` column.
-    #[inline(always)]
-    pub fn stage<R>(name: &'static str, depth: u8, f: impl FnOnce() -> R) -> R {
-        if !Self::enabled() {
-            return f();
-        }
-        let scope = Self::stage_scope(name, depth);
-        let out = f();
-        drop(scope);
-        out
-    }
-
-    /// Open a stage that ends when the returned guard drops.
-    #[inline(always)]
+    #[inline]
     pub fn stage_scope(name: &'static str, depth: u8) -> StageScope {
-        Self::open_stage(name, depth, Self::enabled(), Self::allocation_probe())
+        Self::open_stage(name, depth, ALLOCATION_PROBE.get())
     }
 
-    fn open_stage(
-        name: &'static str,
-        depth: u8,
-        on: bool,
-        probe: Option<&AllocationProbe>,
-    ) -> StageScope {
+    fn open_stage(name: &'static str, depth: u8, probe: Option<&AllocationProbe>) -> StageScope {
         StageScope {
             name,
             depth,
-            wall0: on.then(Instant::now),
+            wall0: Instant::now(),
             label: None,
-            allocations: probe.filter(|_| on).map(|p| AllocationMark::open(p.thread)),
+            allocations: probe.map(|p| AllocationMark::open(p.thread)),
         }
     }
 
@@ -217,49 +147,36 @@ impl PerformanceProfiler {
         wall_ns: u64,
         cpu_ns: u64,
         is_stage: bool,
-        label: Option<&str>,
+        label: Option<String>,
         allocations: Option<AllocationCount>,
     ) {
-        let mut regions = Self::regions()
-            .lock()
-            .expect("performance regions poisoned");
-        // Linear scan: the region set is a few dozen entries and insertion
-        // order is the report order, which a map would lose.
-        if let Some(row) = regions.iter_mut().find(|r| r.name == name) {
-            row.wall_ns += wall_ns;
-            row.cpu_ns += cpu_ns;
-            if wall_ns > row.max_ns {
-                row.max_ns = wall_ns;
-                row.max_label = label.unwrap_or_default().to_string();
-            }
-            row.calls += 1;
-            if let Some(count) = allocations {
-                row.allocations.get_or_insert_default().add(count);
-            }
-        } else {
-            regions.push(MeasuredRegion {
+        REGIONS.with(|worker| {
+            let mut rows = worker.lock().expect("performance regions poisoned");
+            let mut sample = MeasuredRegion {
                 name,
+                first_seen: usize::MAX,
                 depth,
                 wall_ns,
                 cpu_ns,
                 max_ns: wall_ns,
-                max_label: label.unwrap_or_default().to_string(),
+                max_label: label.unwrap_or_default(),
                 calls: 1,
                 is_stage,
                 allocations,
-            });
-        }
+            };
+            if let Some(row) = rows.iter_mut().find(|r| r.name == name) {
+                row.merge(sample);
+            } else {
+                sample.first_seen = FIRST_SEEN.fetch_add(1, Ordering::Relaxed);
+                rows.push(sample);
+            }
+        });
     }
 
     /// Print the accumulated breakdown and clear it. No-op when profiling is
     /// off or nothing was recorded.
     pub fn report(label: &str) {
-        if !Self::enabled() {
-            return;
-        }
-        let mut regions = Self::regions()
-            .lock()
-            .expect("performance regions poisoned");
+        let regions = Self::drain(&mut WORKERS.lock().expect("performance workers poisoned"));
         if regions.is_empty() {
             return;
         }
@@ -274,15 +191,10 @@ impl PerformanceProfiler {
         if counted {
             Self::print_allocations(&regions);
         }
-        Self::print_table_header(counted);
-        for row in regions.iter() {
-            Self::print_region_row(row, top_wall, counted);
-        }
+        Self::print_table(&regions, top_wall, counted, false);
         Self::print_headroom(&regions, top_wall);
-
-        regions.clear();
-        drop(regions);
-        PerformanceSampler::report();
+        Self::print_table(&regions, top_wall, counted, true);
+        SimulationSampler::report();
     }
 
     /// A depth-0 phase row: the tick's own time, not a stage's.
@@ -297,7 +209,7 @@ impl PerformanceProfiler {
 
     fn print_summary(label: &str, top_wall: u64, top_cpu: u64) {
         eprintln!(
-            "\n[PERFORMANCE {}] profiled wall {:.2} s   cpu {:.2} s   avg {:.1} cores",
+            "\n[profile-simulation {}] profiled wall {:.2} s   cpu {:.2} s   avg {:.1} cores",
             label,
             top_wall as f64 / 1e9,
             top_cpu as f64 / 1e9,
@@ -315,60 +227,82 @@ impl PerformanceProfiler {
                 sum
             });
         eprintln!(
-            "allocations {:.1} M   reallocations {:.1} M   requested {:.1} GB",
+            "allocations {:.1} M   reallocations {:.1} M   requested {:.1} GiB",
             top_allocations.allocations as f64 / 1e6,
             top_allocations.reallocations as f64 / 1e6,
             top_allocations.bytes as f64 / 1_073_741_824.0,
         );
     }
 
-    fn print_table_header(counted: bool) {
+    fn print_table(regions: &[MeasuredRegion], top_wall: u64, counted: bool, stages: bool) {
+        let mut rows = regions
+            .iter()
+            .filter(|row| row.is_stage == stages)
+            .peekable();
+        if rows.peek().is_none() {
+            return;
+        }
+
+        let heap = if counted {
+            format!(" {:>10} {:>11} {:>10}", "Alloc (M)", "Realloc (M)", "MiB")
+        } else {
+            String::new()
+        };
+        let (name, metrics) = if stages {
+            (
+                "Worker stage",
+                format!("{:>11} {:>8}", "Sum (ms)", "Sum/max"),
+            )
+        } else {
+            (
+                "Simulation phase",
+                format!(
+                    "{:>11} {:>7} {:>11} {:>7}",
+                    "Wall (ms)", "Share", "CPU (ms)", "Cores"
+                ),
+            )
+        };
+        let slowest = if stages { "  Slowest item" } else { "" };
         eprintln!(
-            "{:<34} {:>10} {:>7} {:>11} {:>7} {:>9} {:>7}{}  straggler",
-            "phase",
-            "wall_ms",
-            "%wall",
-            "cpu_ms",
-            "cores",
-            "max_ms",
-            "calls",
-            if counted {
-                format!(" {:>9} {:>9} {:>9}", "allocs_M", "reallocs_M", "MB")
-            } else {
-                String::new()
-            },
+            "\n{name:<46} {metrics} {:>10} {:>8}{heap}{slowest}",
+            "Max (ms)", "Calls"
         );
+        for row in rows {
+            Self::print_region_row(row, top_wall, counted);
+        }
     }
 
     fn print_region_row(row: &MeasuredRegion, top_wall: u64, counted: bool) {
         let wall_ms = row.wall_ns as f64 / 1e6;
-        let cores = if row.is_stage {
-            // Load-balance ceiling: total thread-time over the straggler.
-            Self::ratio(row.wall_ns, row.max_ns)
+        let metrics = if row.is_stage {
+            format!(
+                "{wall_ms:>11.1} {:>8.2}",
+                Self::ratio(row.wall_ns, row.max_ns)
+            )
         } else {
-            Self::ratio(row.cpu_ns, row.wall_ns)
+            format!(
+                "{wall_ms:>11.1} {:>6.1}% {:>11.1} {:>7.2}",
+                Self::ratio(row.wall_ns, top_wall) * 100.0,
+                row.cpu_ns as f64 / 1e6,
+                Self::ratio(row.cpu_ns, row.wall_ns),
+            )
         };
-        let indent = "  ".repeat(row.depth as usize);
         let heap = match (counted, row.allocations) {
             (false, _) => String::new(),
-            (true, None) => format!(" {:>9} {:>9} {:>9}", "", "", ""),
+            (true, None) => format!(" {:>10} {:>11} {:>10}", "-", "-", "-"),
             (true, Some(c)) => format!(
-                " {:>9.2} {:>9.2} {:>9.1}",
+                " {:>10.2} {:>11.2} {:>10.1}",
                 c.allocations as f64 / 1e6,
                 c.reallocations as f64 / 1e6,
                 c.bytes as f64 / 1_048_576.0,
             ),
         };
+        let indent = "  ".repeat(row.depth as usize);
         eprintln!(
-            "{:<34} {:>10.1} {:>6.1}% {:>11.1} {:>7.2} {:>9.1} {:>7}{}  {}",
+            "{:<46} {metrics} {:>10.1} {:>8}{heap}  {}",
             format!("{indent}{}", row.name),
-            wall_ms,
-            Self::ratio(row.wall_ns, top_wall) * 100.0,
-            row.cpu_ns as f64 / 1e6,
-            cores,
             row.max_ns as f64 / 1e6,
             row.calls,
-            heap,
             row.max_label,
         );
     }
@@ -392,9 +326,21 @@ impl PerformanceProfiler {
         );
     }
 
-    fn regions() -> &'static Mutex<Vec<MeasuredRegion>> {
-        static REGIONS: OnceLock<Mutex<Vec<MeasuredRegion>>> = OnceLock::new();
-        REGIONS.get_or_init(|| Mutex::new(Vec::new()))
+    fn drain(workers: &mut Vec<WorkerRegions>) -> Vec<MeasuredRegion> {
+        let mut totals: Vec<MeasuredRegion> = Vec::new();
+        workers.retain(|worker| {
+            let mut rows = worker.lock().expect("performance regions poisoned");
+            for sample in rows.drain(..) {
+                if let Some(row) = totals.iter_mut().find(|r| r.name == sample.name) {
+                    row.merge(sample);
+                } else {
+                    totals.push(sample);
+                }
+            }
+            Arc::strong_count(worker) > 1
+        });
+        totals.sort_unstable_by_key(|row| row.first_seen);
+        totals
     }
 
     /// `numerator / denominator`, or zero when the denominator is.
@@ -408,42 +354,33 @@ impl PerformanceProfiler {
     }
 }
 
-/// RAII form of [`PerformanceProfiler::phase`]. Records on drop.
+/// RAII form of [`SimulationProfiler::phase`]. Records on drop.
 pub struct PhaseScope {
     name: &'static str,
     depth: u8,
     /// Offset from the run origin, so the width sampler's readings can be
     /// joined back to the phase that was running.
     start_ns: u64,
-    /// `None` when profiling is off, which is also the "did this guard
-    /// record anything" flag — so a disabled guard reads no clock at all,
-    /// at either end.
-    wall0: Option<Instant>,
+    wall0: Instant,
     cpu0: u64,
     allocations: Option<AllocationMark>,
 }
 
 impl Drop for PhaseScope {
     fn drop(&mut self) {
-        let Some(wall0) = self.wall0 else {
-            return;
-        };
-        let wall = wall0.elapsed().as_nanos() as u64;
+        let wall = self.wall0.elapsed().as_nanos() as u64;
         let cpu = ProcessClock::cpu_nanos().saturating_sub(self.cpu0);
         let allocations = self.allocations.map(AllocationMark::close);
-        PerformanceProfiler::record(self.name, self.depth, wall, cpu, false, None, allocations);
-        PerformanceSampler::push_window(self.name, self.start_ns, self.start_ns + wall);
+        SimulationProfiler::record(self.name, self.depth, wall, cpu, false, None, allocations);
+        SimulationSampler::push_window(self.name, self.start_ns, self.start_ns + wall);
     }
 }
 
-/// RAII form of [`PerformanceProfiler::stage`]. Records on drop.
+/// RAII form of [`SimulationProfiler::stage`]. Records on drop.
 pub struct StageScope {
     name: &'static str,
     depth: u8,
-    /// `None` when profiling is off — see [`PhaseScope::wall0`]. Stages are
-    /// opened a few thousand times a tick, so this is the one that has to
-    /// cost nothing.
-    wall0: Option<Instant>,
+    wall0: Instant,
     label: Option<String>,
     allocations: Option<AllocationMark>,
 }
@@ -452,47 +389,22 @@ impl StageScope {
     /// Name the item this stage is running for, so the report can say WHICH
     /// one was the straggler. Only built when profiling is on.
     pub fn labelled(mut self, label: impl FnOnce() -> String) -> Self {
-        if self.wall0.is_some() {
-            self.label = Some(label());
-        }
+        self.label = Some(label());
         self
     }
 }
 
 impl Drop for StageScope {
     fn drop(&mut self) {
-        if let Some(wall0) = self.wall0 {
-            PerformanceProfiler::record(
-                self.name,
-                self.depth,
-                wall0.elapsed().as_nanos() as u64,
-                0,
-                true,
-                self.label.as_deref(),
-                self.allocations.map(AllocationMark::close),
-            );
-        }
-    }
-}
-
-impl PerformanceProfiler {
-    /// [`Self::stage`] that also names the item it is running for, so the
-    /// report can say WHICH country (or club, or league) was the straggler.
-    /// The label closure only runs when profiling is on.
-    #[inline(always)]
-    pub fn stage_labelled<R>(
-        name: &'static str,
-        depth: u8,
-        label: impl FnOnce() -> String,
-        f: impl FnOnce() -> R,
-    ) -> R {
-        if !Self::enabled() {
-            return f();
-        }
-        let scope = Self::stage_scope(name, depth).labelled(label);
-        let out = f();
-        drop(scope);
-        out
+        SimulationProfiler::record(
+            self.name,
+            self.depth,
+            self.wall0.elapsed().as_nanos() as u64,
+            0,
+            true,
+            self.label.take(),
+            self.allocations.map(AllocationMark::close),
+        );
     }
 }
 
@@ -500,10 +412,10 @@ impl PerformanceProfiler {
 mod tests {
     use super::*;
     use std::sync::atomic::AtomicU64;
+    use std::thread;
 
     static PHASE_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
     static STAGE_ALLOCATIONS: AtomicU64 = AtomicU64::new(0);
-    static DISABLED_READS: AtomicU64 = AtomicU64::new(0);
 
     fn phase_counter() -> AllocationCount {
         let n = PHASE_ALLOCATIONS.load(Ordering::SeqCst);
@@ -527,18 +439,56 @@ mod tests {
         AllocationCount::default()
     }
 
-    fn disabled_counter() -> AllocationCount {
-        DISABLED_READS.fetch_add(1, Ordering::SeqCst);
-        AllocationCount::default()
+    fn recorded(name: &str) -> Option<Option<AllocationCount>> {
+        REGIONS.with(|worker| {
+            worker
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|r| r.name == name)
+                .map(|r| r.allocations)
+        })
     }
 
-    fn recorded(name: &str) -> Option<Option<AllocationCount>> {
-        PerformanceProfiler::regions()
-            .lock()
-            .unwrap()
-            .iter()
-            .find(|r| r.name == name)
-            .map(|r| r.allocations)
+    #[test]
+    fn reporting_combines_worker_counts_and_the_slowest_label_once() {
+        let handles: Vec<_> = (1..=4)
+            .map(|worker| {
+                thread::spawn(move || {
+                    for elapsed in [1, worker * 10] {
+                        SimulationProfiler::record(
+                            "test_parallel",
+                            2,
+                            elapsed,
+                            0,
+                            true,
+                            Some(worker.to_string()),
+                            Some(AllocationCount {
+                                allocations: 1,
+                                reallocations: 2,
+                                bytes: elapsed,
+                            }),
+                        );
+                    }
+                    REGIONS.with(Arc::clone)
+                })
+            })
+            .collect();
+        let mut workers = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let rows = SimulationProfiler::drain(&mut workers);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!((row.wall_ns, row.max_ns, row.calls), (104, 40, 8));
+        assert_eq!(row.max_label, "4");
+        assert_eq!(
+            row.allocations,
+            Some(AllocationCount {
+                allocations: 8,
+                reallocations: 16,
+                bytes: 104,
+            })
+        );
+        assert!(SimulationProfiler::drain(&mut workers).is_empty());
     }
 
     #[test]
@@ -547,8 +497,7 @@ mod tests {
             process: phase_counter,
             thread: unused_counter,
         };
-        let scope =
-            PerformanceProfiler::open_phase("test_phase_allocations", 0, true, Some(&probe));
+        let scope = SimulationProfiler::open_phase("test_phase_allocations", 0, Some(&probe));
         PHASE_ALLOCATIONS.fetch_add(7, Ordering::SeqCst);
         drop(scope);
         assert_eq!(
@@ -568,8 +517,7 @@ mod tests {
             thread: stage_counter,
         };
         for _ in 0..2 {
-            let scope =
-                PerformanceProfiler::open_stage("test_stage_allocations", 1, true, Some(&probe));
+            let scope = SimulationProfiler::open_stage("test_stage_allocations", 1, Some(&probe));
             STAGE_ALLOCATIONS.fetch_add(3, Ordering::SeqCst);
             drop(scope);
         }
@@ -585,35 +533,11 @@ mod tests {
 
     #[test]
     fn without_a_probe_a_region_counts_no_allocations() {
-        drop(PerformanceProfiler::open_phase(
+        drop(SimulationProfiler::open_phase(
             "test_phase_without_probe",
             0,
-            true,
             None,
         ));
         assert_eq!(recorded("test_phase_without_probe"), Some(None));
-    }
-
-    #[test]
-    fn a_disabled_profiler_reads_no_counter() {
-        let probe = AllocationProbe {
-            process: disabled_counter,
-            thread: disabled_counter,
-        };
-        drop(PerformanceProfiler::open_phase(
-            "test_phase_disabled",
-            0,
-            false,
-            Some(&probe),
-        ));
-        drop(PerformanceProfiler::open_stage(
-            "test_stage_disabled",
-            1,
-            false,
-            Some(&probe),
-        ));
-        assert_eq!(DISABLED_READS.load(Ordering::SeqCst), 0);
-        assert_eq!(recorded("test_phase_disabled"), None);
-        assert_eq!(recorded("test_stage_disabled"), None);
     }
 }

@@ -1,12 +1,20 @@
+mod bracket;
 pub mod competition;
 pub mod config;
+pub(crate) mod finals;
+pub mod qualification;
 pub mod schedule;
 pub mod world;
+
+#[cfg(test)]
+mod finals_tests;
 
 pub use competition::*;
 pub use config::*;
 
-use crate::NationalTeamLevel;
+use crate::competitions::rules::FootballRules;
+use crate::r#match::{MatchTie, Score};
+use crate::{EditionId, NationalTeamLevel};
 use chrono::{Datelike, NaiveDate};
 use schedule::NationalBookings;
 
@@ -14,13 +22,34 @@ use schedule::NationalBookings;
 #[derive(Debug, Clone, PartialEq)]
 pub enum NationalCompetitionPhase {
     Qualifying,
+    QualifyingPlayoff,
     GroupStage,
     Knockout,
 }
 
 impl NationalCompetitionPhase {
+    /// Keep a missing decision separate from a fixture needing no kicks.
+    pub(crate) fn penalty_winner(
+        &self,
+        score: &Score,
+        home: u32,
+        away: u32,
+    ) -> Result<Option<u32>, ()> {
+        if !self.is_knockout() || !score.is_tied() {
+            return Ok(None);
+        }
+        let winner = MatchTie::Single { extra_time: true }
+            .winner(score)
+            .ok_or(())?;
+        Ok(Some(if winner == score.home_team.team_id {
+            home
+        } else {
+            away
+        }))
+    }
+
     pub fn is_knockout(&self) -> bool {
-        matches!(self, NationalCompetitionPhase::Knockout)
+        matches!(self, Self::Knockout | Self::QualifyingPlayoff)
     }
 }
 
@@ -92,6 +121,7 @@ impl NationalTeamCompetitions {
         date: NaiveDate,
         country_ids_by_reputation: &[u32],
         continent_id: u32,
+        rules: &FootballRules,
     ) {
         let year = date.year();
         let month = date.month();
@@ -115,21 +145,31 @@ impl NationalTeamCompetitions {
                 None => continue,
             };
 
-            // Check if there's already an active competition for this config
-            let already_active = self
-                .competitions
-                .iter()
-                .any(|c| c.config.id == config.id && c.phase != CompetitionPhase::Completed);
+            let tournament_year = config.tournament_year_for(year);
+            let edition = config.edition_id(tournament_year);
+            let already_active = self.competitions.iter().any(|c| c.edition_id() == edition);
 
             if already_active {
                 continue;
             }
 
-            let tournament_year = config.tournament_year_for(year);
             let config_clone = config.clone();
             let booked = self.bookings(config_clone.team_level);
             let mut comp = NationalTeamCompetition::new(config_clone, tournament_year);
-            comp.draw_qualifying_groups(country_ids_by_reputation, year, &zone, &booked);
+            let mut field = country_ids_by_reputation.to_vec();
+            if let Some(profile) = rules.national(config.id, tournament_year) {
+                comp.hosts = profile
+                    .hosts(tournament_year)
+                    .iter()
+                    .copied()
+                    .filter(|&id| rules.confederation(id) == Some(continent_id))
+                    .collect();
+                comp.qualification
+                    .configure(profile, tournament_year, continent_id);
+                field.extend_from_slice(&profile.guests);
+                field.retain(|id| !comp.hosts.contains(id));
+            }
+            comp.draw_qualifying_groups(&field, year, &zone, &booked);
             self.competitions.push(comp);
         }
     }
@@ -146,6 +186,19 @@ impl NationalTeamCompetitions {
         {
             for (country_id, date) in comp.unplayed_dates() {
                 booked.entry(country_id).or_default().insert(date);
+            }
+            for id in comp
+                .qualifying_groups
+                .iter()
+                .flat_map(|group| &group.team_country_ids)
+            {
+                booked.entry(*id).or_default().extend(
+                    comp.qualification
+                        .dates
+                        .iter()
+                        .chain(&comp.qualification.cross_zone_dates)
+                        .copied(),
+                );
             }
         }
         booked
@@ -167,11 +220,26 @@ impl NationalTeamCompetitions {
                                 away_country_id: fixture.away_country_id,
                                 competition_idx: comp_idx,
                                 phase: NationalCompetitionPhase::Qualifying,
+                                home_entitled: true,
                                 group_idx: group_idx as usize,
                                 fixture_idx: fix_idx,
                                 level: comp.config.team_level,
                             });
                         }
+                    }
+                }
+                CompetitionPhase::QualifyingPlayoff => {
+                    for (group_idx, fixture_idx, fixture) in comp.playoff_games(date) {
+                        matches.push(NationalCompetitionFixture {
+                            home_country_id: fixture.home_country_id,
+                            away_country_id: fixture.away_country_id,
+                            competition_idx: comp_idx,
+                            phase: NationalCompetitionPhase::QualifyingPlayoff,
+                            home_entitled: false,
+                            group_idx,
+                            fixture_idx,
+                            level: comp.config.team_level,
+                        });
                     }
                 }
                 CompetitionPhase::GroupStage => {
@@ -184,6 +252,7 @@ impl NationalTeamCompetitions {
                                 away_country_id: fixture.away_country_id,
                                 competition_idx: comp_idx,
                                 phase: NationalCompetitionPhase::GroupStage,
+                                home_entitled: comp.hosts.contains(&fixture.home_country_id),
                                 group_idx: group_idx as usize,
                                 fixture_idx: fix_idx,
                                 level: comp.config.team_level,
@@ -201,6 +270,7 @@ impl NationalTeamCompetitions {
                                 away_country_id: fixture.away_country_id,
                                 competition_idx: comp_idx,
                                 phase: NationalCompetitionPhase::Knockout,
+                                home_entitled: comp.hosts.contains(&fixture.home_country_id),
                                 group_idx: bracket_idx,
                                 fixture_idx: fix_idx,
                                 level: comp.config.team_level,
@@ -233,6 +303,15 @@ impl NationalTeamCompetitions {
                         away_score,
                     );
                 }
+                NationalCompetitionPhase::QualifyingPlayoff => {
+                    comp.record_playoff(
+                        fixture.group_idx,
+                        fixture.fixture_idx,
+                        home_score,
+                        away_score,
+                        penalty_winner,
+                    );
+                }
                 NationalCompetitionPhase::GroupStage => {
                     comp.record_tournament_group_result(
                         fixture.group_idx,
@@ -254,37 +333,25 @@ impl NationalTeamCompetitions {
         }
     }
 
-    /// Check phase transitions (qualifying complete, group stage complete, knockout progression)
-    pub fn check_phase_transitions(&mut self, continent_id: u32) {
+    /// Continental finals are drawn by the world pass, after checking bookings
+    /// at this level across all active competitions.
+    pub fn check_qualifying(&mut self, continent_id: u32) {
         for comp in &mut self.competitions {
-            let tournament_year = comp.cycle_year as i32;
-
-            match comp.phase {
-                CompetitionPhase::Qualifying => {
-                    if let Some(zone) = comp.config.qualifying_zone_for(continent_id) {
-                        let zone = zone.clone();
-                        comp.check_qualifying_complete(&zone);
-                        if comp.phase == CompetitionPhase::GroupStage {
-                            comp.draw_tournament_groups(tournament_year);
-                        }
-                    }
-                }
-                CompetitionPhase::GroupStage => {
-                    comp.check_tournament_groups_complete(tournament_year);
-                }
-                CompetitionPhase::Knockout => {
-                    comp.progress_knockout(tournament_year);
-                }
-                _ => {}
+            if matches!(
+                comp.phase,
+                CompetitionPhase::Qualifying | CompetitionPhase::QualifyingPlayoff
+            ) && let Some(zone) = comp.config.qualifying_zone_for(continent_id).cloned()
+            {
+                comp.check_qualifying_complete(&zone);
             }
         }
     }
 
-    /// Get qualified teams for a specific competition (by config id), for global tournament assembly
-    pub fn get_qualified_teams_for(&self, competition_id: u32) -> Vec<u32> {
+    /// Only a completed feeder for this destination can supply places.
+    pub fn get_qualified_teams_for(&self, edition: EditionId) -> Vec<u32> {
         self.competitions
             .iter()
-            .filter(|c| c.config.id == competition_id && c.phase == CompetitionPhase::Completed)
+            .filter(|c| c.edition_id() == edition && c.phase == CompetitionPhase::Completed)
             .flat_map(|c| c.qualified_teams.iter().copied())
             .collect()
     }
@@ -293,6 +360,7 @@ impl NationalTeamCompetitions {
 /// A fixture from a national team competition, with enough info to record the result back
 #[derive(Debug, Clone)]
 pub struct NationalCompetitionFixture {
+    pub home_entitled: bool,
     pub home_country_id: u32,
     pub away_country_id: u32,
     pub competition_idx: usize,
@@ -314,6 +382,7 @@ mod tournament_clock_tests {
 
     fn config(id: u32, cycle_years: u32, cycle_offset: u32) -> NationalCompetitionConfig {
         NationalCompetitionConfig {
+            profile_version: 1,
             id,
             name: format!("Competition {id}"),
             short_name: format!("C{id}"),
@@ -331,6 +400,7 @@ mod tournament_clock_tests {
                 best_third_placed: 4,
             },
             schedule: ScheduleConfig {
+                clear_days: 2,
                 qualifying_dates: Vec::new(),
                 tournament_group_dates: Vec::new(),
                 tournament_knockout_dates: Vec::new(),
@@ -340,6 +410,31 @@ mod tournament_clock_tests {
 
     fn day(y: i32, m: u32, d: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, d).expect("valid date")
+    }
+
+    #[test]
+    fn qualifiers_belong_to_one_destination_edition() {
+        let mut competitions = NationalTeamCompetitions::new(Vec::new());
+        let senior = config(7, 4, 2);
+        let mut youth = senior.clone();
+        youth.team_level = NationalTeamLevel::Under21;
+        let mut revised = senior.clone();
+        revised.profile_version += 1;
+        for (profile, year, winner) in [
+            (senior.clone(), 2026, 11),
+            (youth, 2030, 12),
+            (revised, 2030, 13),
+            (senior.clone(), 2030, 14),
+        ] {
+            let mut campaign = NationalTeamCompetition::new(profile, year);
+            campaign.qualified_teams.push(winner);
+            campaign.phase = CompetitionPhase::Completed;
+            competitions.competitions.push(campaign);
+        }
+        let destination = senior.edition_id(senior.tournament_year_for(2028));
+        assert_eq!(competitions.get_qualified_teams_for(destination), [14]);
+        competitions.competitions.reverse();
+        assert_eq!(competitions.get_qualified_teams_for(destination), [14]);
     }
 
     #[test]
@@ -401,6 +496,7 @@ mod booking_tests {
     /// continent 1 on the shipped eight-date calendar.
     fn campaign(id: u32, team_level: NationalTeamLevel) -> NationalCompetitionConfig {
         NationalCompetitionConfig {
+            profile_version: 1,
             id,
             name: format!("Campaign {id}"),
             short_name: format!("C{id}"),
@@ -428,6 +524,7 @@ mod booking_tests {
                 best_third_placed: 0,
             },
             schedule: ScheduleConfig {
+                clear_days: 2,
                 qualifying_dates: vec![
                     qd(9, 6, 0),
                     qd(9, 9, 0),
@@ -447,7 +544,12 @@ mod booking_tests {
     fn drawn(configs: Vec<NationalCompetitionConfig>) -> NationalTeamCompetitions {
         let mut comps = NationalTeamCompetitions::new(configs);
         let countries: Vec<u32> = (1..=20).collect();
-        comps.check_new_cycles(NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(), &countries, 1);
+        comps.check_new_cycles(
+            NaiveDate::from_ymd_opt(2026, 9, 1).unwrap(),
+            &countries,
+            1,
+            &FootballRules::default(),
+        );
         comps
     }
 
@@ -499,5 +601,23 @@ mod booking_tests {
             NaiveDate::from_ymd_opt(2026, 9, 3).unwrap(),
             "the U21 side is not the senior side and opens on the first window date"
         );
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use super::*;
+    #[test]
+    fn a_level_knockout_must_have_a_decision() {
+        let stage = NationalCompetitionPhase::Knockout;
+        let mut score = Score::new(10, 20);
+        assert!(stage.penalty_winner(&score, 1, 2).is_err());
+        score.home_shootout = 4;
+        score.away_shootout = 4;
+        assert!(stage.penalty_winner(&score, 1, 2).is_err());
+        score.away_shootout = 5;
+        assert_eq!(stage.penalty_winner(&score, 1, 2), Ok(Some(2)));
+        score.increment_home_goals();
+        assert_eq!(stage.penalty_winner(&score, 1, 2), Ok(None));
     }
 }

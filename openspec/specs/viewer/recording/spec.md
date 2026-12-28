@@ -47,7 +47,11 @@ A recording MAY cover only part of a match (for example, clips around each goal)
 - **THEN** the viewer opens on the first available recorded moment rather than sitting on an empty pitch at time zero
 
 ### Requirement: Playback position advances at real time with adjustable speed
-The playhead SHALL advance at wall-clock speed while playing, scaled by a speed multiplier the viewer can change, and SHALL stop advancing once it reaches the end of the match.
+The playhead SHALL advance with elapsed wall time while playing, scaled by the selected speed, and SHALL stop at the end of the match. Both replay hosts SHALL retain fractional milliseconds between frames and limit a single frame to 250 ms of elapsed time before applying the speed multiplier.
+
+#### Scenario: The browser resumes after a stall
+- **WHEN** a frame arrives one second late during uninterrupted playback at 2× with the next second of the clip loaded
+- **THEN** the playhead advances by 500 ms on that frame and resumes from there without catching up the discarded time
 
 #### Scenario: Playhead reaches full time
 - **WHEN** the playhead reaches or passes the total match duration
@@ -151,6 +155,24 @@ The viewer SHALL expose the recorded log of in-match events (e.g. ball and playe
 ### Requirement: Goalkeeper actions are read at the playhead with the position tracks
 
 Both replay loading paths SHALL expose the same keeper action at a given match time from the available contiguous recording. Keeper information SHALL follow the same coverage, seeking, memory and eviction rules as player positions. Missing, unknown or unusable keeper information SHALL leave valid player and ball tracks playable without waiting for extra data.
+
+For closely spaced contacts, the viewer SHALL keep the primary result, the glove action and the body block separate. Nearby contacts may guide the pose within the same continuous sequence but SHALL NOT change the recorded ball position, result or start of possession.
+
+#### Scenario: A miss, a block and a scoop occur in quick succession
+- **WHEN** the keeper misses at 980 ms, blocks the ball at 1000 ms and scoops it up at 1160 ms
+- **THEN** the miss remains the result at 980 ms while the legs can prepare for the following block
+- **AND** the block keeps its own time as the hands prepare for the scoop, and the viewer can still identify the preceding block when reading the scoop
+- **AND** seeking to any of these contacts gives the same order and the miss and block grant no hand possession
+
+#### Scenario: A short reach starts before the keeper commits
+- **WHEN** the next standing save or takeoff is visible in the same continuous recording
+- **THEN** the viewer can use its direction and contact point to prepare the pose without starting the action, launching or claiming possession early
+- **AND** preparation stops at a break in coverage, a change of keeper, another contact or a hold
+
+#### Scenario: Two outcomes share the same contact time
+- **WHEN** an earlier tip and a later body block are recorded at the same timestamp for the same action
+- **THEN** the last event in recorded order determines the response before, at and after contact
+- **AND** the viewer shows a single block without a fingertip impact or change to the ball track
 
 #### Scenario: Loading order varies
 - **WHEN** a save spanning chunks is loaded in order, in reverse order or again after eviction, through the background parser or the direct parser

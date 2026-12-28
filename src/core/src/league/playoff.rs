@@ -32,8 +32,8 @@
 //! engine, per-match stat/morale/discipline fan-out, slug indexing and the
 //! web layer.
 
-use crate::Club;
 use crate::MatchRuntime;
+use crate::competitions::{CompetitionId, RoundId};
 use crate::context::GlobalContext;
 use crate::league::model::PlayoffFormat;
 use crate::league::schedule::cup::{CupBracket, CupCalendar};
@@ -43,11 +43,11 @@ use crate::league::{
     LeaguePendingState, LeagueResult, LeagueTableResult, LeagueTableRow, MatchStorage, Schedule,
     ScheduleItem, ScheduleTour,
 };
-use crate::r#match::{MatchResult, Score};
+use crate::r#match::{MatchResult, MatchTie};
+use crate::{Club, InternationalCalendar};
 use chrono::{Datelike, Duration, NaiveDate};
 use log::debug;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::cmp::Ordering;
 
 /// One team's line in a group standings snapshot — enough to seed a
 /// bracket and settle "better regular-season record" questions (final
@@ -152,7 +152,12 @@ pub struct PlayoffSeries {
 
 impl PlayoffSeries {
     pub fn winner(&self) -> Option<u32> {
-        let needed = self.best_of / 2 + 1;
+        // A two-leg tie reports one aggregate decision, never two wins.
+        let needed = if self.best_of == 2 {
+            1
+        } else {
+            self.best_of / 2 + 1
+        };
         if self.home_wins >= needed {
             Some(self.home_team_id)
         } else if self.away_wins >= needed {
@@ -166,39 +171,37 @@ impl PlayoffSeries {
         (self.home_team_id == a && self.away_team_id == b)
             || (self.home_team_id == b && self.away_team_id == a)
     }
+}
 
-    /// Winner of one played game, penalty-aware, resolved by team id so it is
-    /// immune to home/away slot swaps between the schedule item and the stored
-    /// `Score`. `None` only for a truly level score with no shootout (which a
-    /// knockout game cannot produce).
-    fn game_winner(score: &Score, home_team_id: u32, away_team_id: u32) -> Option<u32> {
-        let (hg, ag) = if score.home_team.team_id == home_team_id {
-            (score.home_team.get(), score.away_team.get())
-        } else {
-            (score.away_team.get(), score.home_team.get())
-        };
-        if hg != ag {
-            return Some(if hg > ag { home_team_id } else { away_team_id });
-        }
-        let (hs, as_) = if score.home_team.team_id == home_team_id {
-            (score.home_shootout, score.away_shootout)
-        } else {
-            (score.away_shootout, score.home_shootout)
-        };
-        match hs.cmp(&as_) {
-            Ordering::Greater => Some(home_team_id),
-            Ordering::Less => Some(away_team_id),
-            // A knockout game can't truly end level (extra time + penalties
-            // decide); the host is an arbitrary but deterministic guard so a
-            // degenerate result (e.g. the 0-0 match stub) can't stall the
-            // bracket — mirrors `CupBracket::tie_winner`.
-            Ordering::Equal => Some(home_team_id),
-        }
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayoffPurpose {
+    #[default]
+    Championship,
+    Promotion {
+        automatic: usize,
+    },
+    Survival {
+        automatic_drops: usize,
+    },
+    Interdivision {
+        upper: u32,
+        automatic: usize,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PlayoffTie {
+    #[default]
+    Single,
+    BestOfThree,
+    TwoLegs,
 }
 
 #[derive(Debug, Clone)]
 pub struct LeaguePlayoff {
+    pub purpose: PlayoffPurpose,
+    pub tie: PlayoffTie,
+    pub neutral_final: bool,
     /// The bracket is run through a `League` flagged `is_cup = true`, so it
     /// inherits match execution, result processing, stat routing and
     /// slug/web wiring for free.
@@ -248,14 +251,18 @@ pub struct LeaguePlayoff {
 
 impl LeaguePlayoff {
     pub fn new(
-        league: League,
+        mut league: League,
         competition: String,
         group_league_ids: Vec<u32>,
         qualifiers_per_group: u8,
         format: PlayoffFormat,
         stage: PlayoffStage,
     ) -> Self {
+        league.is_cup = true;
         LeaguePlayoff {
+            purpose: PlayoffPurpose::Championship,
+            tie: PlayoffTie::Single,
+            neutral_final: false,
             league,
             competition,
             group_league_ids,
@@ -281,6 +288,18 @@ impl LeaguePlayoff {
         self.league.id
     }
 
+    pub fn for_places(
+        mut self,
+        purpose: PlayoffPurpose,
+        tie: PlayoffTie,
+        neutral_final: bool,
+    ) -> Self {
+        self.purpose = purpose;
+        self.tie = tie;
+        self.neutral_final = neutral_final;
+        self
+    }
+
     pub fn slug(&self) -> &str {
         &self.league.slug
     }
@@ -296,9 +315,25 @@ impl LeaguePlayoff {
 
     /// The standings slice this playoff's stage reads from a group.
     fn stage_rows<'a>(&self, group: &'a GroupStanding) -> &'a [StandingRow] {
-        match self.stage {
+        let rows = match self.stage {
             PlayoffStage::FirstStage => &group.first_stage_rows,
             _ => &group.rows,
+        };
+        match self.purpose {
+            PlayoffPurpose::Championship => rows,
+            PlayoffPurpose::Promotion { automatic } => rows.get(automatic..).unwrap_or_default(),
+            PlayoffPurpose::Survival { automatic_drops } => {
+                let end = rows.len().saturating_sub(automatic_drops);
+                &rows[end.saturating_sub(usize::from(self.qualifiers_per_group))..end]
+            }
+            PlayoffPurpose::Interdivision { upper, automatic } => {
+                let start = if group.league_id == upper {
+                    rows.len().saturating_sub(automatic + 1)
+                } else {
+                    automatic
+                };
+                rows.get(start..=start).unwrap_or_default()
+            }
         }
     }
 
@@ -366,7 +401,9 @@ impl LeaguePlayoff {
     fn reset_edition(&mut self, ctx: &GlobalContext<'_>) {
         self.record_history();
         self.league.schedule = Schedule::new();
+        self.league.unschedulable.clear();
         self.league.matches = MatchStorage::new();
+        self.league.milestones.season_milestones.clear();
         self.series = Vec::new();
         self.seed_rank = FxHashMap::default();
         self.bracket_of = FxHashMap::default();
@@ -417,6 +454,18 @@ impl LeaguePlayoff {
         neutral: bool,
         current_date: NaiveDate,
     ) {
+        let final_game = self.format == PlayoffFormat::SingleElimination
+            && round == CupBracket::total_rounds(self.seed_rank.len());
+        let neutral = neutral || (self.neutral_final && final_game);
+        let best_of = if neutral {
+            1
+        } else {
+            match self.tie {
+                PlayoffTie::Single => best_of,
+                PlayoffTie::BestOfThree => 3,
+                PlayoffTie::TwoLegs => 2,
+            }
+        };
         let mut series = PlayoffSeries {
             round,
             bracket,
@@ -440,9 +489,20 @@ impl LeaguePlayoff {
     /// later). Game 3 is added by `advance` only if the series splits.
     fn schedule_initial_games(&mut self, series: &mut PlayoffSeries, current_date: NaiveDate) {
         let base = CupCalendar::next_midweek(current_date + Duration::days(4));
-        if series.best_of >= 3 {
+        if series.best_of == 2 {
+            self.add_game(series, base, true);
+            self.add_game(
+                series,
+                CupCalendar::next_midweek(base + Duration::days(7)),
+                false,
+            );
+        } else if series.best_of >= 3 {
             self.add_game(series, base, false);
-            self.add_game(series, base + Duration::days(3), true);
+            let mut second = base + Duration::days(3);
+            while InternationalCalendar::window_on(second).is_some() {
+                second += Duration::days(1);
+            }
+            self.add_game(series, second, true);
         } else {
             self.add_game(series, base, false);
         }
@@ -662,7 +722,7 @@ impl LeaguePlayoff {
         for idx in pending_thirds {
             let mut series = self.series[idx].clone();
             let anchor = series.last_game_date.unwrap_or(current_date);
-            let date = CupCalendar::next_midweek(anchor + Duration::days(2));
+            let date = CupCalendar::next_midweek(anchor.max(current_date) + Duration::days(3));
             self.add_game(&mut series, date, false);
             self.series[idx] = series;
         }
@@ -800,6 +860,14 @@ impl LeaguePlayoff {
 
     /// The current edition's champion, if the bracket has resolved.
     pub fn champion(&self) -> Option<u32> {
+        if self.purpose != PlayoffPurpose::Championship {
+            return None;
+        }
+        self.winner()
+    }
+
+    /// The sporting outcome also exists when the prize is a division place.
+    pub fn winner(&self) -> Option<u32> {
         self.final_series().and_then(|s| s.winner())
     }
 
@@ -907,7 +975,11 @@ impl LeaguePlayoff {
                 let round = t.num;
                 t.items.iter().map(move |i| (round, i))
             })
-            .filter(|(_, i)| i.date.date() == current_date && i.result.is_none())
+            .filter(|(_, i)| {
+                i.date.date() == current_date
+                    && i.result.is_none()
+                    && !self.league.unschedulable.contains(&i.id)
+            })
             .map(|(round, i)| LeagueMatch {
                 id: i.id.clone(),
                 league_id: i.league_id,
@@ -917,20 +989,57 @@ impl LeaguePlayoff {
                 away_team_id: i.away_team_id,
                 result: None,
                 cup_round: Some(round),
-                cup_edition: None,
+                cup_edition: u16::try_from(self.season_start_year).ok(),
                 cup_total_rounds: Some(total_rounds),
             })
             .collect()
     }
 
-    /// Fold one played game back into its series' win tally.
-    fn apply_game_result(&mut self, result: &MatchResult) {
-        let Some(winner) =
-            PlayoffSeries::game_winner(&result.score, result.home_team_id, result.away_team_id)
-        else {
-            return;
-        };
+    fn tie_for(&self, home: u32, away: u32) -> Option<(MatchTie, bool)> {
+        let series = self.series.iter().find(|s| s.involves(home, away))?;
+        if series.best_of != 2 {
+            return Some((MatchTie::Single { extra_time: true }, series.neutral));
+        }
+        if home == series.away_team_id {
+            return Some((MatchTie::FirstLeg, false));
+        }
+        let first = self
+            .league
+            .schedule
+            .tours
+            .iter()
+            .find(|t| t.num == series.round)?
+            .items
+            .iter()
+            .find(|i| i.home_team_id == away && i.away_team_id == home)?
+            .result
+            .as_ref()?;
+        Some((
+            MatchTie::ReturnLeg {
+                first_home: first.home_team.team_id,
+                first_away: first.away_team.team_id,
+                goals: (first.home_team.get(), first.away_team.get()),
+                extra_time: true,
+            },
+            false,
+        ))
+    }
+
+    fn apply_game_result(&mut self, result: &MatchResult) -> bool {
         let (a, b) = (result.home_team_id, result.away_team_id);
+        let Some((tie, _)) = self.tie_for(a, b) else {
+            return false;
+        };
+        let score = &result.score;
+        if ![(a, b), (b, a)].contains(&(score.home_team.team_id, score.away_team.team_id)) {
+            return false;
+        }
+        if tie == MatchTie::FirstLeg {
+            return !score.had_shootout();
+        }
+        let Some(winner) = tie.winner(score) else {
+            return false;
+        };
         if let Some(series) = self
             .series
             .iter_mut()
@@ -941,7 +1050,9 @@ impl LeaguePlayoff {
             } else if winner == series.away_team_id {
                 series.away_wins += 1;
             }
+            return true;
         }
+        false
     }
 
     /// Build (but do not play) today's playoff matches. Mirrors
@@ -970,7 +1081,9 @@ impl LeaguePlayoff {
         // out the stage this playoff concludes.
         if self.series.is_empty() {
             let members = self.member_standings(groups);
-            let ready = members.len() >= 2 && members.iter().all(|g| self.stage_complete(g));
+            let ready = !members.is_empty()
+                && members.len() == self.group_league_ids.len()
+                && members.iter().all(|g| self.stage_complete(g));
             if ready {
                 self.draw_bracket(&members, current_date);
                 debug!(
@@ -981,7 +1094,8 @@ impl LeaguePlayoff {
             }
         }
 
-        let scheduled = self.collect_today_matches(current_date);
+        let mut scheduled = self.collect_today_matches(current_date);
+        scheduled.retain(|f| self.tie_for(f.home_team_id, f.away_team_id).is_some());
         if scheduled.is_empty() {
             return LeagueBuildOutput {
                 matches: Vec::new(),
@@ -992,9 +1106,33 @@ impl LeaguePlayoff {
 
         // Knockout: `knockout = true` so a level score is settled by extra
         // time and (if needed) penalties.
-        let matches =
+        let mut matches =
             self.league
                 .build_matchday_matches(&scheduled, clubs, ctx, false, true, commitments);
+        for (game, fixture) in matches.iter_mut().zip(&scheduled) {
+            let (tie, neutral) = self
+                .tie_for(fixture.home_team_id, fixture.away_team_id)
+                .expect("only ready ties are dispatched");
+            game.fixture = game.fixture.with_tie(tie);
+            game.fixture.neutral = neutral;
+            if let Some(id) = &mut game.fixture.identity {
+                if let Some(&league_id) = self.group_league_ids.first() {
+                    id.edition.competition = CompetitionId::DomesticLeague(league_id);
+                }
+                id.round = RoundId::Playoff(fixture.cup_round.expect("drawn playoff round"));
+                id.leg = self
+                    .series
+                    .iter()
+                    .find(|s| s.involves(fixture.home_team_id, fixture.away_team_id))
+                    .map_or(1, |s| {
+                        if s.best_of == 2 {
+                            u8::from(tie.deciding()) + 1
+                        } else {
+                            s.home_wins + s.away_wins + 1
+                        }
+                    });
+            }
+        }
 
         LeagueBuildOutput {
             matches,
@@ -1011,7 +1149,7 @@ impl LeaguePlayoff {
     /// (game 3s, next rounds, the final) if today closed something out.
     pub fn simulate_process(
         &mut self,
-        match_results: Vec<MatchResult>,
+        mut match_results: Vec<MatchResult>,
         pending: LeaguePendingState,
         _clubs: &[Club],
         _ctx: &GlobalContext<'_>,
@@ -1022,18 +1160,38 @@ impl LeaguePlayoff {
             ..
         } = pending;
 
-        self.league
-            .apply_matchday_results(&mut scheduled_matches, &match_results);
-
-        for mr in &match_results {
+        match_results.retain(|mr| {
+            let pending = self
+                .league
+                .schedule
+                .tours
+                .iter()
+                .flat_map(|tour| &tour.items)
+                .any(|i| {
+                    i.id == mr.id
+                        && i.result.is_none()
+                        && i.home_team_id == mr.home_team_id
+                        && i.away_team_id == mr.away_team_id
+                });
+            if !pending || !self.apply_game_result(mr) {
+                return false;
+            }
             self.league
                 .matches
                 .push(mr.copy_without_data_positions(), current_date);
             self.league.schedule.update_match_result(&mr.id, &mr.score);
-            self.apply_game_result(mr);
-        }
+            true
+        });
+        self.league
+            .apply_matchday_results(&mut scheduled_matches, &match_results);
 
         self.advance(current_date);
+        if let Some(champion) = self.champion() {
+            let appearances = self.league.schedule.get_matches_for_team(champion).len();
+            self.league
+                .milestones
+                .announce_title(champion, appearances as u8, 0);
+        }
 
         LeagueResult::with_match_result(self.league.id, LeagueTableResult {}, match_results)
     }
@@ -1121,7 +1279,7 @@ impl PlayoffBracket {
 mod tests {
     use super::*;
     use crate::league::{DayMonthPeriod, LeagueGroup, LeagueSettings};
-    use crate::r#match::TeamScore;
+    use crate::r#match::{Score, TeamScore};
 
     fn settings() -> LeagueSettings {
         LeagueSettings {
@@ -1246,6 +1404,62 @@ mod tests {
             pf.advance(day);
         }
         played
+    }
+
+    #[test]
+    fn fifth_wins_two_leg_semis_then_a_neutral_promotion_final() {
+        let mut pf = playoff(PlayoffFormat::SingleElimination, 4).for_places(
+            PlayoffPurpose::Promotion { automatic: 2 },
+            PlayoffTie::TwoLegs,
+            true,
+        );
+        pf.group_league_ids = vec![10];
+        let standings = group(10, rows(0, 8, 40));
+        pf.draw_bracket(&[&standings], NaiveDate::from_ymd_opt(2026, 9, 1).unwrap());
+        assert_eq!(pf.series.len(), 2);
+        assert!(
+            pf.series
+                .iter()
+                .all(|s| s.best_of == 2 && s.home_team_id > 2 && s.away_team_id <= 6)
+        );
+        assert!(pf.tie_for(3, 6).is_none());
+        assert_eq!(
+            play_out(&mut pf, |a, b| if a == 5 || b == 5 { 5 } else { a.min(b) }),
+            5
+        );
+        let final_game = pf.final_series().unwrap();
+        assert!(final_game.neutral && final_game.involves(3, 5));
+        assert_eq!(pf.winner(), Some(5));
+        assert!(pf.champion().is_none());
+        assert!(pf.should_emit_winner_award().is_none());
+    }
+
+    #[test]
+    fn survival_and_interdivision_ties_use_the_last_conditional_place() {
+        let upper = group(10, rows(0, 6, 40));
+        let lower = group(20, rows(10, 6, 40));
+        let date = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap();
+        let mut survival = playoff(PlayoffFormat::SingleElimination, 2).for_places(
+            PlayoffPurpose::Survival { automatic_drops: 2 },
+            PlayoffTie::Single,
+            false,
+        );
+        survival.group_league_ids = vec![10];
+        survival.draw_bracket(&[&upper], date);
+        assert!(survival.series[0].involves(3, 4));
+        let mut challenge = playoff(PlayoffFormat::SingleElimination, 1).for_places(
+            PlayoffPurpose::Interdivision {
+                upper: 10,
+                automatic: 2,
+            },
+            PlayoffTie::TwoLegs,
+            false,
+        );
+        challenge.draw_bracket(&[&upper, &lower], date);
+        assert!(challenge.series[0].involves(4, 13));
+        assert_eq!(play_out(&mut challenge, |_, _| 4), 2);
+        assert_eq!(challenge.winner(), Some(4));
+        assert!(challenge.champion().is_none());
     }
 
     #[test]

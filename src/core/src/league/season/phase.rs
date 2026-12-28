@@ -1,11 +1,6 @@
-//! Calendar-driven phase of the football year. Systems that care about
-//! rhythms (condition recovery, match sharpness, later on transfer urgency
-//! and scheduling) ask `SeasonPhase::from_date(date)` rather than
-//! re-deriving their own window boundaries.
-//!
-//! European Aug–May calendar. Summer-calendar countries (Russia, Norway)
-//! need a future `from_date_for_country` overload.
+//! The global reporting calendar and the playing phase of an individual club.
 
+use crate::league::LeagueSettings;
 use chrono::{Datelike, NaiveDate};
 
 /// Where in the season year a given calendar date sits.
@@ -32,6 +27,57 @@ pub enum SeasonPhase {
 }
 
 impl SeasonPhase {
+    /// Resolve the league's two playing periods, allowing a competitive
+    /// fixture to extend the campaign or interrupt a scheduled break.
+    pub fn for_campaign(
+        settings: &LeagueSettings,
+        today: NaiveDate,
+        next: Option<NaiveDate>,
+    ) -> Self {
+        let calendar = settings.season_calendar();
+        let year = calendar.season_of(today).opening_year as u16;
+        let (start, end) = calendar.playing_window(year);
+        let next = next.filter(|d| *d >= today);
+        if today < start || today > end {
+            let opening = if today < start {
+                start
+            } else {
+                calendar.playing_window(year + 1).0
+            };
+            if next.is_some_and(|date| date < opening) {
+                return Self::RunIn;
+            }
+            return if (opening - today).num_days() <= 31 {
+                Self::PreSeason
+            } else {
+                Self::PostSeason
+            };
+        }
+        let first = settings.season_starting_half;
+        let second = settings.season_ending_half;
+        let in_window = |month: u8, day: u8| {
+            let year = start.year()
+                + i32::from((u32::from(month), u32::from(day)) < (start.month(), start.day()));
+            NaiveDate::from_ymd_opt(year, month.into(), day.into())
+        };
+        if let (Some(close), Some(resume)) = (
+            in_window(first.to_month, first.to_day),
+            in_window(second.from_month, second.from_day),
+        ) && close < today
+            && today < resume
+            && next.is_none_or(|day| day >= resume)
+        {
+            return Self::WinterBreak;
+        }
+        if (end - today).num_days() < 42 {
+            Self::RunIn
+        } else if (today - start).num_days() < 77 {
+            Self::EarlySeason
+        } else {
+            Self::MidSeason
+        }
+    }
+
     /// Resolve the phase a calendar date sits in, assuming a European
     /// Aug-start season. See module docs for country-specific layering.
     pub fn from_date(date: NaiveDate) -> Self {
@@ -92,9 +138,48 @@ impl SeasonPhase {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::league::DayMonthPeriod;
 
     fn d(y: i32, m: u32, day: u32) -> NaiveDate {
         NaiveDate::from_ymd_opt(y, m, day).unwrap()
+    }
+
+    #[test]
+    fn same_date_uses_local_campaign_and_cup_commitments() {
+        let mut settings = LeagueSettings {
+            season_starting_half: DayMonthPeriod::new(1, 8, 19, 12),
+            season_ending_half: DayMonthPeriod::new(1, 1, 31, 5),
+            tier: 1,
+            promotion_spots: 0,
+            relegation_spots: 0,
+            league_group: None,
+            split_season: false,
+        };
+        let phase = |today, next| SeasonPhase::for_campaign(&settings, today, next);
+        assert_eq!(
+            phase(d(2026, 7, 10), Some(d(2026, 8, 1))),
+            SeasonPhase::PreSeason
+        );
+        assert_eq!(phase(d(2026, 8, 1), None), SeasonPhase::EarlySeason);
+        assert_eq!(
+            phase(d(2026, 12, 20), Some(d(2027, 1, 1))),
+            SeasonPhase::WinterBreak
+        );
+        assert_eq!(
+            phase(d(2026, 12, 20), Some(d(2026, 12, 26))),
+            SeasonPhase::MidSeason
+        );
+        assert_eq!(phase(d(2026, 6, 1), None), SeasonPhase::PostSeason);
+        assert_eq!(
+            phase(d(2026, 6, 1), Some(d(2026, 6, 8))),
+            SeasonPhase::RunIn
+        );
+        settings.season_starting_half = DayMonthPeriod::new(1, 3, 30, 6);
+        settings.season_ending_half = DayMonthPeriod::new(1, 7, 30, 11);
+        assert_eq!(
+            SeasonPhase::for_campaign(&settings, d(2026, 6, 1), None),
+            SeasonPhase::MidSeason
+        );
     }
 
     #[test]

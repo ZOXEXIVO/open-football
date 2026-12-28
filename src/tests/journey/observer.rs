@@ -1,4 +1,5 @@
 use super::Report;
+use super::report::Survey;
 use chrono::NaiveDate;
 use simulator_core::club::player::development::{MatchFootball, SessionWork};
 use simulator_core::club::player::mind::observation::{CareerObserver, CareerReading};
@@ -20,6 +21,8 @@ use std::sync::{Mutex, MutexGuard};
 #[derive(Default)]
 struct Activity {
     possible: u32,
+    training_checks: u32,
+    training_absent: u32,
     inactive: u32,
     delivered: u32,
     assessed: u32,
@@ -40,6 +43,7 @@ struct Candidate {
     id: u32,
     young: bool,
     keeper: bool,
+    role: usize,
     guest: bool,
     pinned: bool,
     advised: bool,
@@ -62,6 +66,13 @@ pub(super) struct Witness {
     serial: AtomicU64,
 }
 impl Witness {
+    pub(super) fn allowed(&self, observation: u64, player: u32) -> Option<bool> {
+        self.sheets
+            .lock()
+            .unwrap()
+            .get(&observation)
+            .map(|s| s.available.iter().any(|candidate| candidate.id == player))
+    }
     fn batch(&self, id: u32) -> MutexGuard<'_, Updates> {
         self.events[id as usize % self.events.len()].lock().unwrap()
     }
@@ -81,6 +92,10 @@ impl TrainingObserver for Witness {
     fn planned(&self, p: &Player, slot: TrainingOpportunity<'_>) {
         let mut batch = self.batch(p.id);
         let work = batch.practice.entry(p.id).or_default();
+        if slot.status != TrainingAvailability::NoSession {
+            work.training_checks += 1;
+            work.training_absent += u32::from(slot.status != TrainingAvailability::Eligible);
+        }
         if slot.status == TrainingAvailability::Eligible {
             work.possible += u32::from(slot.count);
         } else {
@@ -161,6 +176,7 @@ impl SelectionObserver for Witness {
                 id: p.id,
                 young,
                 keeper: p.positions.is_goalkeeper(),
+                role: p.position().position_group().index(),
                 guest: seen.senior && pool.team.players.find(p.id).is_none(),
                 pinned: p.is_force_match_selection,
                 advised: ctx
@@ -226,6 +242,7 @@ impl Report {
     }
 
     pub(super) fn games(&mut self, day: NaiveDate, games: &[MatchResult], reader: &Witness) {
+        self.survey.day(day);
         let mut pending = take(&mut *reader.sheets.lock().unwrap());
         for game in games {
             self.matches += 1;
@@ -233,6 +250,10 @@ impl Report {
                 self.missing_games += 1;
                 continue;
             };
+            let league = Survey::league(raw.fixture.and_then(|f| f.identity));
+            if let Some(edition) = league {
+                self.survey.draw(edition, game.score.is_tied());
+            }
             self.lines += raw.player_stats.len();
             for side in [&raw.left_team_players, &raw.right_team_players] {
                 let Some(sheet) = pending.remove(&side.selection.observation) else {
@@ -265,6 +286,10 @@ impl Report {
                                         Some(0)
                                     }
                                 });
+                        if sheet.senior && !game.friendly {
+                            self.survey
+                                .involvement(league, id, candidate.role, started, minutes);
+                        }
                         self.competitive_use(
                             day,
                             id,
@@ -361,6 +386,7 @@ impl Report {
         for shard in &reader.events {
             let mut rows = shard.lock().unwrap();
             for (id, a) in rows.practice.drain() {
+                self.survey.training(a.training_checks, a.training_absent);
                 self.sessions += u64::from(a.delivered);
                 self.scored += u64::from(a.assessed);
                 self.effort += a.effort;

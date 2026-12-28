@@ -76,7 +76,6 @@ use crate::utils::FormattingUtils;
 use crate::{
     Club, ClubPhilosophy, ClubTransferStrategy, Country, Person, Player, PlayerFieldPositionGroup,
     PlayerStatusType, ReputationLevel, StaffPosition, Team, TransferStrategyContext,
-    WageCalculator,
 };
 use domestic::DomesticApproachPass;
 use foreign::ForeignApproachPass;
@@ -542,6 +541,11 @@ impl ApproachBuilder {
                         .personal_terms
                         .as_ref()
                         .and_then(|t| t.squad_status_promise),
+                    target
+                        .scout
+                        .assessed
+                        .map(|r| r.0)
+                        .unwrap_or_else(|| AbilityEstimator::level_on(target.player, ctx.date)),
                 )
             })
     }
@@ -567,9 +571,10 @@ impl ApproachBuilder {
         let plan = buyer.plan;
         let player = target.player;
         let date = ctx.date;
-        let group = player.position().position_group();
+        let shirt = request.map_or_else(|| player.position(), |r| r.position);
+        let group = shirt.position_group();
         let (level, ceiling) = target.scout.assessed.unwrap_or_else(|| {
-            let level = PlayerView::position_evaluation_ability(player);
+            let level = AbilityEstimator::level_on(player, date);
             (level, level)
         });
         let (believed_level, believed_ceiling) = (f32::from(level), f32::from(ceiling));
@@ -584,10 +589,10 @@ impl ApproachBuilder {
         // its bid improved — the first census showed a
         // window's worth of ordinary business frozen at its
         // opening offers because of exactly that.
-        let slot = request.and_then(|r| plan.brief.as_ref()?.slot_for(r.position));
+        let slot = request.and_then(|r| plan.brief.as_ref()?.for_request(r));
         let incumbent_level = slot
             .map(|s| s.incumbent_level as f32)
-            .unwrap_or_else(|| UpgradeMath::incumbent_level(club, group));
+            .unwrap_or_else(|| UpgradeMath::incumbent_level(club, shirt, request, date));
         // What a free body gives in this shirt at this club. The bottom
         // of every contribution, and the man a bench purpose actually
         // displaces.
@@ -868,10 +873,7 @@ impl ApproachBuilder {
             mandate: priced.as_ref().map(|p| p.mandate).or_else(|| {
                 let request =
                     request.filter(|r| !is_loan && r.horizon() != RecruitmentHorizon::Immediate)?;
-                let slot = plan
-                    .brief
-                    .as_ref()
-                    .and_then(|b| b.slot_for(request.position));
+                let slot = plan.brief.as_ref().and_then(|b| b.for_request(request));
                 let purpose = MandatePurpose::from_request(request, slot, ctx.date);
                 Some(
                     SigningMandate::new(

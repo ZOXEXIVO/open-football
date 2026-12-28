@@ -6,11 +6,21 @@ Captures the existing observable behavior of the match replay viewer's camera an
 ## Requirements
 
 ### Requirement: Broadcast follow camera
-The viewer SHALL present a default camera positioned high on the halfway-line side of the pitch that pans, tilts, and slides a limited distance to keep the ball (or an active subject) framed, without otherwise leaving its resting position.
+The default TV camera SHALL show play from the side of the pitch. It SHALL pan, tilt and slide along the stand while keeping its height, distance from the touchline and field of view fixed during ordinary play. An active camera selection or special sequence retains its own framing.
 
-#### Scenario: Idle match play
-- **WHEN** no viewer control has been touched and no special moment (substitution, goal celebration, line-up, subject lock) is active
-- **THEN** the camera stays on its default high, set-back position, gently panning and sliding to follow the ball's position on the pitch
+#### Scenario: Default TV view
+- **WHEN** the camera follows the ball at the default zoom during ordinary play
+- **THEN** the camera stays 18 m above the pitch and 48 m back from the same touchline with a vertical field of view of 0.265 radians
+- **AND** it slides along the stand by 80% of the distance its focus moves along the pitch, up to 36.75 m either side of halfway
+
+#### Scenario: Play switches wings
+- **WHEN** the ball travels from one touchline to the other
+- **THEN** the camera follows the ball's position across the grass without anticipating the pass, changing zoom or following the ball's height
+- **AND** a seek places the camera at the destination immediately, with the same side view and lens
+
+#### Scenario: The ball stops
+- **WHEN** the camera finishes following a ball that stays still
+- **THEN** its position and aim settle to a stable picture even if frame intervals vary
 
 #### Scenario: Ball leaves the pitch
 - **WHEN** the ball goes out of play

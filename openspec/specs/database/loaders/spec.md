@@ -12,12 +12,34 @@ Loading the embedded database SHALL decompress and parse it on first access only
 - **WHEN** the database is loaded multiple times during a single process's lifetime (e.g. by multiple independent loaders)
 - **THEN** the underlying decompress-and-parse work SHALL occur only once, with all callers sharing the same parsed result
 
+### Requirement: Competition rules are resolved and validated before generation
+The loader SHALL resolve football affiliations and competition rules once with the compiled database. It SHALL retain the source and version of each profile and select the latest one effective by the national finals year or the club season's opening year. A supported version 1.0 database MAY omit the football rules extension. Defaults SHALL NOT conceal invalid supplied rules.
+
+#### Scenario: An explicit national profile starts in 2026
+- **WHEN** a competition's only supplied profile takes effect in 2026
+- **THEN** a lookup for 2024 finds no applicable profile and a lookup for 2026 returns the supplied version
+- **AND** hosts named only for 2026 do not carry over to a later edition
+
+#### Scenario: A legacy database has no rules extension
+- **WHEN** a supported database supplies the original national competition records without the optional extension
+- **THEN** the loader applies the defaults for those competitions and leaves absent registration evidence empty
+- **AND** an unsupported database version still fails to load
+
+#### Scenario: A supplied rule would make a draw impossible
+- **WHEN** the number of qualifying places is short, a host is unknown or duplicated, or a required match date is invalid
+- **THEN** loading fails before world generation and the error identifies the competition, edition and defective rule
+
 ### Requirement: Country codes resolve to numeric ids consistently and case-insensitively
-Every entity that carries a raw country code (clubs, leagues, name pools) SHALL have that code resolved to the corresponding country's numeric id at load time. An unknown or empty code SHALL resolve to a defined sentinel (id 0) rather than failing the load.
+Every entity that carries a raw country code (clubs, leagues, name pools) SHALL have that code resolved to the corresponding country's numeric id at load time. An unknown or empty code SHALL resolve to a defined sentinel (id 0). An enabled league SHALL still require an identifiable governing association for its competition rules.
 
 #### Scenario: An unrecognized country code does not abort loading
-- **WHEN** an entity's country code does not match any loaded country
+- **WHEN** an entity's country code does not match any loaded country and no mandatory association is missing
 - **THEN** its resolved country id SHALL be 0, and loading SHALL continue for the rest of the dataset
+
+#### Scenario: An enabled league needs an association
+- **WHEN** an enabled league's country code does not resolve
+- **THEN** its rules use its numeric country ID if that association is known
+- **AND** if neither identifies an association, loading reports the affected league and missing association
 
 #### Scenario: Country code lookups by id are always normalized to lowercase
 - **WHEN** a country's code is looked up by its numeric id

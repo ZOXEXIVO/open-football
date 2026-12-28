@@ -3,11 +3,8 @@
 //! set-piece teleport via `pending_set_piece_teleport`, since the ball
 //! cannot move other players itself.
 //!
-//! A goal is credited by the last touch, as football credits it. Off the
-//! side that concedes, it is an own goal, unless that touch met an
-//! untouched shot already on frame, which stays the shooter's. Off the
-//! other side it is a goal when a shot is behind it, under the
-//! indirect-free-kick rule.
+//! Decide the crossing and the restart law before attributing the goal.
+//! Neither a delivery label nor a missing player record affects the score.
 
 use crate::r#match::PassOriginRestart;
 use crate::r#match::ball::events::{BallEvent, BallGoalEventMetadata, GoalSide};
@@ -31,6 +28,7 @@ use crate::r#match::engine::ball::ball::runoff::ExitAxis;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, CornerWalk, RestartQuiet, RunOff};
 use crate::r#match::engine::corner_shape::{CornerShape, CornerShapeHold};
 use crate::r#match::engine::goal::GOAL_WIDTH;
+use crate::r#match::engine::officiating::restart_plan::{RestartDuty, RestartPlan};
 use crate::r#match::engine::set_pieces::CornerRoutine;
 use crate::r#match::engine::set_pieces::SetPieces;
 use crate::r#match::events::EventCollection;
@@ -51,19 +49,11 @@ use std::cmp::Ordering;
 #[cfg(feature = "match-logs")]
 use std::sync::atomic;
 
-/// What a ball across the goal line inside the frame is.
-enum GoalCredit {
-    Scored {
-        scorer: u32,
-        own_goal: bool,
-    },
-    /// Not a goal: no shot behind it (`no_shot`), an indirect free kick
-    /// nobody else touched, or a scorer no longer on the pitch.
-    Refused {
-        no_shot: bool,
-    },
-    /// Nobody has ever touched it.
-    Uncredited,
+/// Missing attribution leaves the team goal intact.
+#[derive(Default)]
+struct GoalCredit {
+    scorer: Option<u32>,
+    own_goal: bool,
 }
 
 /// Where a corner is taken from, where the ball died, and whether it is
@@ -120,352 +110,131 @@ impl Ball {
     // standing up a full `GameTickContext` to reach it through `update`,
     // which tests the tick orchestration rather than the goal.
     pub(crate) fn check_goal(&mut self, context: &MatchContext, result: &mut EventCollection) {
-        // Guard: don't detect another goal if one was already scored this
-        // tick, and none at all while the ball is still in the goal from the
-        // last one. `goal_scored` alone used to be enough because the ball
-        // was teleported to the centre spot on the same tick; it now lives
-        // in the net until the restart, sitting permanently inside
-        // `is_goal`, so the durable marker is the one that has to gate this.
-        if self.goal_scored || self.in_net.is_some() {
+        if self.goal_scored || self.in_net.is_some() || self.awaiting_restart.is_some() {
             return;
         }
-
-        // ⚠ **AND NOT WHILE THE BALL IS OUT OF PLAY.**
-        //
-        // `GoalPosition::is_goal` is a pure half-space test — `x <= 0`,
-        // `|y - centre| <= GOAL_WIDTH`, `z <= GOAL_HEIGHT` — with no depth
-        // bound, because until the ball started running out past the line
-        // nothing could be behind the goal without having gone into it.
-        // Now something can: a shot that misses by a foot is awarded a
-        // goal kick and then rolls on behind the goal, and the moment its
-        // `y` drifts inside the posts it satisfies every clause above. The
-        // engine would award a goal off a miss, silently, several seconds
-        // after the shot. See [`RunOff`].
-        if self.awaiting_restart.is_some() {
+        let Some(goal_side) = context.goal_positions.is_goal(self.position) else {
             return;
-        }
-
-        // Don't detect goals when ball is attached to a player (ball follows owner).
-        // Goals only happen when the ball crosses the line freely (shot, deflection, etc.).
-        // This prevents defenders "carrying" the ball into their own goal via boundary clamping.
-        if self.current_owner.is_some() {
-            return;
-        }
-
-        if let Some(goal_side) = context.goal_positions.is_goal(self.position) {
-            let conceding = match goal_side {
-                GoalSide::Home => PlayerSide::Left,
-                GoalSide::Away => PlayerSide::Right,
-            };
-            let credit = if MatchContext::cross_own_goal_off() {
-                self.credit_by_possession(goal_side, context)
-            } else {
-                self.credit_by_the_last_touch(conceding, context)
-            };
-            match credit {
-                GoalCredit::Refused { no_shot } => {
-                    #[cfg(feature = "match-logs")]
-                    if no_shot {
-                        GOAL_REJECTED.fetch_add(1, atomic::Ordering::Relaxed);
-                        self.note_goal_line_crossing(conceding, DeliveryCensus::REFUSED, context);
-                        FrameTrace::note(
-                            "check_goal: crossed the line, REFUSED (no shot behind it)",
-                        );
-                    }
-                    #[cfg(not(feature = "match-logs"))]
-                    let _ = no_shot;
-                    // Not a goal — the ball stays out of play's business.
-                    return;
-                }
-                GoalCredit::Uncredited => {}
-                GoalCredit::Scored { scorer, own_goal } => {
-                    #[cfg(feature = "match-logs")]
-                    self.note_goal_line_crossing(
-                        conceding,
-                        if own_goal {
-                            DeliveryCensus::OWN_GOAL
-                        } else {
-                            DeliveryCensus::CREDITED_TO_ATTACKER
-                        },
-                        context,
-                    );
-
-                    // Find the assist provider. `assist_for_goal` enforces the
-                    // teammate / same-possession / recency rules — see its doc
-                    // comment. An own goal never carries an assist.
-                    let assist_player_id = if !own_goal {
-                        context.players.by_id(scorer).and_then(|player| {
-                            self.assist_for_goal(scorer, player.team_id, context.current_tick())
-                        })
-                    } else {
-                        None
-                    };
-
-                    result.add_ball_event(BallEvent::Goal(BallGoalEventMetadata {
-                        side: goal_side,
-                        goalscorer_player_id: scorer,
-                        assist_player_id,
-                        auto_goal: own_goal,
-                    }));
-
-                    // …and against the distance mix, which counts the shots
-                    // but cannot say which of them went in. Read off the
-                    // BALL's own strike distance so a goal that arrives via a
-                    // parry or a deflection still lands in the band it was
-                    // hit from. See `GOALS_BY_DIST`.
-                    #[cfg(feature = "match-logs")]
-                    if !own_goal && self.last_shot_struck_dist > 0.0 {
-                        let band = TimeBandDiag::band_for_distance(self.last_shot_struck_dist);
-                        GOALS_BY_DIST[band].fetch_add(1, atomic::Ordering::Relaxed);
-                    }
-
-                    // Hand the ball to the netting rather than teleporting it to
-                    // the centre spot. It keeps the pace it crossed the line
-                    // with, stretches the mesh, and settles in the goal — see
-                    // `net.rs` for why the ball used to appear to stop dead on
-                    // the line. The restart puts it back on the centre spot
-                    // once the celebration is over.
-                    #[cfg(feature = "match-logs")]
-                    FrameTrace::note(format!(
-                        "check_goal: GOAL ({goal_side:?}) credited to {scorer} -> enter_net"
-                    ));
-                    self.enter_net(goal_side, scorer, own_goal);
-                }
+        };
+        let conceding = goal_side.conceding_side();
+        if !self.can_score_directly(conceding, context) {
+            // The endline resolver awards a goal kick or corner by last touch.
+            #[cfg(feature = "match-logs")]
+            {
+                GOAL_REJECTED.fetch_add(1, atomic::Ordering::Relaxed);
+                self.note_goal_line_crossing(conceding, DeliveryCensus::REFUSED, context);
             }
-
-            // Determine which side should kick off (the conceding team)
-            // Home goal (x=0) = Left side conceded → Left kicks off
-            // Away goal (x=field_width) = Right side conceded → Right kicks off
-            self.kickoff_team_side = match goal_side {
-                GoalSide::Home => Some(PlayerSide::Left),
-                GoalSide::Away => Some(PlayerSide::Right),
-            };
-
-            self.goal_scored = true;
-            // The celebration drives the ball from here and `update` is not
-            // called again until the kick-off, so a chain left open would
-            // close then, a minute later, as the kicker's clearance.
-            #[cfg(feature = "match-logs")]
+            return;
+        }
+        let GoalCredit { scorer, own_goal } = self.credit_by_the_last_touch(conceding, context);
+        let assist_player_id = scorer.filter(|_| !own_goal).and_then(|id| {
+            let team = context.players.by_id(id)?.team_id;
+            self.assist_for_goal(id, team, context.current_tick())
+        });
+        result.add_ball_event(BallEvent::Goal(BallGoalEventMetadata {
+            side: goal_side,
+            goalscorer_player_id: scorer,
+            assist_player_id,
+            auto_goal: own_goal,
+        }));
+        #[cfg(feature = "match-logs")]
+        {
+            self.note_goal_line_crossing(
+                conceding,
+                if own_goal {
+                    DeliveryCensus::OWN_GOAL
+                } else {
+                    DeliveryCensus::CREDITED_TO_ATTACKER
+                },
+                context,
+            );
+            if !own_goal && self.last_shot_struck_dist > 0.0 {
+                let band = TimeBandDiag::band_for_distance(self.last_shot_struck_dist);
+                GOALS_BY_DIST[band].fetch_add(1, atomic::Ordering::Relaxed);
+            }
+            FrameTrace::note(format!(
+                "check_goal: GOAL ({goal_side:?}) scorer {scorer:?}"
+            ));
             self.close_keeper_knock(KnockEnd::OutOfPlay);
-            #[cfg(feature = "match-logs")]
             if let Some(buckets) = self.shot_timing.take() {
                 ShotTiming::note_goal(buckets);
             }
-            // No scorer could be credited (a goal with no owner and no
-            // previous owner — a ball that crossed the line off nobody).
-            // There is no goal event and no celebration to run, so the ball
-            // still needs the old behaviour: straight back to the centre.
-            if self.in_net.is_none() {
-                self.reset();
-            }
         }
+        self.enter_net(goal_side, scorer, own_goal);
+        self.kickoff_team_side = Some(conceding);
+        self.goal_scored = true;
     }
 
-    /// **Whose goal it is, by the football rule.** The last man to touch
-    /// the ball decides it. Off the side whose goal it went into, it is an
-    /// own goal against him, unless his touch met a shot by the other side
-    /// that was already heading on frame — that goal is the shooter's. Off
-    /// the other side, it is a goal only with a shot behind it.
+    fn can_score_directly(&self, conceding: PlayerSide, context: &MatchContext) -> bool {
+        let Some((origin, taker)) = self.direct_restart else {
+            return true;
+        };
+        !matches!(
+            origin,
+            PassOriginRestart::ThrowIn
+                | PassOriginRestart::IndirectFreeKick
+                | PassOriginRestart::DropBall
+        ) && context.players.by_id(taker).and_then(|p| p.side) != Some(conceding)
+    }
+
     fn credit_by_the_last_touch(
         &self,
         conceding: PlayerSide,
         context: &MatchContext,
     ) -> GoalCredit {
-        let Some(toucher_id) = self.last_touch_player_id.or(self.previous_owner) else {
-            return GoalCredit::Uncredited;
-        };
-        let Some(toucher) = context.players.by_id(toucher_id) else {
-            return GoalCredit::Refused { no_shot: false };
-        };
-        if toucher.side == Some(conceding) {
-            return match self.shot_met {
-                Some(met) if met.on_frame => GoalCredit::Scored {
-                    scorer: met.shooter,
-                    own_goal: false,
-                },
-                _ => GoalCredit::Scored {
-                    scorer: toucher_id,
-                    own_goal: true,
-                },
-            };
-        }
-        if !self.has_a_shot_behind_it(toucher_id, context) {
-            return GoalCredit::Refused { no_shot: true };
-        }
-        if self.indirect_free_kick_untouched(toucher_id) {
-            return GoalCredit::Refused { no_shot: false };
-        }
-        GoalCredit::Scored {
-            scorer: toucher_id,
-            own_goal: false,
-        }
-    }
-
-    /// The crediting before the football rule, kept as the
-    /// `OF_CROSS_OWN_GOAL=off` arm: the ball's owner, or the last one, is
-    /// the scorer, and a defending "owner" of under 0.3 s hands the goal to
-    /// the most recent opposing passer.
-    fn credit_by_possession(&self, goal_side: GoalSide, context: &MatchContext) -> GoalCredit {
-        let Some(goalscorer) = self.current_owner.or(self.previous_owner) else {
-            return GoalCredit::Uncredited;
-        };
-        let Some(player) = context.players.by_id(goalscorer) else {
-            return GoalCredit::Refused { no_shot: false };
-        };
-        let is_auto_goal = match player.side {
-            Some(PlayerSide::Left) => goal_side == GoalSide::Home,
-            Some(PlayerSide::Right) => goal_side == GoalSide::Away,
-            _ => false,
-        };
-        if !is_auto_goal {
-            if !self.has_a_shot_behind_it(goalscorer, context) {
-                return GoalCredit::Refused { no_shot: true };
-            }
-            if self.indirect_free_kick_untouched(goalscorer) {
-                return GoalCredit::Refused { no_shot: false };
-            }
-        }
-        if !(is_auto_goal && self.ownership_duration < 30) {
-            return GoalCredit::Scored {
-                scorer: goalscorer,
-                own_goal: is_auto_goal,
-            };
-        }
-        let attacker = if self.current_owner == Some(goalscorer) {
-            self.previous_owner
-        } else {
-            self.recent_passers
-                .iter()
-                .rev()
-                .find(|e| e.player_id != goalscorer)
-                .map(|e| e.player_id)
-        };
-        let attacker_would_score = attacker
+        let Some(toucher) = self
+            .last_touch_player_id
+            .or(self.current_owner)
+            .or(self.previous_owner)
             .and_then(|id| context.players.by_id(id))
-            .is_some_and(|a| match a.side {
-                Some(PlayerSide::Left) => goal_side != GoalSide::Home,
-                Some(PlayerSide::Right) => goal_side != GoalSide::Away,
-                _ => false,
-            });
-        match attacker {
-            Some(attacker_id) if attacker_would_score => GoalCredit::Scored {
-                scorer: attacker_id,
+        else {
+            return GoalCredit::default();
+        };
+        let own_goal = toucher.side == Some(conceding);
+        if own_goal
+            && let Some(met) = self.shot_met
+            && met.on_frame
+        {
+            return GoalCredit {
+                scorer: context.players.by_id(met.shooter).map(|p| p.id),
                 own_goal: false,
-            },
-            _ => GoalCredit::Scored {
-                scorer: goalscorer,
-                own_goal: true,
-            },
+            };
+        }
+        GoalCredit {
+            scorer: Some(toucher.id),
+            own_goal,
         }
     }
 
-    /// Was this ball a shot, by the man credited or by anybody since?
-    ///
-    /// A pass that rolls across the goal line is out of play, not a goal.
-    /// The test is the scorer's own recent shot, a shot in flight, or the
-    /// ball having been struck as a shot in the last 4 s, whoever has
-    /// touched it since: a keeper who gets a hand to a shot has taken no
-    /// shot himself, and clears `cached_shot_target` on the way.
-    fn has_a_shot_behind_it(&self, scorer: u32, context: &MatchContext) -> bool {
-        let current_tick = context.current_tick();
-        let recent_shot = context.players.by_id(scorer).is_some_and(|p| {
-            p.memory.shots_taken > 0 && current_tick.saturating_sub(p.memory.last_shot_tick) < 300
-        });
-        let ball_came_from_a_shot = self.last_shot_struck_tick > 0
-            && current_tick.saturating_sub(self.last_shot_struck_tick) < 400;
-        recent_shot || self.cached_shot_target.is_some() || ball_came_from_a_shot
-    }
-
-    /// An indirect free kick cannot score off the kick itself: with the
-    /// taker the only recent passer, nobody else has touched it.
-    fn indirect_free_kick_untouched(&self, scorer: u32) -> bool {
-        self.pass_origin_restart == PassOriginRestart::IndirectFreeKick
-            && !self.recent_passers.iter().any(|e| e.player_id != scorer)
-    }
-
-    /// Where the defending side restarts from after the ball goes out
-    /// over their own goal line: **exactly where it went out.**
-    ///
-    /// Both goal-kick sites used to place the ball on ONE point —
-    /// `(±50, goal_positions.left.y)` — for every restart at either end,
-    /// which is the single spot in front of the goal a replay shows the
-    /// ball blinking to after every wide or skied shot. Reading `left.y`
-    /// for the RIGHT-hand goal was wrong on its own terms too — the two
-    /// centres are built from `height as f32 / 2.0` and `(height / 2) as
-    /// f32`, so they differ by half a unit on an odd-height pitch.
-    ///
-    /// # Why not the six-yard line
-    ///
-    /// Because a goal kick teed up 6 m from where the ball went out is a
-    /// 6 m JUMP, and the ball is airborne when a skied shot is retired, so
-    /// the jump happens at head height. Traced off a shot that came back
-    /// off the crossbar and looped over (`dev_match woodwork`):
-    ///
-    /// ```text
-    ///  515328    0.35 283.41  3.09   v(-0.40, 0.73, 0.27)   behind the line, still climbing
-    /// *515329   50.00 281.24  3.36   v( 0.00, 0.00, 0.00)   d = 49.70u = 6.2 m
-    /// ```
-    ///
-    /// — the ball crosses the goal line three metres up, vanishes, and
-    /// reappears hanging over the six-yard box, from where
-    /// `tick_awaited_restart` lowers it to the grass. That is the reported
-    /// *"after a miss the ball appears in the goalkeeper's hands, it looks
-    /// like magic"*, and the fix is the one `check_wide_of_goal` already
-    /// made for balls that go out beside the post: the ball dies where it
-    /// went out and the keeper walks to IT.
-    ///
-    /// It is also still a legal goal kick. Law 16 puts the ball anywhere in
-    /// the goal area, and the goal line between the posts is the goal
-    /// area's own boundary — a keeper teeing up on his line is a thing that
-    /// happens. One inset stride keeps it clear of `check_goal` and the
-    /// frame, which measure against x = 0 exactly.
-    ///
-    /// # …except when it went out THROUGH the goal
-    ///
-    /// A ball out beside the post went out at a point on the byline the
-    /// keeper can walk to and stand on. A ball out over the bar — or one
-    /// that carried through the goalmouth and was refused as a goal — did
-    /// not: "where it went out" is a point *in the middle of the goal
-    /// mouth*, on the line, between the posts.
-    ///
-    /// That is the reported *"when it goes over the goal, the ball appears
-    /// on the goal line on the floor"*, and it is not a placement anybody
-    /// would recognise: nobody takes a goal kick from inside their own
-    /// goal. The rest of the run-out machinery then compounds it — the
-    /// keeper walks into his own six-yard box to a ball sitting in the
-    /// goalmouth and kicks it from there.
-    ///
-    /// So the exit point is only honoured while it is outside the frame.
-    /// Between the posts the ball goes where every keeper in the game puts
-    /// it: on the six-yard line, level with where it went out.
+    /// Retrieval follows the ball into the run-off. The subsequent kick
+    /// stays inside the goal area, including its lines, at either end.
     fn goal_kick_spot(&self, side: GoalSide, exit_y: f32) -> Vector3<f32> {
-        // Far enough inside the line that no endline resolver reads the
-        // ball as still out, and that the keeper carrying it back finishes
-        // his walk ON the pitch — see [`AwaitedRestart::SPOT_INSET`].
-        const BYLINE_INSET: f32 = AwaitedRestart::SPOT_INSET;
-        /// Depth of the goal area, in game units. 44 u = 5.5 m —
-        /// `Field::GOAL_AREA_DEPTH` in the viewer, so the ball is drawn on
-        /// the line that is drawn.
-        const GOAL_AREA_DEPTH: f32 = 44.0;
-        // The goal's own centre, which is the pitch's: `GoalPosition` is
-        // built from the field size and both goals sit on it. Read here
-        // rather than taken from `MatchContext` so the spot cannot drift
-        // from the frame `is_goal` measures against.
-        let through_the_goal = (exit_y - self.field_height * 0.5).abs() <= GOAL_WIDTH;
-        let inset = if through_the_goal {
-            GOAL_AREA_DEPTH
+        let centre = self.field_height * 0.5;
+        let inset = if (exit_y - centre).abs() <= GOAL_WIDTH {
+            Self::GOAL_AREA_DEPTH
         } else {
-            BYLINE_INSET
+            AwaitedRestart::SPOT_INSET
         };
         let x = match side {
             GoalSide::Home => inset,
             GoalSide::Away => self.field_width - inset,
         };
-        Vector3::new(
-            x,
-            exit_y.clamp(BYLINE_INSET, self.field_height - BYLINE_INSET),
-            0.0,
-        )
+        self.goal_area_point(Vector3::new(x, exit_y, 0.0))
+    }
+
+    const GOAL_AREA_DEPTH: f32 = 5.5 * 8.0;
+
+    pub(crate) fn goal_area_point(&self, point: Vector3<f32>) -> Vector3<f32> {
+        let half = GOAL_WIDTH + Self::GOAL_AREA_DEPTH;
+        let centre = self.field_height * 0.5;
+        let x = if point.x < self.field_width * 0.5 {
+            point.x.clamp(0.0, Self::GOAL_AREA_DEPTH)
+        } else {
+            point
+                .x
+                .clamp(self.field_width - Self::GOAL_AREA_DEPTH, self.field_width)
+        };
+        Vector3::new(x, point.y.clamp(centre - half, centre + half), 0.0)
     }
 
     /// Award a goal kick to `gk_id` — **without handing him the ball.**
@@ -636,45 +405,16 @@ impl Ball {
         players: &[MatchPlayer],
         events: &mut EventCollection,
     ) -> bool {
-        // Find the attacking team's designated corner taker via the
-        // shared `score_corner_taker` blend (corners 0.45 / crossing
-        // 0.30 / technique 0.15 / vision 0.10), restricted to players
-        // currently on the pitch.
-        //
-        // This used to be a local `crossing*0.6 + technique*0.3 +
-        // corners*0.1`, which put a player's actual corner attribute
-        // at a *tenth* of the decision — so the best crosser took every
-        // corner and a dedicated corner specialist essentially never
-        // took his own. `corners` reached nothing else in the engine,
-        // which made it the one attribute a player could max out for
-        // no in-match effect whatsoever.
-        let score_taker = |p: &MatchPlayer| {
-            SetPieces::score_corner_taker(
-                p.skills.technical.corners,
-                p.skills.technical.crossing,
-                p.skills.technical.technique,
-                p.skills.mental.vision,
-            )
+        let setup = self.corner_setup(side, outside_posts, context);
+        let at_top = setup.arc.y < setup.field_height * 0.5;
+        let duty = if at_top == (attacking_side == PlayerSide::Left) {
+            RestartDuty::LeftCorner
+        } else {
+            RestartDuty::RightCorner
         };
-        let taker = players
-            .iter()
-            .filter(|p| {
-                p.side == Some(attacking_side)
-                    && !p.off_pitch
-                    && !p.tactical_position.current_position.is_goalkeeper()
-            })
-            .max_by(|a, b| {
-                score_taker(a)
-                    .partial_cmp(&score_taker(b))
-                    .unwrap_or(Ordering::Equal)
-            });
-
-        let Some(taker) = taker else {
-            // If no eligible outfielder was found, fall through to the
-            // goal kick.
+        let Some(taker) = RestartPlan::choose(players, attacking_side, duty) else {
             return false;
         };
-        let setup = self.corner_setup(side, outside_posts, context);
         self.stage_corner(setup, taker, attacking_side, context, players, events);
         true
     }
@@ -999,7 +739,7 @@ impl Ball {
             })
             .unwrap_or(0.5);
 
-        let scores = SetPieces::score_corner_routines(
+        let mut scores = SetPieces::score_corner_routines(
             sc::n(taker.skills.technical.corners),
             sc::n(taker.skills.technical.crossing),
             aerial_advantage,
@@ -1008,6 +748,7 @@ impl Ball {
             protecting_lead,
             &context.environment,
         );
+        scores.short *= taker.restarts.short_weight();
         // One draw, at the award. `pick_corner_routine` samples the five
         // scores rather than maximising over them; see its note.
         SetPieces::pick_corner_routine(
@@ -1191,39 +932,7 @@ impl Ball {
 
         let goal_half_width = GOAL_WIDTH;
 
-        // Between the posts this used to return, on the assumption that
-        // `check_goal` / `check_over_goal` had it covered. They do not
-        // cover the case between them. `check_goal` REFUSES a ball that
-        // crosses the line with no shot behind it — a cross carrying
-        // through the six-yard box, a through-ball hit too hard — and
-        // returns without restarting play; `check_over_goal` only takes
-        // balls above the bar. Measured at 22 refused balls a match.
-        //
-        // Nothing downstream owned them either, so
-        // `check_boundary_collision` had the last word: it clamped the
-        // ball back to x = ±10 and zeroed its velocity, leaving it dead
-        // in the goalmouth a metre off the line for whoever got there
-        // first. That is the ball "appearing at a single point in front
-        // of the goal", and play never restarted from any of them.
-        //
-        // A ball wholly over the goal line is out of play whatever its
-        // height, so the corner-or-goal-kick resolver below is the right
-        // answer for all of them. Restricted to a LOOSE ball: the
-        // position clamp can pin a keeper on his own goal line, and a
-        // keeper standing there with it in his gloves is holding the
-        // ball, not putting it out.
-        //
-        // ⚠ **The owner test now covers the OUTSIDE-the-posts case too**,
-        // and it did not have to before. It was safe to award a corner or
-        // a goal kick against a ball somebody was carrying past the byline
-        // beside the post, because nobody could get there: the player
-        // clamp held everyone within 12.5 cm of the line. It no longer
-        // does — the taker of a restart may go 3.6 m into the run-off
-        // (`MatchPlayer::check_boundary_collision`) — so a keeper who
-        // collects the ball beyond his own byline and turns to bring it
-        // back would otherwise be awarding a corner against himself, once
-        // per tick, for as long as he held it. Carrying the ball out is
-        // not putting it out.
+        // Also resolve an untouched restart that cannot score directly.
         let outside_posts = (self.position.y - goal_center_y).abs() > goal_half_width;
         if self.current_owner.is_some() {
             return;
@@ -1286,14 +995,12 @@ impl Ball {
         if self.goal_scored || self.in_net.is_some() || self.awaiting_restart.is_some() {
             return None;
         }
-        let field_width = context.field_size.width as f32;
-        if self.position.x <= 0.0 {
-            Some((GoalSide::Home, context.goal_positions.left.y))
-        } else if self.position.x >= field_width {
-            Some((GoalSide::Away, context.goal_positions.right.y))
-        } else {
-            None
-        }
+        let side = context.goal_positions.endline(self.position.x)?;
+        let centre = match side {
+            GoalSide::Home => context.goal_positions.left.y,
+            GoalSide::Away => context.goal_positions.right.y,
+        };
+        Some((side, centre))
     }
 
     /// Endline census — total crossings and how they split. A drop in
@@ -1361,10 +1068,7 @@ impl Ball {
         };
         let gk_id = gk.id;
 
-        // The kick is taken from the point on the byline the ball
-        // crossed at, brought onto the pitch by the width of a stride
-        // and no further — see `goal_kick_spot`, which owns this
-        // placement for the over-the-bar case as well.
+        // Project the exit onto the legal goal area.
         let byline = match side {
             GoalSide::Home => 0.0,
             GoalSide::Away => field_width,
@@ -1376,12 +1080,7 @@ impl Ball {
         let spot = self.goal_kick_spot(side, exit_y);
 
         // ⚠ **A ball that crossed BETWEEN THE POSTS does not run out.**
-        // The goal is in the way. This branch takes those balls too —
-        // `check_goal` declines a ball with no shot behind it (a cross
-        // carrying through, a through-ball hit too hard), and they land
-        // here rather than in the net — and letting one roll on would
-        // draw it straight through the netting and out the back of the
-        // stadium. It has hit the net, so it stops where it hit it.
+        // An untouched throw-in or indirect free kick hits the net.
         let runs_out = RunOff::armed() && outside_posts;
         #[cfg(feature = "match-logs")]
         if FrameTrace::captures_over_the_bar() {

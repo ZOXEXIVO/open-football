@@ -18,13 +18,11 @@ faced and goals prevented.
 Volumes SHALL be in real-football units, with per-90-minute means set by his position group, and SHALL scale with the
 minutes he played.
 
-A side with three available outfield substitutes SHALL make exactly three changes, at drawn second-half minutes. A
-side with fewer available substitutes SHALL make as many as its bench allows. An injury SHALL use one of the same
-three changes when one is left; a sending-off SHALL use none.
+The accelerated match SHALL apply the same substitution allowances, interval rules and eligibility as the full match. With the ordinary plan and sufficient opportunities and players, a side SHALL retain its three planned second-half changes. Injury replacements use the available allowance and can displace a planned change. A sending-off SHALL use none.
 
-Each line SHALL agree with the match:
+The following checks SHALL reconcile each line with the match.
 
-- a side's goals on its players' lines plus its own goals credited by the opponent SHALL equal its score
+- a side's goals on its players' lines plus own goals by the opposition SHALL equal its score before any shootout
 - a player's shots on target SHALL be at least his goals, and his shots at least his shots on target
 - completed actions SHALL never exceed attempted ones
 - a keeper's shots faced SHALL equal his saves plus the goals he conceded while on the pitch
@@ -45,7 +43,11 @@ Each line SHALL agree with the match:
 #### Scenario: A cameo has a cameo's line
 
 - **WHEN** a substitute plays the last ten minutes
-- **THEN** his line's volumes are drawn for ten minutes rather than ninety
+- **THEN** his line's volumes are drawn for ten minutes
+
+#### Scenario: A player's injury uses the last available change
+- **WHEN** two changes have been used under a three-change rule and a serious injury requires the remaining change
+- **THEN** the legal replacement ends the injured player's stint and no fourth player enters
 
 ### Requirement: A stubbed performance follows the player
 
@@ -177,3 +179,14 @@ At a discretionary change the fast match SHALL use the coach's projected role fi
 
 - **WHEN** the fast match introduces a prospect for seven minutes and a scout covers the fixture
 - **THEN** both the coach's result and the scout's evidence identify that appearance and its seven minutes, with only the recorded actions available for assessment
+
+### Requirement: Accelerated deciders observe the same competition rules
+A fast fixture SHALL use the same leg, aggregate, period and shootout rules as the full engine. It SHALL use eligible participants at the whistle, the coach's penalty order and the actual taker and keeper for the kick contest. It SHALL produce the same result distinctions and event evidence for equivalent decisions without requiring identical random play.
+
+#### Scenario: Aggregate governs accelerated time
+- **WHEN** the fast match draws a level first leg and later a return match with a decisive aggregate
+- **THEN** both fixtures end in normal time with the correct aggregate winner and neither credits extra minutes
+
+#### Scenario: A shootout settles an accelerated tie
+- **WHEN** a fast return leg levels the aggregate, the rules call for kicks, and the first six kicks leave one side 3–0 ahead
+- **THEN** the record ends with those six kicks by eligible players, the winning team advances and the misses and saves agree with the recorded outcomes

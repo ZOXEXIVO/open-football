@@ -282,6 +282,7 @@ struct LeagueAwardTotals {
     continental_player_of_year: u16,
     world_player_of_year: u16,
     domestic_cup_winner: u16,
+    continental_cup_winner: u16,
 }
 
 impl LeagueAwardTotals {
@@ -308,6 +309,7 @@ impl LeagueAwardTotals {
             continental_player_of_year: counts.continental_player_of_year,
             world_player_of_year: counts.world_player_of_year,
             domestic_cup_winner: counts.domestic_cup_winner,
+            continental_cup_winner: counts.continental_cup_winner,
         }
     }
 
@@ -332,6 +334,7 @@ impl LeagueAwardTotals {
             K::ContinentalPlayerOfYear => &mut self.continental_player_of_year,
             K::WorldPlayerOfYear => &mut self.world_player_of_year,
             K::DomesticCupWinner => &mut self.domestic_cup_winner,
+            K::ContinentalCupWinner => &mut self.continental_cup_winner,
         };
         *slot = slot.saturating_add(1);
     }
@@ -355,6 +358,7 @@ impl LeagueAwardTotals {
             + self.continental_player_of_year as u32
             + self.world_player_of_year as u32
             + self.domestic_cup_winner as u32
+            + self.continental_cup_winner as u32
     }
 }
 
@@ -511,13 +515,22 @@ impl AwardCardGroups {
     // season awards (top scorer / POS / etc.) so the page can render
     // them under their own header with a trophy tint.
     fn silverware(totals: &LeagueAwardTotals, i18n: &I18n) -> Vec<AwardCard> {
-        vec![Self::card(
-            i18n,
-            "domestic_cup_winner",
-            totals.domestic_cup_winner,
-            "silverware",
-            "fa-trophy",
-        )]
+        vec![
+            Self::card(
+                i18n,
+                "domestic_cup_winner",
+                totals.domestic_cup_winner,
+                "silverware",
+                "fa-trophy",
+            ),
+            Self::card(
+                i18n,
+                "continental_cup",
+                totals.continental_cup_winner,
+                "silverware",
+                "fa-trophy",
+            ),
+        ]
     }
 
     fn global(totals: &LeagueAwardTotals, i18n: &I18n) -> Vec<AwardCard> {

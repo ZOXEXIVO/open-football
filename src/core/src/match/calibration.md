@@ -116,7 +116,7 @@ The former strike calculation put 386 of 426 sampled shots at or above 38 m/s. T
 
 The matched batch met 35 of 58 checked ranges, down from 40. Goals remained below the 2.30 lower bound. Keeper time down fell to 0.41 s. Unanswered carries fell from 4.59% to 4.36%. Uncovered box runner time fell from 74.9 to 64.4 player-seconds per game, while its share of total box runner time rose from 18.97% to 20.76%. The local `artifacts/roles` directory contains the full comparison, all position rows, four interactive replays and the optional test instrumentation.
 
-The separate `cargo run --profile diag -- realism 100` run from `.dev/match` used generated level-14 squads. Shots (28.19), expected goals (3.36), goals (2.83) and saves (71.2%) were within range. Pass attempts averaged 600.01 per team. The command exited unsuccessfully with 31 of 58 checks in range. Draws (40%), fouls (14.66), corners (5.40), defender distance (9.08 km per 90) and keeper time down (0.44 s) remained outside the bands. These games have no paired baseline.
+A separate `realism 100` run from `.dev/match` used a diagnostic build with LTO disabled and generated level-14 squads. Shots (28.19), expected goals (3.36), goals (2.83) and saves (71.2%) were within range. Pass attempts averaged 600.01 per team. The command exited unsuccessfully with 31 of 58 checks in range. Draws (40%), fouls (14.66), corners (5.40), defender distance (9.08 km per 90) and keeper time down (0.44 s) remained outside the bands. These games have no paired baseline.
 
 ### Matched pressure and movement check, 27 December 2026
 
@@ -147,7 +147,7 @@ Successful pressures require a nearby opponent at pass release and a subsequent 
 
 The matched batch met 39 of 58 checks, up from 35. Resampling the 30 seeds across all three pairings gave exploratory 95% intervals of +0.53 to +3.07 shots and −4.84 to −2.62 successful pressures per game. The change in goals excluding own goals remains uncertain (−0.26 to +0.63). Dribble attempts and pressure wins fell below their target ranges. Corners, fouls and defender distance remained low.
 
-The separate generated-squad run of `cargo run --profile diag -- realism 100` in `.dev/match` produced 28.45 shots, 3.44 expected goals and 3.14 goals per game, with 574.3 passes per team. It exited with status 1 because only 34 of 58 checks were in range. The local `artifacts/continuation/report.html` links to the position data, four replays, individual incidents, calibration results and reproduction notes.
+The separate generated-squad run of `realism 100` in `.dev/match` with LTO disabled produced 28.45 shots, 3.44 expected goals and 3.14 goals per game, with 574.3 passes per team. It exited with status 1 because only 34 of 58 checks were in range. The local `artifacts/continuation/report.html` links to the position data, four replays, individual incidents, calibration results and reproduction notes.
 
 ## Check skill effects
 

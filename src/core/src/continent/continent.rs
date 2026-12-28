@@ -10,7 +10,7 @@ use crate::country::{CountryPendingState, CountryResult};
 use crate::league::FixtureRest;
 use crate::league::result::WorldSnapshot;
 use crate::r#match::{Match, MatchResult};
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::utils::SlowStep;
 use chrono::{Duration, NaiveDate};
 use log::debug;
@@ -130,7 +130,7 @@ impl<'a> CountryWork<'a, '_> {
 
     pub fn run(self, world: WorldSnapshot<'_>) -> CountryResult {
         let country = self.country;
-        let stage = PerformanceProfiler::stage_scope("country_process", 1)
+        let stage = SimulationProfiler::stage_scope("Simulate country", 1)
             .labelled(|| country.name.clone());
         let step = SlowStep::start();
         let output = country.simulate_process(self.ctx, world, self.pending, self.results);
@@ -311,7 +311,7 @@ impl Continent {
             .par_iter_mut()
             .zip(country_ctxs.par_iter())
             .map(|(country, country_ctx)| {
-                let stage = PerformanceProfiler::stage_scope("country_build", 1)
+                let stage = SimulationProfiler::stage_scope("Prepare country fixtures", 1)
                     .labelled(|| country.name.clone());
                 let output = country.simulate_build(country_ctx, world);
                 drop(stage);

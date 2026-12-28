@@ -20,6 +20,9 @@ pub(crate) struct Gesture {
 }
 
 impl Gesture {
+    pub fn seen(&self) -> bool {
+        self.seen
+    }
     pub fn furniture(&self, size: Vec2, at: Vec2) -> bool {
         Layout { size }.furniture(at, self.seen)
     }

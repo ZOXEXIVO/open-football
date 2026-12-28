@@ -19,6 +19,7 @@ impl NationalCompetitionConverter {
     pub fn convert(entity: &NationalCompetitionEntity) -> NationalCompetitionConfig {
         NationalCompetitionConfig {
             id: entity.id,
+            profile_version: 1,
             name: entity.name.clone(),
             short_name: entity.short_name.clone(),
             scope: Self::scope(&entity.scope),
@@ -90,8 +91,10 @@ impl NationalCompetitionConverter {
     }
 
     fn schedule(entity: &NationalCompetitionEntity) -> ScheduleConfig {
-        Self::validate_qualifying_dates(entity);
+        Self::check_qualifying_windows(entity)
+            .unwrap_or_else(|why| panic!("national competition {}: {why}", entity.name));
         ScheduleConfig {
+            clear_days: entity.schedule.clear_days.unwrap_or(2),
             qualifying_dates: Self::schedule_dates(&entity.schedule.qualifying_dates),
             tournament_group_dates: Self::schedule_dates(&entity.schedule.tournament_group_dates),
             tournament_knockout_dates: Self::schedule_dates(
@@ -113,25 +116,28 @@ impl NationalCompetitionConverter {
 
     /// A qualifying date names its international window by month; the
     /// simulator trusts that the window exists and has a matchday for it.
-    fn validate_qualifying_dates(entity: &NationalCompetitionEntity) {
+    pub(crate) fn check_qualifying_windows(
+        entity: &NationalCompetitionEntity,
+    ) -> Result<(), String> {
         let mut per_window: HashMap<(i32, u32), usize> = HashMap::new();
         for sd in &entity.schedule.qualifying_dates {
-            assert!(
-                InternationalCalendar::names_window(sd.month),
-                "national competition {}: qualifying month {} has no international window",
-                entity.name,
-                sd.month
-            );
+            if !InternationalCalendar::names_window(sd.month) {
+                return Err(format!(
+                    "qualifying month {} has no international window",
+                    sd.month
+                ));
+            }
             let dates = per_window.entry((sd.year_offset, sd.month)).or_default();
             *dates += 1;
-            assert!(
-                *dates <= InternationalWindow::MATCHDAYS,
-                "national competition {}: more than {} qualifying dates in the month {} window",
-                entity.name,
-                InternationalWindow::MATCHDAYS,
-                sd.month
-            );
+            if *dates > InternationalWindow::MATCHDAYS {
+                return Err(format!(
+                    "more than {} qualifying dates in the month {} window",
+                    InternationalWindow::MATCHDAYS,
+                    sd.month
+                ));
+            }
         }
+        Ok(())
     }
 }
 
@@ -180,6 +186,7 @@ impl UefaU21Championship {
         };
 
         let schedule = ScheduleConfig {
+            clear_days: 2,
             // Each pair names its month's window and takes its Thursday and
             // Sunday.
             qualifying_dates: vec![
@@ -205,6 +212,7 @@ impl UefaU21Championship {
 
         NationalCompetitionConfig {
             id: 9_001,
+            profile_version: 1,
             name: "UEFA U21 Championship".to_string(),
             short_name: "U21 EURO".to_string(),
             scope: CompetitionScope::Continental,

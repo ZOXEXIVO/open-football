@@ -349,8 +349,9 @@ impl BuyerLevelWage {
         buyer_reputation_score: f32,
         buyer_league_reputation: u16,
         promised: Option<PromisedSquadStatus>,
+        assessed_level: u8,
     ) -> u32 {
-        ContractValuation::evaluate(
+        ContractValuation::from_performance(
             player,
             &Self::context(
                 player,
@@ -359,6 +360,7 @@ impl BuyerLevelWage {
                 buyer_league_reputation,
                 promised,
             ),
+            assessed_level,
         )
         .expected_wage
     }

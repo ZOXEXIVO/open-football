@@ -35,12 +35,32 @@ impl SquadFit {
                 });
             if n == 0 { 0.5 } else { sum / n as f32 / 20.0 }
         };
-        Self::read(
+        let mut fit = Self::read(
             &TeamSkillAggregates::at_kickoff(own.main_squad.iter()),
             &TeamSkillAggregates::at_kickoff(opp.main_squad.iter()),
             pace(own, PlayerFieldPositionGroup::Defender)
                 - pace(opp, PlayerFieldPositionGroup::Forward),
-        )
+        );
+        // Even when both teams are short of legs, repeated pressing runs
+        // cost more than an ageing or tired eleven may be able to sustain.
+        let legs = own
+            .main_squad
+            .iter()
+            .filter(|p| !p.tactical_position.current_position.is_goalkeeper())
+            .map(|p| (p.skills.physical.stamina, p.player_attributes.condition));
+        fit.press -= Self::press_shortfall(legs);
+        fit
+    }
+
+    fn press_shortfall(legs: impl Iterator<Item = (f32, i16)>) -> f32 {
+        let (sum, n) = legs.fold((0.0, 0_u16), |(sum, n), (stamina, condition)| {
+            let ready = (f32::from(condition) / 9000.0).clamp(0.0, 1.0);
+            (sum + (stamina / 13.0).clamp(0.0, 1.0) * ready, n + 1)
+        });
+        if n == 0 {
+            return 0.0;
+        }
+        0.16 * (1.0 - sum / f32::from(n))
     }
 
     pub fn read(own: &TeamSkillAggregates, opp: &TeamSkillAggregates, back_line_pace: f32) -> Self {
@@ -239,6 +259,22 @@ mod tests {
         assert!(underdog.block_height < favourite.block_height);
         assert!(underdog.compactness > favourite.compactness);
         assert!(underdog.commitment < favourite.commitment);
+    }
+
+    #[test]
+    fn a_pressing_coach_protects_tired_legs_without_changing_his_preferences() {
+        let card = coach("block=0.8/press=0.9");
+        let demands = |stamina, condition| {
+            let fit = SquadFit {
+                press: -SquadFit::press_shortfall([(stamina, condition); 10].into_iter()),
+                ..Default::default()
+            };
+            GamePlan::for_kickoff(&card, 0.0, &fit)
+        };
+        let ageing = demands(8.0, 7000);
+        let fresh = demands(15.0, 9500);
+        assert!(ageing.press < fresh.press);
+        assert_eq!(card.preference.press, 0.9);
     }
 
     #[test]

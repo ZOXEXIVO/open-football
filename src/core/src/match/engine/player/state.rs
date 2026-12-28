@@ -50,6 +50,15 @@ pub enum PlayerState {
 }
 
 impl PlayerState {
+    pub(crate) fn is_intercepting(self) -> bool {
+        matches!(
+            self,
+            Self::Defender(DefenderState::Intercepting)
+                | Self::Midfielder(MidfielderState::Intercepting)
+                | Self::Forward(ForwardState::Intercepting)
+        )
+    }
+
     /// Closing a man down or going in on him — what makes a carry past him
     /// a take-on rather than a run past somebody who was standing there.
     pub fn is_challenging(&self) -> bool {
@@ -621,7 +630,7 @@ impl PlayerMatchState {
             player.in_state_time += 1;
         }
 
-        Self::apply_split_step(player, player_position_group, tick_context);
+        Self::apply_split_step(player, player_position_group, context, tick_context);
 
         if state_change_result.velocity.is_some() || player.keeper_motion.is_some() {
             let velocity = state_change_result.velocity.unwrap_or_default();
@@ -989,6 +998,7 @@ impl PlayerMatchState {
     fn apply_split_step(
         player: &mut MatchPlayer,
         player_position_group: PlayerFieldPositionGroup,
+        context: &MatchContext,
         tick_context: &GameTickContext,
     ) {
         // The split-step. Applied here beside the leap rather than inside
@@ -999,14 +1009,19 @@ impl PlayerMatchState {
         // left alone. See `KeeperSplitStep`.
         // …and how set he was for it, latched as it is struck whether or not
         // he could hop: a keeper caught in the air is not set either.
-        if player_position_group == PlayerFieldPositionGroup::Goalkeeper
-            && KeeperSplitStep::in_strike_window(player, tick_context)
+        if player_position_group != PlayerFieldPositionGroup::Goalkeeper
+            || !KeeperSplitStep::in_strike_window(player, tick_context)
         {
-            player.on_strike_seen();
+            return;
         }
-        if player_position_group == PlayerFieldPositionGroup::Goalkeeper
-            && let Some(apex) = KeeperSplitStep::apex(player, tick_context)
-        {
+        player.on_strike_seen();
+        let ctx = StateProcessingContext {
+            player,
+            context,
+            tick_context,
+            in_state_time: player.in_state_time,
+        };
+        if let Some(apex) = KeeperSplitStep::apex(&ctx) {
             #[cfg(feature = "match-logs")]
             KeeperActionDiag::note(16);
             player.hop(apex);

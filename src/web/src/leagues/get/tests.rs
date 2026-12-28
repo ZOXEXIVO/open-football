@@ -597,3 +597,22 @@ fn the_match_marker_has_a_label_in_every_language() {
         }
     }
 }
+
+#[test]
+fn conditional_places_and_closed_tables_are_distinct() {
+    use super::{StandingsZone, StandingsZones};
+    let mut places = StandingsZones {
+        continental: vec![],
+        promoted: 0,
+        promotion_race: 0,
+        survival_race: 0,
+        winner: None,
+        relegated: 0,
+    };
+    assert!((0..22).all(|i| places.zone(i, 22).is_none()));
+    places.promoted = 2;
+    places.promotion_race = 4;
+    assert!(matches!(places.zone(1, 22), Some(StandingsZone::Promotion)));
+    assert!(matches!(places.zone(5, 22), Some(StandingsZone::Playoff)));
+    assert!(places.zone(6, 22).is_none());
+}

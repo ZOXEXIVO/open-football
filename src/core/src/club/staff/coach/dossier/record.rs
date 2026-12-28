@@ -328,6 +328,8 @@ pub struct PlayerDossier {
     /// Matches of his I have watched, across every spell.
     pub matches_together: u16,
     pub first_met: EpochDay,
+    /// First senior debut handed to this player by this coach.
+    pub senior_debut: Option<EpochDay>,
     /// When the last spell closed. Meaningless while [`Self::open`].
     pub last_parted: EpochDay,
     pub age_at_parting: u8,
@@ -373,6 +375,7 @@ impl PlayerDossier {
             last_club: club_id,
             spells: 1,
             first_met: today,
+            senior_debut: None,
             last_parted: today,
             open: true,
             ..PlayerDossier::default()
@@ -438,6 +441,23 @@ impl PlayerDossier {
     #[inline]
     pub fn his_stance(&self) -> f32 {
         self.his_stance_pct as f32 / 100.0
+    }
+
+    /// What the player can recall about this coach's offer of a reunion.
+    /// Build it from events they shared. The coach's personal reading of
+    /// the relationship can differ from what the player actually wants.
+    pub(crate) fn reunion_stance(&self) -> f32 {
+        let feud = self
+            .scars
+            .contains(ScarFlags::POISONOUS | ScarFlags::I_FROZE_HIM_OUT);
+        let breakthrough = if self.senior_debut.is_some() && !feud {
+            0.45
+        } else {
+            0.0
+        };
+        let trust = f32::from(self.promises_kept) * 0.20 - f32::from(self.promises_broken) * 0.40;
+        let dispute = if feud { 0.6 } else { 0.0 };
+        (breakthrough + trust - dispute).clamp(-1.0, 1.0)
     }
 
     /// The most central role he ever held under this coach. `None` when the

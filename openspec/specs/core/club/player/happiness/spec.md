@@ -319,3 +319,71 @@ A player's response SHALL distinguish the club, the coach and the person who del
 
 - **WHEN** a grateful signing becomes established and renews on normal terms, then moves between squads
 - **THEN** the initial tolerance declines towards ordinary levels without a second rescue effect and the player can assert his current expectations
+
+### Requirement: The player distinguishes rest from losing his place
+
+The player's view of his current starting role SHALL use eligible competitive first-team decisions, with a recorded reason for each omission. Friendlies, enforced absence and documented planned rest SHALL leave the estimate unchanged. A tactical omission or a rival winning the place SHALL count even if explained. A credible prior explanation and subsequent follow-through SHALL temper the personal grievance. Repeated exclusions beyond the agreed rest SHALL count as selection decisions. Explanations SHALL NOT erase eligible fixtures from the minutes owed or change signed terms.
+
+The explanation SHALL distinguish poor form, tactical fit, a younger competitor, fitness protection, return from injury, agreed rest and suspension. Credible evidence of competition for a place SHALL allow different responses according to the player's outlook, including working to regain the place or seeking a move. Calendar days without fixtures SHALL NOT count as snubs.
+
+#### Scenario: A successor gives the player a fresh start
+
+- **WHEN** an excluded player requests a move solely because he lost his place and a new manager restores sustained meaningful starts
+- **THEN** the player can withdraw the request on the new evidence without rewriting his history with the previous coach
+
+#### Scenario: An established starter rests
+
+- **WHEN** a starter misses a friendly, sits out on medical advice and then rests for a previously agreed rotation
+- **THEN** his estimated starting role is unchanged and none of these decisions is treated as a tactical rejection
+- **AND** the eligible rotation still contributes to a promise measured over all available competitive games
+
+#### Scenario: A rival wins the shirt
+
+- **WHEN** two otherwise comparable regulars are repeatedly left out for tactical reasons and only one receives an honest explanation followed by the promised reassessment
+- **THEN** both register reduced standing and the explained decision causes less damage to trust, with the same measured playing shortfall
+
+### Requirement: Personal trust follows the coach who earned it
+
+Rapport, remembered assistance, disputes and testimony about a coach SHALL retain the identities of the people involved, the tenure and the underlying event. A player SHALL distinguish personal experience from a teammate's account and avoid counting the same incident twice. A change of manager SHALL preserve club goodwill and outstanding club obligations. Only relevant prior dealings or credible testimony about the incoming manager SHALL inform his initial personal standing.
+
+#### Scenario: A new manager inherits a broken relationship
+
+- **WHEN** a coach who repeatedly broke his word leaves and a successor with no history takes over
+- **THEN** the old coach retains responsibility, the club's obligation survives and the successor begins without that personal penalty
+- **AND** the successor can earn trust by agreeing and delivering a revised plan
+
+#### Scenario: A former teammate vouches for the coach
+
+- **WHEN** a teammate describes how the new manager protected him after mistakes and repeats the same story a week later
+- **THEN** the account can inform the listener's expectations once and leaves his personal history with that manager unchanged
+
+### Requirement: Each promised duty has its own test of delivery
+
+An agreed football pledge SHALL state the responsible speaker and club, applicable squad, duty, competition or rounds when relevant, eligible opportunities, measure and review period. Reviews SHALL use actual service in that duty and the applicable opportunity and sample rules. Absent or insufficient opportunities SHALL leave a verdict inconclusive. An agreed replacement SHALL preserve prior evidence and record when new terms take effect. A unilateral role change SHALL NOT cancel the original pledge.
+
+#### Scenario: A cup goalkeeper starts in the league
+
+- **WHEN** the declared deputy is promised the domestic cup through the semi-final, starts four league games and is passed over for all eligible ties with sufficient evidence to judge
+- **THEN** he has zero qualifying starts and the cup pledge is missed
+- **AND** starting the final cannot repair it
+
+#### Scenario: No eligible cup tie
+
+- **WHEN** the club is eliminated before the deputy is cleared to play
+- **THEN** his cup commitment is unobservable and causes no personal blame
+
+#### Scenario: Rotation, youth and tactical commitments
+
+- **WHEN** a prospect receives his agreed youth rotation minutes but remains in the youth squad through every promised senior audition and never plays the agreed tactical duty
+- **THEN** the rotation agreement is met and the separate promises of a senior trial and tactical duty are missed when their evidence thresholds are reached
+
+#### Scenario: A promise to consider the captaincy
+
+- **WHEN** a player is offered consideration for the next vacancy and the manager evaluates him fairly but appoints another leader
+- **THEN** the consideration is delivered and a separate promise of the appointment itself would remain unfulfilled
+
+#### Scenario: A loan and the armband
+
+- **WHEN** a club promises to seek a loan and separately promises captaincy, then actively pursues suitable borrowers and names someone else captain
+- **THEN** the agreed search can be delivered without a completed move and a loan listing gives no captaincy credit
+- **AND** an offer of vice-captaincy supersedes the original duty only if the player agrees

@@ -3,7 +3,7 @@
 
 use crate::r#match::engine::environment::MatchEnvironment;
 use crate::r#match::engine::referee::RefereeProfile;
-use crate::r#match::{CompetitionKind, FixtureContext};
+use crate::r#match::{CompetitionKind, FixtureContext, MatchRules};
 use crate::utils::random::engine::RandomEngine;
 use chrono::{NaiveDate, Utc};
 
@@ -48,7 +48,9 @@ impl MatchEngineConfig {
     /// fixture plays out the same whichever batch or worker carries it.
     pub fn for_fixture(fixture: &FixtureContext, match_recordings: bool) -> Self {
         MatchEngineConfig {
-            seed: RandomEngine::pinned_stream(fixture.seed),
+            seed: fixture
+                .execution_seed
+                .or_else(|| RandomEngine::pinned_stream(fixture.seed)),
             today: fixture.date,
             environment: MatchEnvironment::for_fixture(fixture),
             referee: RefereeProfile::draw(fixture.seed, RefereeProfile::default()),
@@ -56,6 +58,12 @@ impl MatchEngineConfig {
             is_knockout: fixture.knockout,
             match_recordings,
         }
+    }
+
+    pub fn rules(&self) -> MatchRules {
+        self.environment
+            .rules
+            .unwrap_or_else(|| MatchRules::resolve_default(self.competition))
     }
 
     pub fn is_friendly(&self) -> bool {

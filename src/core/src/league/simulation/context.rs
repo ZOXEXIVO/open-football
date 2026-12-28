@@ -1,6 +1,7 @@
 use crate::club::player::events::discipline::CompetitionFamily;
 use crate::club::staff::goalkeeping::KeeperSelectionBrief;
 use crate::club::team::ClubWeek;
+use crate::competitions::CompetitionId;
 use crate::league::{League, TableLine, TableStakes, TableStanding};
 use crate::r#match::squad::selection::model::{FixtureEligibility, MatchSelectionGameModel};
 use crate::r#match::squad::selection::observation::SelectionObservation;
@@ -14,6 +15,23 @@ impl League {
     /// places the continent has named.
     pub fn table_lines(&self) -> Vec<TableLine> {
         let mut lines = TableLine::of_league(&self.settings, self.table.rows.len());
+        if self.contested_promotions > 0 {
+            let automatic = self
+                .settings
+                .promotion_spots
+                .saturating_sub(self.contested_promotions);
+            lines.retain(|line| line.places_above != usize::from(self.settings.promotion_spots));
+            if automatic > 0 {
+                lines.push(TableLine::below(
+                    usize::from(automatic),
+                    TableLine::PROMOTION,
+                ));
+            }
+            lines.push(TableLine::below(
+                usize::from(automatic) + usize::from(self.playoff_entrants),
+                TableLine::PLAY_OFF,
+            ));
+        }
         lines.extend(self.continental_lines.iter().copied());
         lines
     }
@@ -54,6 +72,7 @@ impl League {
 /// that puts a club on a pitch builds its context here, so a club is read
 /// the same way in the league, the cup and on a continental night.
 pub(crate) struct MatchdaySide<'a> {
+    pub competition_id: Option<CompetitionId>,
     pub team: &'a Team,
     pub club: Option<&'a Club>,
     pub opponent: &'a Team,
@@ -97,6 +116,14 @@ impl MatchdaySide<'_> {
             week,
             room: None,
             eligibility: FixtureEligibility {
+                competition: self.competition_id,
+                domestic: self
+                    .club
+                    .filter(|club| {
+                        matches!(self.competition, SelectionCompetition::League)
+                            && club.teams.main_team_id() == Some(self.team.id)
+                    })
+                    .and_then(|club| club.domestic_squad.clone()),
                 continental: self.cup_slug.and_then(|(slug, _)| {
                     self.club?
                         .continental_squads

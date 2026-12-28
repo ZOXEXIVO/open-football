@@ -12,6 +12,7 @@ use crate::club::player::events::transfer_social::{
     TransferContinentalPath, TransferInterestSignal,
 };
 use crate::club::player::statistics::RecruitmentExperience;
+use crate::club::staff::perception::AbilityEstimator;
 use crate::club::team::squad::{SquadAssetClass, SquadAssetProtection, SquadEvidenceContext};
 use crate::transfers::Appraisal;
 use crate::transfers::MarketMap;
@@ -609,6 +610,7 @@ impl NegotiationPass {
         }
         let another_live = country.transfer_market.negotiations.values().any(|n| {
             n.id != neg_id
+                && n.after_loan.is_none()
                 && n.player_id == player_id
                 && n.status.is_active()
                 && matches!(
@@ -622,7 +624,9 @@ impl NegotiationPass {
         }
         if let Some(player) = CountryRoster::find_mut(country, player_id) {
             player.statuses.remove(PlayerStatusType::Bid);
-            player.statuses.remove(PlayerStatusType::Trn);
+            if player.pending_pre_contract().is_none() {
+                player.statuses.remove(PlayerStatusType::Trn);
+            }
         }
     }
 
@@ -1295,7 +1299,7 @@ impl NegotiationPass {
         }
         // The buyer's opening figure, stamped on the negotiation now if
         // nothing staged one — see [`Self::ensure_opening_salary`].
-        let offered_annual_wage = Self::ensure_opening_salary(country, neg_id, neg_data);
+        let offered_annual_wage = Self::ensure_opening_salary(country, neg_id, neg_data, date);
         let offer = Self::offer_view_for(
             country,
             neg_data,
@@ -1310,6 +1314,9 @@ impl NegotiationPass {
             && loan.expired(offer.available_from.unwrap_or(date))
         {
             return Self::expire_loan(country, neg_id, neg_data, date);
+        }
+        if !Self::cleared_for_terms(country, neg_id, date) {
+            return Self::withdraw_arrival(country, neg_id, neg_data);
         }
         // ε — his private disposition on THIS negotiation, drawn once and
         // re-derived identically on every round.
@@ -1709,6 +1716,7 @@ impl NegotiationPass {
         country: &mut Country,
         neg_id: u32,
         neg_data: &NegotiationData,
+        date: NaiveDate,
     ) -> Option<u32> {
         if let Some(wage) = neg_data.offered_annual_wage.filter(|w| *w > 0) {
             return Some(wage);
@@ -1721,7 +1729,7 @@ impl NegotiationPass {
             // contract.
             return None;
         }
-        let wage = (Self::buyer_level_wage(country, neg_data)? as f64).max(1.0) as u32;
+        let wage = (Self::buyer_level_wage(country, neg_data, date)? as f64).max(1.0) as u32;
         if let Some(negotiation) = country.transfer_market.negotiations.get_mut(&neg_id) {
             negotiation.open_salary_at(wage);
         }
@@ -1731,7 +1739,11 @@ impl NegotiationPass {
     /// [`BuyerLevelWage`] for the shirt the buyer is promising. `None`
     /// when the player is not reachable from this country — a cross-border
     /// deal, which always stages its wage at creation anyway.
-    fn buyer_level_wage(country: &Country, neg_data: &NegotiationData) -> Option<u32> {
+    fn buyer_level_wage(
+        country: &Country,
+        neg_data: &NegotiationData,
+        date: NaiveDate,
+    ) -> Option<u32> {
         let player = CountryRoster::find(country, neg_data.player_id)?;
         let promised = neg_data
             .personal_terms
@@ -1743,6 +1755,7 @@ impl NegotiationPass {
             neg_data.buying_rep,
             neg_data.buying_league_reputation,
             promised,
+            AbilityEstimator::level_on(player, date),
         ))
     }
 

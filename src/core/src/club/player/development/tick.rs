@@ -22,6 +22,16 @@ impl Player {
 
     /// A week passed — for every player, fit, injured or without a club.
     pub fn process_development(&mut self, now: NaiveDate) {
+        // This stamp follows the player through graduation, release, loan or
+        // signing. The receiving squad may run its own weekly system today.
+        if self
+            .development
+            .last_week
+            .is_some_and(|last| last >= now || last.iso_week() == now.iso_week())
+        {
+            return;
+        }
+        self.development.last_week = Some(now);
         self.draw_blueprint(now);
         self.development.ledger.roll(now);
         let age = DateUtils::age_in_years(self.birth_date, now);

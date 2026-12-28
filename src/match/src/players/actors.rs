@@ -8,7 +8,7 @@ use crate::players::body::BodyParts;
 use crate::players::body::skeleton::still;
 #[cfg(test)]
 use crate::players::body::skeleton::tossing;
-use crate::players::body::{Carriage, Gait, Grain, Hold, Joint, Physique, Posture};
+use crate::players::body::{Carriage, Dribble, Gait, Grain, Hold, Joint, Physique, Posture};
 use crate::players::kit::Complexion;
 use crate::recording::keeper::{Intent, KeeperFrame, Kind, Outcome};
 use crate::recording::loader::Recording;
@@ -17,6 +17,7 @@ use crate::recording::replay::{MatchEvent, ReplayTracks, Track};
 use crate::render::transform::Transform;
 use crate::scene::field::Field;
 use aerial::Jump;
+use duel::Contest;
 use footing::Plant;
 use gesture::Idle;
 #[cfg(test)]
@@ -42,12 +43,12 @@ use std::iter::repeat_n;
 use std::mem::take;
 #[cfg(test)]
 use std::path::Path;
-use strike::Claims;
+use strike::{Claims, Restart};
 
 /// A player on the pitch: the root of one footballer's rig, carrying where they
 /// are, which way they are facing and where they have got to in their stride.
 /// The name plate that tracks them is drawn as a UI node (see [`PlayerLabel`]).
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PlayerActor {
     pub id: u32,
     #[cfg(test)]
@@ -253,6 +254,11 @@ pub struct PlayerActor {
     set: f32,
     /// Outfielder within playing distance of the ball.
     ready: f32,
+    /// Gathered from the entire cast before any player's pose advances.
+    opponent: Option<Vec3>,
+    supporting: bool,
+    contest: Contest,
+    restart: Option<Restart>,
     /// **How besieged his own goal is, 0..1** — the nearest of the ball and
     /// an opposing player, eased over [`Actors::SET_RANGE`] measured from
     /// the middle of the goal he is defending.
@@ -436,19 +442,12 @@ pub struct PlayerActor {
     /// up. See [`Self::hear`].
     heard: Attitude,
     heard_for: f32,
-    /// What his hands are doing with nothing else to do, as drawn: the
-    /// target [`Self::gesturing`] names, carried through a spring.
+    /// Smoothed signals to teammates and resting gestures.
     gesture: Idle,
     gesture_rate: Idle,
 }
 
-/// **What kind of standing about a footballer is doing**, as far as his
-/// hands and his weight are concerned — read off the recorded state name.
-///
-/// Measured over a recording an outfielder is still for a tenth of a match,
-/// and the states he is still IN split cleanly: three quarters of it is
-/// `Resting`, the rest is holding a line, guarding a man or calling for a
-/// ball. Those are three different men to look at, and the rig drew one.
+/// A sustained state in the replay shapes posture and signals to teammates.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum Attitude {
     /// Nothing the recording names, or a state that is about moving.
@@ -473,7 +472,8 @@ impl Attitude {
                 | "Intercepting",
             ) => Attitude::Alert,
             Some(
-                "Supporting Attack" | "Creating Space" | "Running In Behind" | "Cross Receiving",
+                "Supporting Attack" | "Creating Space" | "Running In Behind" | "Cross Receiving"
+                | "Overlapping" | "Holding Width",
             ) => Attitude::Calling,
             _ => Attitude::Neutral,
         }
@@ -635,7 +635,12 @@ impl BallState {
                 self.lead_offset = if playback.seeked || self.lead < 1e-3 {
                     offset
                 } else {
-                    was + (offset - was) * BallSpin::approach(Actors::LEAD_SETTLE, delta)
+                    // Settle a change of possession gently. Once in control,
+                    // let the ball keep up with the boot's shorter touch.
+                    let settled = Actors::ease((self.lead - 0.6) / 0.38)
+                        * Actors::ease((0.55 - offset.distance(was)) / 0.40);
+                    let time = Actors::LEAD_SETTLE * (1. - 0.79 * settled);
+                    was + (offset - was) * BallSpin::approach(time, delta)
                 };
                 self.led_by = Some(by);
                 1.0
@@ -1303,18 +1308,6 @@ impl Actors {
     const AT_HIS_FEET: f32 = 1.15;
     /// Ball speed above which nobody is dribbling it — it has been played.
     const LOOSE: f32 = 9.0;
-    /// **Where a ball at his feet is drawn**: metres ahead of his centre at a
-    /// standstill and per unit of pace, and how far out beside his stronger
-    /// foot. At a run the ball sits half a metre in front of him, which is
-    /// where a footballer keeps one.
-    const CARRY_AHEAD: (f32, f32) = (0.30, 0.25);
-    const CARRY_BESIDE: f32 = 0.10;
-    /// …and how far each touch sends it on ahead of him at a run, in metres.
-    /// A dribble is not a ball on a string: the boot pushes it, it runs on
-    /// faster than he does, and he catches it up over the stride. Peaks
-    /// with the feet together and is back to the boot as one comes forward,
-    /// which is the touch.
-    const CARRY_PUSH: f32 = 0.30;
     /// Seconds of match time the lead takes to come on and to let go —
     /// the cradle's own pair, and for the same reason: he plays it away
     /// faster than he takes it in.
@@ -1382,7 +1375,9 @@ impl Actors {
     /// smoothed — see [`PlayerActor::tread`]. Two or three sample intervals:
     /// long enough to bridge the recorder's quantisation, short enough that
     /// the feet still answer a change of pace inside a step.
-    const CADENCE_RESPONSE: f32 = 0.08;
+    const CADENCE_RESPONSE: f32 = 0.06;
+    // Keep the longer support through a keeper's shuffle and release.
+    const KEEPER_CADENCE_RESPONSE: f32 = 0.08;
     /// **How far a man has to move before his legs are told about it**, in
     /// metres — the radius of the leash the stride is measured from. See
     /// [`PlayerActor::gain_ground`].
@@ -1513,10 +1508,8 @@ impl Actors {
     /// angle and his legs go with him whatever his pace; past the second
     /// (83°) he is genuinely across himself and the pace decides.
     const SQUARE_ON: (f32, f32) = (0.50, 1.45);
-    /// Inside this range, in metres, he is watching the ball and nothing
-    /// else; past `SCANNING` he is looking around him instead. The two
-    /// leave a wide cross-over so a player drifting in and out of the play
-    /// does not snap between the two.
+    /// Between brief glances at a marker or a run, the default gaze shifts
+    /// from tracking the ball to scanning the field across this range in metres.
     const WATCHING: f32 = 18.0;
     const SCANNING: f32 = 42.0;
     /// How far off his own facing that sweep carries his head, in radians.
@@ -2173,7 +2166,14 @@ impl Actors {
             };
             let there = Field::to_world(x, y, z);
             let range = (there - contact.at).with_y(0.).length();
-            if range >= Self::STRIKE_REACH {
+            // The softer inferred touch needs a player within heading reach.
+            let reach = if contact.kind == Strike::Head && contact.velocity.length() < Self::TOUCHED
+            {
+                0.75
+            } else {
+                Self::STRIKE_REACH
+            };
+            if range >= reach {
                 return;
             }
             let above = if contact.kind == Strike::Head {
@@ -2230,9 +2230,10 @@ impl Actors {
                 || frame
                     .contact
                     .is_some_and(|(t, _)| (frame.time - t as f64).abs() <= 60.);
-            if let Some(since) = frame.held {
-                let at = actor.held_centre(frame, since, ball);
-                cast.holder = Some((actor.id, at, 0.0));
+            if frame.held.is_some() {
+                // Place it in the current pose once the keeper has rolled
+                // and planted. Keep the recorded ball for contact and release.
+                cast.holder = Some((actor.id, ball, 0.0));
             }
             return;
         }
@@ -2789,9 +2790,29 @@ impl Actors {
     /// of the player and the amplitude now follows it — before, a long-strided
     /// man took long steps with the same short leg swing as everybody else.
     pub(crate) fn stride_of(id: u32, speed: f32, course: Vec2) -> (f32, f32) {
+        // A slow adjustment takes small steps. A full walking stride at
+        // half a metre per second leaves the recovering leg hanging.
+        let walk = 0.31 + 0.28 * speed;
+        let run = Self::running_step(speed);
+        let step = walk + (run - walk) * Self::ease((speed - 1.1) / 1.45);
+        // Most tracking runs sit between a walk and a sprint. At 2 m/s
+        // a full 93 cm step leaves the recovering boot up for nearly half
+        // a second. Take compact steps through the jog, opening out again
+        // on a break. Shuffles and retreats already shorten their steps.
+        let jog = Self::ease((speed - 0.8) / 1.1)
+            * (1. - Self::ease((speed - 2.7) / 1.9))
+            * course.y.max(0.);
+        let step = step + (0.32 + 0.20 * speed - step) * jog;
+        Self::fit_stride(id, speed, course, step)
+    }
+
+    fn running_step(speed: f32) -> f32 {
         let flight = 0.10 * Self::ease((speed - 3.) / 3.);
-        let running = ((Self::STRIDE.0 + Self::STRIDE.1 * speed + flight) * Complexion::stride(id))
-            .clamp(Self::STRIDE.0 * 0.8, Self::STRIDE.2 * 1.2);
+        Self::STRIDE.0 + Self::STRIDE.1 * speed + flight
+    }
+
+    fn fit_stride(id: u32, speed: f32, course: Vec2, step: f32) -> (f32, f32) {
+        let running = (step * Complexion::stride(id)).min(Self::STRIDE.2 * 1.2);
         // Nobody takes running strides across himself — see
         // [`Joint::shortening`], which the pose reads too so the two ends
         // cannot disagree about how big a step this is.
@@ -3261,6 +3282,8 @@ impl Actors {
                 });
         let observed = if teleported { actor.speed } else { observed };
         let reset = playback.seeked || teleported || appeared;
+        // Locomotion rebuilds the gait while placing the feet.
+        let previous_focus = actor.pose.save_focus.filter(|_| !reset);
         if reset {
             actor.reset_locomotion(position);
         }
@@ -3289,6 +3312,8 @@ impl Actors {
         let track = tracks
             .as_ref()
             .and_then(|tracks| tracks.players.get(&actor.id));
+        actor.read_contest(context, position, bounds, reset);
+        actor.restart = Restart::read(actor, context, bounds);
         actor.advance_locomotion(
             transform,
             Motion {
@@ -3316,11 +3341,7 @@ impl Actors {
         Self::animate_react(context, actor, position, gathering, heedless);
         Self::animate_save(context, actor, position, heedless);
         Self::animate_carry(context, actor, landed);
-        actor.recorded_response();
-        actor.pose = actor.gait();
-        actor.reach_ball(transform, ball);
-        actor.posture = Posture::of(&actor.pose);
-        actor.plant_feet(transform, 0.0, false);
+        actor.finish_pose(transform, context, previous_focus);
     }
 
     fn animate_strike(
@@ -3672,7 +3693,7 @@ impl Actors {
         // how tired the running he has just done has left him.
         actor.settle_dive(landed, match_delta, playback.seeked);
         actor.tire(match_delta, playback.seeked);
-        actor.settle_gesture(match_delta, playback.seeked);
+        actor.settle_gesture(match_delta, playback.seeked, ball);
     }
 
     /// **He is standing beyond the touchline waiting to come on.**
@@ -3760,25 +3781,16 @@ impl Actors {
             match Vec3::new(to_ball.x, 0.0, to_ball.z).try_normalize() {
                 Some(bearing) => {
                     let angle = bearing.x.atan2(bearing.z);
-                    let at_the_ball = (((angle - actor.heading + PI).rem_euclid(TAU)) - PI)
-                        .clamp(-Self::NECK, Self::NECK);
-                    // **He does not stare at it from sixty metres.**
-                    //
-                    // Every head on the pitch was welded to the ball at
-                    // every range, so twenty-two necks swivelled in
-                    // perfect unison all match — which is a large part
-                    // of what reads as mechanical, and it is worst
-                    // exactly where most of the players are: away from
-                    // the play, where a real footballer is looking
-                    // around him. Past `SCANNING` the look crosses over
-                    // to a slow sweep on his own idle clock, so the men
-                    // off the ball are each doing something slightly
-                    // different and the ones near it are still locked on.
+                    let angle = (angle - actor.heading + PI).rem_euclid(TAU) - PI;
                     let watching = (1.0
                         - (range - Self::WATCHING) / (Self::SCANNING - Self::WATCHING))
                         .clamp(0.0, 1.0);
-                    let scan = (actor.idle * 0.5).sin() * Self::SCAN_SWEEP;
-                    at_the_ball * watching + scan * (1.0 - watching)
+                    if actor.is_goalkeeper {
+                        let scan = (actor.idle * 0.5).sin() * Self::SCAN_SWEEP;
+                        angle.clamp(-Self::NECK, Self::NECK) * watching + scan * (1. - watching)
+                    } else {
+                        actor.survey(ball, position, range, angle, watching)
+                    }
                 }
                 None => 0.0,
             }
@@ -3994,9 +4006,21 @@ impl Actors {
                 _ => watching,
             }
         } else if ball.on_pitch && !unwatched && !Self::off_the_pitch(position) {
-            // A man off the pitch is not keeping the play in view: the one
-            // coming off walks to the dugout, and faces his walk.
-            Self::between(actor, ball.position - position, Self::going(actor, step))
+            let to_ball = ball.position - position;
+            let going = Self::going(actor, step);
+            // Inside the stance the ball's recorded bearing is often a
+            // rounding error behind the carrier. Keep the line of travel.
+            if let Some(restart) = actor.restart {
+                restart.direction
+            } else if actor.carrying > 0.25 && to_ball.length_squared() < 0.32 * 0.32 {
+                if actor.speed > Self::MOVING {
+                    going
+                } else {
+                    Vec3::ZERO
+                }
+            } else {
+                Self::between(actor, to_ball, going)
+            }
         } else if actor.speed > Self::MOVING {
             Self::going(actor, step)
         } else {
@@ -4093,112 +4117,43 @@ impl Actors {
 }
 
 impl PlayerActor {
+    fn finish_pose(
+        &mut self,
+        root: &Transform,
+        context: &Animate<'_>,
+        previous_focus: Option<Quat>,
+    ) {
+        self.recorded_response();
+        self.pose = self.gait();
+        self.reach_ball(root, context);
+        self.posture = Posture::of(&self.pose);
+        if self.recorded.is_some() {
+            self.pose.save_focus = Physique::watch_save(
+                &self.pose,
+                &self.posture,
+                self.save_target(root, context.ball),
+                previous_focus,
+                context.match_delta,
+            );
+        }
+        self.plant_feet(root, 0.0, false);
+    }
+
     fn new(id: u32, is_goalkeeper: bool, is_home: bool) -> Self {
-        PlayerActor {
+        // Offset breathing and the first stride so teammates don't move in sync.
+        let phase = Complexion::carriage(id) * PI;
+        Self {
             id,
-            #[cfg(test)]
-            reset_phase: None,
             is_goalkeeper,
             initial_keeper: is_goalkeeper,
-            recorded: None,
             is_home,
-            despair: 0.0,
-            elation: 0.0,
-            carry: 0.0,
-            kick: None,
-            strike_clock: 0.0,
-            accelerating: 0.0,
-            drive: 0.0,
-            drive_rate: 0.0,
-            arm_balance: Vec2::ZERO,
-            arm_balance_rate: Vec2::ZERO,
-            carrying: 0.0,
-            dive: 0.0,
-            stretch: 0.0,
-            bounce: false,
-            hop: 0.0,
-            land: 0.0,
-            air: 0.0,
-            down: 0.0,
-            climb: 0.0,
-            flat: 0.0,
-            previous_height: 0.0,
-            vertical_speed: 0.0,
             jump_foot: Complexion::footedness(id),
-            takeoff: None,
             side: Complexion::footedness(id),
-            turned: 0.0,
-            stretch_rate: 0.0,
-            dive_rate: 0.0,
-            thud: 0.0,
-            thud_rate: 0.0,
-            push: 0.0,
-            push_rate: 0.0,
-            lead_drawn: 0.0,
-            lead_rate: 0.0,
-            goal_since: None,
-            save_time: None,
-            tip: Vec2::ZERO,
-            flight: Vec3::ZERO,
-            declared: KeeperFlight::Unknown,
-            height: 0.0,
-            look_pitch: 0.0,
-            set: 0.0,
-            ready: 0.0,
-            besieged: 0.0,
-            previous: None,
-            heading: 0.0,
-            // Start everyone at a different point in the run cycle. The
-            // phase advances with ground covered, so two players moving at
-            // the same speed from the same start stay in step for the whole
-            // match — which is why the squad used to move as one organism.
-            phase: Complexion::carriage(id) * PI,
-            speed: 0.0,
-            travel: Vec3::ZERO,
-            strike: None,
-            // Offset so twenty-two players are not all breathing in unison,
-            // which would be its own kind of robot.
-            idle: Complexion::carriage(id) * PI,
-            turn: 0.0,
-            turn_rate: 0.0,
-            steering: Turn::default(),
-            look: 0.0,
+            phase,
+            idle: phase,
             course: Vec2::Y,
-            open: 0.0,
-            open_rate: 0.0,
             underfoot: Vec2::Y,
-            carry_ground: 0.0,
-            arrival: None,
-            reaction: 0.0,
-            aim: Vec2::ZERO,
-            parry: 0.0,
-            punching: false,
-            getting_up: false,
-            punch: 0.0,
-            at_attention: None,
-            clock: 0.0,
-            jitter: Vec2::ZERO,
-            steps: 0,
-            tread: 0.0,
-            tread_vec: Vec3::ZERO,
-            leash: None,
-            pose: Gait::resting(),
-            posture: Posture::of(&Gait::resting()),
-            plants: [None; 2],
-            stance: 0.0,
-            still: 0.0,
-            pivot: 0.0,
-            brace: 0.0,
-            brace_rate: 0.0,
-            jump: Jump::default(),
-            look_rate: 0.0,
-            look_pitch_rate: 0.0,
-            effort: 0.0,
-            attitude: Attitude::Neutral,
-            heard: Attitude::Neutral,
-            heard_for: 0.0,
-            gesture: Idle::default(),
-            gesture_rate: Idle::default(),
+            ..Self::default()
         }
     }
 
@@ -4315,10 +4270,15 @@ impl PlayerActor {
     /// `observed` is the ground he covered this frame as a VELOCITY, flat
     /// and in world space — a vector, for the reason [`Self::tread`] gives.
     fn gather_pace(&mut self, observed: Vec3, pace: f32, match_delta: f32, seeked: bool) {
+        let response = if self.is_goalkeeper {
+            Actors::KEEPER_CADENCE_RESPONSE
+        } else {
+            Actors::CADENCE_RESPONSE
+        };
         let settle = if seeked {
             1.0
         } else {
-            1.0 - (-match_delta / Actors::CADENCE_RESPONSE).exp()
+            1.0 - (-match_delta / response).exp()
         };
         let was_stepping = self.tread >= Actors::STEPPING;
         self.tread_vec += (observed - self.tread_vec) * settle;
@@ -4423,7 +4383,7 @@ impl PlayerActor {
     fn take_steps(&mut self, match_delta: f32, yaw: f32, seeked: bool) {
         Actors::BRACE_SPRING.settle(&mut self.brace, &mut self.brace_rate, 0.0, match_delta);
         self.balance_arms(match_delta, seeked);
-        let (stride, carry_ground) = Actors::stride_of(self.id, self.speed, self.underfoot);
+        let (stride, carry_ground) = self.stride();
         let was = (self.phase / PI) as u32;
         let mut advance = self.tread * match_delta * PI / stride;
         let stopped = 1.0 - Actors::ease(self.tread / Actors::STEPPING);
@@ -4493,6 +4453,17 @@ impl PlayerActor {
             1.0 - (-match_delta / Actors::JITTER_RESPONSE).exp()
         };
         self.jitter += (wanted - self.jitter) * ease;
+    }
+
+    fn stride(&self) -> (f32, f32) {
+        // The keeper already takes short steps through the lateral gait.
+        // Keep that support rhythm through the transition to distribution.
+        if self.is_goalkeeper {
+            let step = Actors::running_step(self.speed);
+            Actors::fit_stride(self.id, self.speed, self.underfoot, step)
+        } else {
+            Actors::stride_of(self.id, self.speed, self.underfoot)
+        }
     }
 
     fn balance_arms(&mut self, delta: f32, seeked: bool) {
@@ -4641,10 +4612,11 @@ impl PlayerActor {
     /// …off a gait already worked for this frame.
     fn lift_in(&self, gait: Gait) -> f32 {
         let (pitch, roll) = self.topple();
-        let settled = Physique::HIP - Carriage::SETTLE * Carriage::tilt(pitch, roll);
+        let tilt = Carriage::tilt(pitch, roll);
+        let settled = Physique::HIP - Carriage::SETTLE * tilt;
         let standing = settled + (Physique::HIP - settled) * self.rising();
         let hips = standing + (Carriage::KNEELING - standing) * gait.kneeling();
-        let lift = self.height + hips - settled;
+        let lift = self.height + hips - settled + gait.dive_reach.hip_lift(tilt, self.height);
         if self.dive <= 1e-3 {
             if self.recorded.is_some() {
                 let legs = Physique::legs(&gait, &Posture::of(&gait));
@@ -5130,18 +5102,11 @@ impl PlayerActor {
         (at.x.signum(), at)
     }
 
-    /// **Where a ball at his feet is drawn**, in his own frame: ahead of
-    /// him, beside his stronger foot, and further ahead the faster he goes
-    /// — pushed on by each touch and caught up over the stride. See
-    /// [`Actors::CARRY_AHEAD`] and [`Actors::CARRY_PUSH`].
+    /// Use the same foot and phase as the boot target, in the open hip frame.
     fn ball_at_his_feet(&self) -> Vec3 {
         let run = (self.speed / Actors::SPRINT).clamp(0.0, 1.0);
-        let pushed = 0.5 + 0.5 * (2.0 * self.phase).cos();
-        Vec3::new(
-            Complexion::footedness(self.id) * Actors::CARRY_BESIDE,
-            0.0,
-            Actors::CARRY_AHEAD.0 + Actors::CARRY_AHEAD.1 * run + Actors::CARRY_PUSH * run * pushed,
-        )
+        let touch = Dribble::new(Complexion::footedness(self.id), self.pose.duel, run);
+        Quat::from_rotation_y(self.open) * touch.ball(self.phase, self.pose.duel, run)
     }
 
     /// How far the whole figure has gone over, as the pitch and roll the
@@ -5367,7 +5332,10 @@ impl PlayerActor {
                 // however far the shuffle underneath the hop carried him.
                 * (1.0 - self.hop);
         gait.phase = self.phase;
-        gait.cadence = self.tread * PI / Actors::stride_of(self.id, self.speed, self.underfoot).0;
+        // Use the sustained pace for arm inertia. The feet count actual
+        // travel, but a change in one sample must not snap the elbows
+        // between two different phase lags.
+        gait.cadence = self.speed * PI / self.stride().0;
         gait.arm_balance = self.arm_balance * afoot;
         gait.signature = Complexion::carriage(self.id);
         gait.idle = self.idle;
@@ -5397,6 +5365,7 @@ impl PlayerActor {
         // which limb that is, is the two amplitudes below.
         gait.swing = self.kick.map_or(0.0, |kick| kick.swing);
         gait.foot = self.kick.map_or(0.0, |kick| kick.foot);
+        gait.touch_blend = self.kick.map_or(0., |kick| kick.blend) * (1. - off_his_feet);
         gait.spring = Complexion::spring(self.id);
         // The three that used to be `signature` too — see
         // [`Gait::elbows`]. Read here rather than at the joint because
@@ -5414,9 +5383,7 @@ impl PlayerActor {
             } else {
                 (kick.origin.y - self.height).clamp(0., Actors::HEADED)
             };
-            gait.power = kick.power.max(0.35).max(Actors::ease(elevation / 0.6))
-                * kick.blend
-                * (1. - off_his_feet);
+            gait.power = kick.power.max(0.35).max(Actors::ease(elevation / 0.6)) * gait.touch_blend;
             gait.volley = ((elevation - 0.1) / 0.95).clamp(0., 1.32);
         }
         // A keeper rolling the ball out and one hurling it to the halfway
@@ -5438,8 +5405,7 @@ impl PlayerActor {
         gait.throw_in = tossing.map_or(0.0, |kick| kick.blend);
         // A ball rolled to him and one fired at him are both taken; the
         // softest still has to read as a foot going to it.
-        gait.trap =
-            trapping.map_or(0.0, |kick| kick.power.max(0.5) * kick.blend) * (1.0 - off_his_feet);
+        gait.trap = trapping.map_or(0., |kick| kick.power.max(0.5)) * gait.touch_blend;
         gait.trap_at = trapping.map_or(Vec2::ZERO, |kick| kick.at);
         gait.drive = self.drive;
         // Nobody dribbles the ball off his feet, and nobody dribbles it
@@ -5469,7 +5435,7 @@ impl PlayerActor {
             * afoot
             * (1. - gait.set)
             * (1. - Actors::ease(self.speed / 2.5))
-            * (1. - gait.power.max(gait.trap));
+            * (1. - Joint::support_load(&gait));
         // Both arms go out for the dive and for the leap — but not once
         // the ball is settled in his gloves, where the cradle takes them
         // back in, and not once he is down. A man off the ground is
@@ -5543,7 +5509,10 @@ impl PlayerActor {
         // and a keeper who landed on his FEET from a leap, whom the ground
         // never had, walks off on the frame he lands instead of gliding
         // for the best part of a second.
-        let off_his_feet = extended.max(grounded);
+        // A diving keeper is still off his feet as the reach gives way
+        // to the landing. Letting the stride back in between the two
+        // drives the lower knee through the grass and lifts the hips.
+        let off_his_feet = extended.max(grounded).max(self.dive * self.flat);
         // A boot, a head, a keeper's throw and a throw-in are one swing routed
         // to four different sets of limbs, so they are four amplitudes off one
         // phase. At most one of them is ever non-zero.
@@ -5616,6 +5585,12 @@ impl PlayerActor {
         // the reaction by walking into his own net for the ball, and
         // the cradle has to win from the moment he picks it up.
         gait.block = self.body_block().unwrap_or_default();
+        gait.lunge = self.standing_reach();
+        gait.duel = self.contest.pose(self, afoot);
+        gait.setup = self.restart.map_or(0., |r| r.load * gait.ready);
+        if gait.carrying > 0. {
+            gait.dribble = Dribble::new(Complexion::footedness(self.id), gait.duel, gait.run);
+        }
         gait.despair = taking;
         // The celebration, by contrast, is mostly done at a sprint, so
         // it deliberately survives the run — a man wheeling away with
@@ -5723,6 +5698,7 @@ impl PlayerActor {
 }
 
 mod aerial;
+mod duel;
 mod footing;
 mod gesture;
 #[cfg(test)]
@@ -9175,7 +9151,7 @@ pub(crate) mod replayed {
             actor.take_steps(frame, yawed, false);
             actor.settle_dive(landed, frame, false);
             actor.tire(frame, false);
-            actor.settle_gesture(frame, false);
+            actor.settle_gesture(frame, false, &BallState::default());
             Some(forward)
         }
     }

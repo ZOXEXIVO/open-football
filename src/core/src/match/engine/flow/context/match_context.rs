@@ -21,6 +21,7 @@ use crate::r#match::engine::officiating::management::{
 use crate::r#match::engine::player::events::players::{FoulSeverity, FoulSource};
 use crate::r#match::engine::psychology::{PressureMoment, Psychology, PsychologyState};
 use crate::r#match::engine::referee::RefereeProfile;
+use crate::r#match::engine::result::Participation;
 use crate::r#match::engine::result::{
     ChanceDetail, MatchTally, PenaltyShootoutKick, PlayerMatchEndStats, PlayerMatchPhysicalSnapshot,
 };
@@ -68,6 +69,7 @@ pub struct MatchContext {
     pub total_match_time: u64,
 
     pub substitutions: Vec<SubstitutionRecord>,
+    pub participation: Participation,
     pub max_substitutions_per_team: usize,
     /// Per-stoppage cap. The substitutions pass runs every 5–15 in-match
     /// minutes and is allowed to make at most this many subs per call.
@@ -468,6 +470,7 @@ impl MatchContext {
             logging_enabled: false,
             total_match_time: 0,
             substitutions: Vec::new(),
+            participation: Participation::kickoff(field),
             // Total substitution budget is sourced from the competition
             // rule set. Friendlies pass `usize::MAX` to waive the cap.
             // Knockout ties may add one more on entering ET — the
@@ -475,7 +478,7 @@ impl MatchContext {
             max_substitutions_per_team: rules.max_substitutions_per_team,
             max_substitutions_per_pass: rules.max_substitutions_per_pass,
             allow_extra_time_extra_sub: rules.allow_extra_time_extra_sub,
-            substitution_windows: SubstitutionWindows::default(),
+            substitution_windows: SubstitutionWindows::new(rules.max_windows),
             additional_time_ms: 0,
             period_stoppage_time_ms: 0,
             stoppage_credit_ms: 0.0,
@@ -562,7 +565,7 @@ impl MatchContext {
             score,
             config.is_friendly(),
             config.is_knockout,
-            MatchRules::resolve_default(config.competition),
+            config.rules(),
         );
         ctx.rng = match config.seed {
             Some(s) => MatchRng::from_seed(s),
@@ -570,6 +573,12 @@ impl MatchContext {
         };
         ctx.today = config.today;
         ctx.environment = config.environment;
+        if let Some(tie) = ctx.environment.tie {
+            let (home, away) = tie
+                .prior(field.home_team_id, field.away_team_id)
+                .expect("first leg must involve the playing sides");
+            ctx.environment.first_leg_lead = i16::from(home) - i16::from(away);
+        }
         ctx.environment.clamp_inputs();
         ctx.conditions = ctx.environment.modifiers();
         ctx.referee = config.referee;
@@ -788,10 +797,11 @@ impl MatchContext {
             self.score.home_team.get() as i32,
             self.score.away_team.get() as i32,
         );
+        let lead = home - away + i32::from(self.environment.first_leg_lead);
         if team_id == self.field_home_team_id {
-            home - away
+            lead
         } else {
-            away - home
+            -lead
         }
     }
 

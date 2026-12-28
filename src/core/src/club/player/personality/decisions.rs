@@ -1,6 +1,7 @@
 use crate::club::player::model::coaching::CoachingPlan;
 use crate::club::player::model::pledge::RecruitmentPledge;
 use crate::club::player::model::settlement::AssuranceOutcome;
+use crate::club::team::squad_life::MentoringPeriod;
 use crate::shared::AppendLog;
 use crate::transfers::deal::pitch::PitchReply;
 use crate::utils::FormattingUtils;
@@ -12,6 +13,9 @@ pub struct PlayerDecisionHistory {
     pub items: AppendLog<PlayerDecision>,
     pub recruitment_pledges: Vec<RecruitmentPledge>,
     pub last_mentoring_session: Option<(NaiveDate, u32, bool)>,
+    pub mentoring: Vec<MentoringPeriod>,
+    pub coaching_interest: Option<NaiveDate>,
+    pub staff_career: Option<(u32, NaiveDate)>,
     pub development_talks: Vec<PitchReply>,
     pub coaching_plans: Vec<CoachingPlan>,
 }
@@ -51,6 +55,9 @@ impl PlayerDecisionHistory {
             items: AppendLog::new(),
             recruitment_pledges: Vec::new(),
             last_mentoring_session: None,
+            mentoring: Vec::new(),
+            coaching_interest: None,
+            staff_career: None,
             development_talks: Vec::new(),
             coaching_plans: Vec::new(),
         }

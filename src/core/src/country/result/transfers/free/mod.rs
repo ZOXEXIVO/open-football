@@ -16,20 +16,21 @@ use super::execution::{
     ArrivalThreatProfile, DevelopmentLoanPathway, SquadReactionPass, TransferExecution,
     TransferExecutor,
 };
-use super::types::{CountryRoster, DeferredTransfer};
+use super::types::DeferredTransfer;
 use crate::Club;
 use crate::Player;
 use crate::club::board::mandate::SigningMandate;
+use crate::club::player::model::registration::EmploymentRules;
 use crate::club::player::statistics::RecruitmentExperience;
 use crate::club::player::statistics::RecruitmentObservation;
 use crate::club::player::transfer::{
     FreeAgentBlockReason, LevelFloor, MarketStage, PreContractAgreement,
 };
 use crate::club::staff::coach::projection::ArrivalCandidate;
-use crate::club::staff::perception::AbilityEstimator;
 use crate::club::staff::perception::PotentialEstimator;
 use crate::club::team::SquadLadder;
 use crate::club::team::squad::ContractRenewalManager;
+use crate::competitions::AssociationId;
 use crate::shared::{Currency, CurrencyValue};
 use crate::transfers::deal::offer::{ArrivalTerm, PersonalTermsOffer, PromisedSquadStatus};
 use crate::transfers::deal::pitch::RecruitmentPitch;
@@ -56,7 +57,7 @@ use crate::transfers::{
 };
 use crate::transfers::{CompletedTransfer, TransferType};
 use crate::utils::IntegerUtils;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::{Country, Person, PlayerFieldPositionGroup, PlayerSquadStatus, TeamInfo};
 use chrono::NaiveDate;
@@ -97,6 +98,7 @@ static UNKNOWN_NATIONALITY_WARNED: LazyLock<Mutex<FxHashSet<u32>>> =
 /// for Malta" forever, even after a year of unemployment.
 #[derive(Clone)]
 pub struct GlobalFreeAgentSummary {
+    approved_destinations: Vec<(u32, u32)>,
     search: Option<JobSearch>,
     pub(super) live_offers: Vec<competition::FreeAgentQuote>,
     pub experience: RecruitmentExperience,
@@ -263,6 +265,7 @@ impl EmergencySignedTerms {
 #[allow(dead_code)]
 #[derive(Clone)]
 pub(super) struct FreeAgentCandidate<'a> {
+    approved_destinations: &'a [(u32, u32)],
     search: Option<JobSearch>,
     live_offers: Cow<'a, [competition::FreeAgentQuote]>,
     pub experience: RecruitmentExperience,
@@ -350,6 +353,13 @@ impl FreeAgentCandidate<'_> {
 
     fn overlooked(&self) -> bool {
         self.is_global_pool && self.history.overlooked(!self.live_offers.is_empty())
+    }
+
+    fn may_join(&self, country: &Country, buyer: u32) -> bool {
+        EmploymentRules::for_code(&country.code).permits(self.age, 1)
+            && (self.age >= 18
+                || self.last_country_id == country.id
+                || self.approved_destinations.contains(&(country.id, buyer)))
     }
 
     fn local_to(&self, country: u32, code: &str) -> bool {
@@ -885,7 +895,6 @@ impl FreeAgentPass {
         date: NaiveDate,
         signings: &mut Vec<FreeAgentSigning>,
     ) {
-        let mut lapsed = Vec::new();
         for club in &country.clubs {
             for player in club.teams.iter().flat_map(|t| t.players.iter()) {
                 let Some(agreement) = player.pending_pre_contract() else {
@@ -901,14 +910,7 @@ impl FreeAgentPass {
                     Self::agreed_signing(country, club, player, agreement, date, signings)
                 {
                     signings.push(signing);
-                } else {
-                    lapsed.push(player.id);
                 }
-            }
-        }
-        for id in lapsed {
-            if let Some(player) = CountryRoster::find_mut(country, id) {
-                player.clear_pre_contract();
             }
         }
     }
@@ -930,24 +932,13 @@ impl FreeAgentPass {
             .find(|c| c.id == agreement.to_club_id)?;
         let group = player.position().position_group();
         let youth = agreement.youth_team();
-        let registration = SquadRegistrationLimits::new(country.id, &country.regulations);
+        // The signed obligation already reserved this arrival. New
+        // recruitment and a later list decision cannot cancel it.
         if buyer.teams.is_empty()
-            || !ClubView::can_accept_for(buyer, youth)
-            || (youth.is_none() && registration.count(buyer).would_block(player.country_id))
-            || signings
-                .iter()
-                .any(|s| s.player_id == player.id || s.lands_in(buyer.id, group))
-        {
-            return None;
-        }
-        let fit = SquadFitSnapshot::build(buyer, group, date, registration);
-        if youth.is_none()
-            && !fit.is_emergency()
-            && fit.would_be_surplus(
-                AbilityEstimator::level_on(player, date),
-                PotentialEstimator::observable_ceiling(player, date),
-                player.age(date),
-            )
+            || signings.iter().any(|s| s.player_id == player.id)
+            || youth.is_some_and(|id| {
+                ClubView::youth_registration(buyer, id, player.birth_date, date).is_none()
+            })
         {
             return None;
         }
@@ -1366,6 +1357,9 @@ impl FreeAgentPass {
         let buyer_country_reputation = country.reputation;
         let buyer_country_code = &country.code;
         let buyer_continent_id = country.continent_id;
+        if !candidate.may_join(country, buyer.club_id) {
+            return None;
+        }
         let club = &country.clubs[buyer.index];
         #[cfg(feature = "career-census")]
         PoolEvent::Review(
@@ -1912,6 +1906,9 @@ impl FreeAgentPass {
         global_rejected_ids: &mut Vec<u32>,
         rejected_locally: &mut FxHashSet<u32>,
     ) -> Option<FreeAgentOfferPricing> {
+        if !best.may_join(country, club.id) {
+            return None;
+        }
         // Stage wage / role / terms — emergency offers are
         // realistic short deals, priced through the same
         // shared wage chain as the regular matcher and the
@@ -3368,6 +3365,20 @@ impl GlobalFreeAgentPool {
 
         let arrival = PoolAssessment::read(player, date);
         GlobalFreeAgentSummary {
+            approved_destinations: player
+                .playing_record
+                .approvals
+                .iter()
+                .filter_map(|row| {
+                    let AssociationId::Domestic(id) = row.association else {
+                        return None;
+                    };
+                    player
+                        .playing_record
+                        .approved(row.club_id, row.association, date)
+                        .then_some((id, row.club_id))
+                })
+                .collect(),
             search: JobSearch::read(player, date, &[]),
             live_offers: Vec::new(),
             experience: RecruitmentExperience::read(player, date),
@@ -3379,7 +3390,7 @@ impl GlobalFreeAgentPool {
             ability: arrival.level,
             potential: PotentialEstimator::observable_ceiling(player, date),
             recent_growth: PotentialEstimator::recent_growth(player, date),
-            age: player.age(date),
+            age: player.registration_age(date),
             position_group: player.position().position_group(),
             nationality_country_reputation: nationality_rep,
             nationality_continent_id,
@@ -3704,7 +3715,7 @@ impl GlobalFreeAgentPool {
             mandate,
             origin_country_id,
         } = registration;
-        let _scope = PerformanceProfiler::stage_scope("pool_registration", 4);
+        let _scope = SimulationProfiler::stage_scope("Register free agents", 4);
         if !Self::complete_signing(
             data,
             player_idx,
@@ -3773,6 +3784,43 @@ impl GlobalFreeAgentPool {
         signed
     }
 
+    fn signing_rules(
+        data: &SimulatorData,
+        slot: usize,
+        country: u32,
+        club: u32,
+        terms: Option<&PersonalTermsOffer>,
+        day: NaiveDate,
+    ) -> Option<EmploymentRules> {
+        let rules = EmploymentRules::for_code(&data.country(country)?.code);
+        let player = &data.free_agents[slot];
+        let origin = player
+            .free_agent_state()
+            .and_then(|state| state.last_country_id);
+        let years = terms.and_then(|t| t.contract_years).unwrap_or(3);
+        (player.cleared_to_register(origin, country, club, day)
+            && rules.permits(player.registration_age(day), years))
+        .then_some(rules)
+    }
+
+    fn register_free_signing(
+        club: &mut Club,
+        player: Player,
+        terms: Option<&PersonalTermsOffer>,
+        date: NaiveDate,
+    ) {
+        let agent = terms.and_then(|t| t.agent_fee).unwrap_or(0);
+        club.finance.adjust_cash(-f64::from(agent));
+        club.finance.development.acquire(
+            player.id,
+            date,
+            player.mandate().copied(),
+            Some(0),
+            i64::from(agent),
+        );
+        TransferExecution::register_signing(club, player, terms, date);
+    }
+
     /// Take a player out of the global pool and sign him into the buying
     /// club, whoever decided he goes there.
     ///
@@ -3798,7 +3846,18 @@ impl GlobalFreeAgentPool {
             return false;
         };
 
+        let Some(rules) = Self::signing_rules(
+            data,
+            player_idx,
+            buying_country_id,
+            buying_club_id,
+            terms,
+            date,
+        ) else {
+            return false;
+        };
         let mut player = data.free_agents.swap_remove(player_idx);
+        player.playing_record.employment = rules;
         let player_id = player.id;
         let origin_country_id = player
             .free_agent_state()
@@ -3813,6 +3872,8 @@ impl GlobalFreeAgentPool {
             terms,
             mandate,
         );
+
+        player.record_registration(buying_club_id, buying_country_id, date);
 
         // Now place the player at the buying club. Re-borrow mutably; the
         // snapshot above guarantees the country/club lookup will succeed,
@@ -3854,17 +3915,7 @@ impl GlobalFreeAgentPool {
         // a man walking into a dressing room like any other, and the manager
         // is entitled to have an opinion about him — including the opinion
         // he already formed somewhere else.
-        let agent = terms.and_then(|t| t.agent_fee).unwrap_or(0);
-        let finance = &mut buying_country.clubs[buying_club_idx].finance;
-        finance.adjust_cash(-f64::from(agent));
-        finance.development.acquire(
-            player_id,
-            date,
-            player.mandate().copied(),
-            Some(0),
-            i64::from(agent),
-        );
-        TransferExecution::register_signing(
+        Self::register_free_signing(
             &mut buying_country.clubs[buying_club_idx],
             player,
             terms,
@@ -3904,7 +3955,7 @@ impl GlobalFreeAgentPool {
             terms,
             date,
         );
-        PerformanceProfiler::stage("pool_interest", 5, || {
+        SimulationProfiler::stage("Free agent interest", 5, || {
             ApproachPass::clear_player_interest(buying_country, player_id)
         });
 

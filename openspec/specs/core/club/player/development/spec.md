@@ -863,3 +863,51 @@ Developing goalkeepers SHALL be able to improve goalkeeping and football judgeme
 #### Scenario: No transfer bonus or passive growth
 - **WHEN** a young keeper trains without playing, a second copy is completely idle, and a third receives the same work after changing club
 - **THEN** practice can improve keeper skills and judgement, the idle copy receives neither and the move itself changes no rating, bank or spending allowance
+
+### Requirement: Players can learn a different position through sustained work
+
+A player SHALL be able to develop familiarity with a credible alternative position through relevant coaching and actual use. Existing skill fit, transferable experience, age, progress and staff assessment SHALL influence the trial, its duration and its outcome. Selection and subsequent planning SHALL reflect observed readiness and performance. An emergency assignment alone SHALL NOT establish a new primary position. Conversion SHALL preserve the original development limits, earned skills, experience and potential.
+
+#### Scenario: An ageing winger adapts
+
+- **WHEN** a winger losing pace has suitable passing and judgement, practises a central role and performs well there over a sustained run
+- **THEN** he can earn regular selection in the new position and his next plan can recognise the change
+- **AND** changing his primary position confers no immediate skill gain or recovery of pace
+
+#### Scenario: The trial fails
+
+- **WHEN** a player covers at full-back once and subsequent work exposes persistent defensive weaknesses
+- **THEN** the coach can end the trial and retain his previous role without crediting a completed conversion
+
+### Requirement: Retirement reflects the football actually available
+
+A player's end-of-season decision SHALL compare senior competitive involvement with the opportunities he could take across all his playing spells in that campaign. The comparison SHALL account for actual minutes, starts, competition and role, including domestic and continental cups. Injury, suspension, international absence and a lack of scheduled opportunities SHALL remain distinguishable from being dropped. Age, decline, ambition, a viable future role, mentoring responsibilities and a planned farewell SHALL remain separate considerations.
+
+#### Scenario: Full campaigns of different lengths
+
+- **WHEN** two otherwise identical veterans complete every minute of their respective 22-match and 34-match seasons with no other competitive fixtures
+- **THEN** both receive the same full-involvement adjustment to retirement risk
+
+#### Scenario: Two veteran deputies
+
+- **WHEN** one goalkeeper starts every eligible cup tie across two spells and another is passed over in equivalent ties, with neither playing in the league
+- **THEN** the cup regular gets credit for those starts once and receives a smaller retirement push from underuse
+
+#### Scenario: An injury costs the entire campaign
+
+- **WHEN** a veteran misses all scheduled fixtures through injury
+- **THEN** his health can affect retirement but no missed selection or reduced-role explanation arises from those fixtures alone
+
+### Requirement: A coaching ambition can become a football job
+
+A retiring player with coaching ambitions SHALL be able to pursue a staff role on the evidence of actual mentoring, leadership, football experience and preparation. A club SHALL judge the candidate against a real opening and its coaching needs. Appointment SHALL preserve personal identity, relevant relationships and the completed playing career. Interest alone SHALL confer neither a job nor instant coaching proficiency.
+
+#### Scenario: A former captain becomes a coach
+
+- **WHEN** a retired captain who repeatedly mentored prospects is selected for an open youth coaching role
+- **THEN** his staff career begins once with his relevant experience and former pupils still recognisable, and his playing record remains closed
+
+#### Scenario: There is no opening
+
+- **WHEN** a retiring player expresses interest in coaching but no suitable position is available
+- **THEN** he can remain a candidate without displacing an incumbent or occupying a playing slot

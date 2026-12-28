@@ -1,4 +1,5 @@
 use crate::club::player::events::discipline::CompetitionFamily;
+use crate::league::SeasonPhase;
 use chrono::Duration;
 use chrono::NaiveDate;
 
@@ -37,6 +38,8 @@ impl FixtureRun {
 /// protection.
 #[derive(Debug, Clone, Default)]
 pub struct TeamFixtureWindow {
+    /// Playing calendar for this squad, including any outstanding cup commitments.
+    pub phase: Option<SeasonPhase>,
     /// Date this window was last refreshed. Lets training tell the
     /// difference between "no fixtures because there are none" and
     /// "no fixtures because the cache was never written".
@@ -309,6 +312,7 @@ mod tests {
         recent.sort_unstable_by(|a, b| b.cmp(a));
         let upcoming: Vec<NaiveDate> = fixtures.iter().copied().filter(|f| *f > today).collect();
         TeamFixtureWindow {
+            phase: None,
             refreshed: Some(today),
             domestic: FixtureRun::dated(&upcoming, &recent, 0.6),
             continental: FixtureRun::default(),

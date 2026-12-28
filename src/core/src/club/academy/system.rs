@@ -61,6 +61,11 @@ impl<'gc> AcademyTickContext<'gc> {
 }
 
 impl TickContext for AcademyTickContext<'_> {
+    // The simulation consumes the result and discards the system reports.
+    fn trace_systems(&self) -> bool {
+        cfg!(feature = "profile-simulation")
+    }
+
     fn calendar(&self) -> TickCalendar {
         self.calendar
     }
@@ -182,6 +187,9 @@ impl AcademySystem for AcademyTrainingSystem {
         ctx: &AcademyTickContext<'_>,
         _out: &mut ClubAcademyResult,
     ) -> SystemOutcome {
+        for prospect in &mut academy.players.players {
+            prospect.process_development(ctx.date());
+        }
         academy.train_academy_players(ctx.global());
         SystemOutcome::new(0, 1)
     }

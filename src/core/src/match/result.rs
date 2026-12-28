@@ -1,5 +1,7 @@
 mod keeper_motion;
 
+use crate::MatchRuntime;
+use crate::r#match::engine::MATCH_TIME_INCREMENT_MS;
 use keeper_motion::KeeperTrack;
 use nalgebra::Vector3;
 use rustc_hash::FxHashMap;
@@ -332,6 +334,8 @@ impl Serialize for PlayerStateEntry {
 pub struct ResultMatchPositionData {
     keeper_motion: KeeperTrack,
     ball: Vec<ResultPositionDataItem>,
+    /// Last observation at the stored position, including identical samples.
+    ball_still_until: u64,
     players: FxHashMap<u32, Vec<ResultPositionDataItem>>,
     passes: Vec<PassEventData>,
     events: Vec<MatchEventData>,
@@ -501,6 +505,7 @@ impl ResultMatchPositionData {
         ResultMatchPositionData {
             keeper_motion: KeeperTrack::new(),
             ball: Vec::new(),
+            ball_still_until: 0,
             players: FxHashMap::with_capacity_and_hasher(capacity, Default::default()),
             passes: Vec::new(),
             events: Vec::new(),
@@ -743,6 +748,11 @@ impl ResultMatchPositionData {
             return false;
         }
         let since_last = timestamp.saturating_sub(last.timestamp);
+        // Keep even the smallest change representable in replay coordinates
+        // when inspecting a player's first step or the instant of contact.
+        if MatchRuntime::FULL_MATCH_PROFILE {
+            return position != last.position || since_last >= HEARTBEAT_INTERVAL_MS;
+        }
         // **A body off the ground is sampled at full rate.** The weighted
         // tolerance is 3.75 cm of height, and a goalkeeper's split-step
         // peaks at four to six: recorded through the tolerance alone a hop
@@ -812,10 +822,12 @@ impl ResultMatchPositionData {
         Self::expire(pending, timestamp);
     }
 
-    /// The sample cadence, in milliseconds — `POSITION_RECORD_INTERVAL_MS`
-    /// in the engine's tick loop, restated here because the anchor below
-    /// has to be one cadence step before the sample that needs it.
-    const TAKE_OFF_ANCHOR_MS: u64 = 30;
+    /// The engine and the last grounded sample use the same cadence.
+    pub(crate) const SAMPLE_INTERVAL_MS: u64 = if MatchRuntime::FULL_MATCH_PROFILE {
+        MATCH_TIME_INCREMENT_MS
+    } else {
+        30
+    };
 
     /// **The last grounded sample before a take-off, written retroactively.**
     ///
@@ -840,18 +852,18 @@ impl ResultMatchPositionData {
     ) -> Option<ResultPositionDataItem> {
         let last = last?;
         let taking_off = last.position.z <= Quantize::GROUNDED && position.z > Quantize::GROUNDED;
-        if !taking_off || timestamp.saturating_sub(last.timestamp) <= Self::TAKE_OFF_ANCHOR_MS {
+        if !taking_off || timestamp.saturating_sub(last.timestamp) <= Self::SAMPLE_INTERVAL_MS {
             return None;
         }
         Some(ResultPositionDataItem::new(
-            timestamp - Self::TAKE_OFF_ANCHOR_MS,
+            timestamp - Self::SAMPLE_INTERVAL_MS,
             Vector3::new(last.position.x, last.position.y, 0.0),
         ))
     }
 
-    /// Add ball position with quantization and tolerance-based dedup.
-    /// Previous implementation had a bug: PartialEq compared timestamps too,
-    /// so ball positions were NEVER deduplicated (timestamps always differ).
+    /// Retain the last stationary observation before a kick. Without it
+    /// the viewer interpolates from the previous heartbeat and the ball
+    /// begins to roll while the taker is still running up.
     pub fn add_ball_positions(&mut self, timestamp: u64, position: Vector3<f32>) {
         if !self.track_positions {
             return;
@@ -859,20 +871,33 @@ impl ResultMatchPositionData {
 
         let position = Quantize::position(position);
 
-        if self.capturing(timestamp) {
-            if Self::worth_recording(self.ball.last(), timestamp, position) {
-                self.ball
-                    .push(ResultPositionDataItem::new(timestamp, position));
-            }
-            return;
+        let capturing = self.capturing(timestamp);
+        let last = if capturing {
+            self.ball.last()
+        } else {
+            self.pending_ball.back().or_else(|| self.ball.last())
+        };
+        if last.is_some_and(|sample| sample.position == position) {
+            self.ball_still_until = timestamp;
         }
-
-        let last = self.pending_ball.back().or_else(|| self.ball.last());
         if Self::worth_recording(last, timestamp, position) {
-            self.pending_ball
-                .push_back(ResultPositionDataItem::new(timestamp, position));
+            let anchor = last
+                .filter(|s| {
+                    s.timestamp < self.ball_still_until && self.ball_still_until < timestamp
+                })
+                .map(|s| ResultPositionDataItem::new(self.ball_still_until, s.position));
+            let sample = ResultPositionDataItem::new(timestamp, position);
+            if capturing {
+                self.ball.extend(anchor);
+                self.ball.push(sample);
+            } else {
+                self.pending_ball.extend(anchor);
+                self.pending_ball.push_back(sample);
+            }
         }
-        Self::expire(&mut self.pending_ball, timestamp);
+        if !capturing {
+            Self::expire(&mut self.pending_ball, timestamp);
+        }
     }
 
     /// The ball has crossed the line: keep this goal.
@@ -1610,13 +1635,30 @@ mod height_recording_tests {
         let first_up = samples.iter().position(|s| s.position.z > 0.0).unwrap();
         let anchor = &samples[first_up - 1];
         assert_eq!(
-            anchor.timestamp, 570,
+            anchor.timestamp,
+            600 - ResultMatchPositionData::SAMPLE_INTERVAL_MS,
             "anchor written one step before take-off"
         );
         assert_eq!(anchor.position.z, 0.0);
         // The landing is kept too, so the hop ends where it ended.
         assert_eq!(samples.last().unwrap().position.z, 0.0);
         assert_eq!(samples.last().unwrap().timestamp, 780);
+    }
+
+    #[test]
+    fn a_penalty_stays_on_the_spot_until_the_kick() {
+        for scope in [RecordingScope::Full, RecordingScope::Goals] {
+            let mut data = ResultMatchPositionData::new().with_scope(scope);
+            let spot = Vector3::new(751.9, 272.5, 0.0);
+            for timestamp in (900..=1080).step_by(30) {
+                data.add_ball_positions(timestamp, spot);
+            }
+            data.add_ball_positions(1110, Vector3::new(754.1, 272.5, 0.0));
+            data.mark_goal(1200);
+            assert_eq!(data.ball.len(), 3);
+            assert_eq!(data.ball[1].timestamp, 1080);
+            assert_eq!(data.ball[1].position, spot);
+        }
     }
 
     #[test]

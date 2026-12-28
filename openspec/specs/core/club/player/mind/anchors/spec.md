@@ -165,7 +165,9 @@ The player SHALL distinguish the destination his dream requires from the part he
 - For belonging, he SHALL need regular starts and three years of service at the club the dream names. A move SHALL NOT silently change that club.
 - For finishing at home, playing for a club in his own country SHALL suffice regardless of start share. Unknown country or club information SHALL NOT establish that he is home.
 
-When the player changes playing clubs, the previous club's starting record SHALL cease to qualify him at the new club. A purchase that leaves the player at the same playing club SHALL preserve that evidence. The existing grace period for a dip in starts SHALL apply within the same playing spell.
+When the player changes playing clubs, the previous club's starting record SHALL cease to qualify him at the new club. A purchase that leaves the player at the same playing club SHALL preserve that evidence. Within the same playing spell, a player who had a regular place SHALL lose that current standing once 120 days have elapsed since he last held it and there is sufficient evidence of a reduced senior role. A sustained sporting demotion with first-team opportunities passing him by SHALL supply such evidence even when his new squad has no senior sample. Reserve starts SHALL NOT refresh his last regular date. Missing records, an off-season, rehabilitation or temporary international absence alone SHALL NOT establish loss.
+
+First achievements, including an official debut, first fulfilment of a dream and honours earned, SHALL remain dated facts after any loss. Meeting all the conditions of a previously fulfilled dream again SHALL record one regain without replacing the first achievement or advancing a different goal.
 
 #### Scenario: A star at Real Madrid
 
@@ -209,6 +211,17 @@ When the player changes playing clubs, the previous club's starting record SHALL
 
 - **WHEN** a player who wants to finish at home joins a club in his own country as a backup
 - **THEN** he is living that dream even with no starts, and moving abroad makes the dream active again
+
+#### Scenario: He spends four months in the reserves
+
+- **WHEN** a former regular is demoted on sporting grounds, starts for the reserves and remains outside the senior plans through repeated eligible first-team fixtures
+- **THEN** his place survives day 119 and the first assessment on day 120 records one loss, even without a new senior appearance
+- **AND** the destination still qualifies, his original arrival date remains and earning the place again records one regain
+
+#### Scenario: A temporary assignment during recovery
+
+- **WHEN** a regular spends 120 days injured and returns through a reserve fixture with no evidence of a sporting demotion
+- **THEN** elapsed time and the recovery fixture alone leave his current achievement unchanged
 
 ### Requirement: Anchors are seeded from the career he already has
 

@@ -5,11 +5,16 @@
 //! department makes of his output, and what the report has to flag as a
 //! risk. They decide nothing on their own — the gates read them.
 
-use crate::club::staff::perception::RoleReading;
+use crate::club::player::statistics::RecruitmentObservation;
+use crate::club::staff::perception::{AbilityEstimator, RoleReading};
+use crate::r#match::squad::selection::TacticalDuty;
+use crate::transfers::pipeline::KnownPlayerMemory;
 use crate::transfers::pipeline::processor::PlayerSummary;
 use crate::transfers::pipeline::{ClubTransferPlan, ReportRiskFlag, TransferRequest};
 use crate::transfers::scouting::breakout::{BreakoutPerformanceSignal, LeaguePerformanceLookup};
 use crate::transfers::scouting::config::ScoutingConfig;
+use crate::transfers::value::wage::BuyerLevelWage;
+use crate::{Person, Player};
 use chrono::NaiveDate;
 use rustc_hash::FxHashSet;
 
@@ -22,6 +27,47 @@ pub(crate) struct ScoutView {
     pub estimated_value: f64,
 }
 
+struct Opinion<'a> {
+    evidence: &'a RecruitmentObservation,
+    duty: TacticalDuty,
+    level: u8,
+    ceiling: u8,
+    confidence: f32,
+    value: f64,
+    seen: NaiveDate,
+    projection: Option<RoleReading>,
+}
+
+impl<'a> Opinion<'a> {
+    fn memory(m: &'a KnownPlayerMemory, duty: TacticalDuty) -> Option<Self> {
+        Some(Self {
+            evidence: m.evidence.as_ref()?,
+            duty,
+            level: m.assessed_ability,
+            ceiling: m.assessed_potential,
+            confidence: m.confidence,
+            value: m.estimated_fee,
+            seen: m.last_seen,
+            projection: m.projection,
+        })
+    }
+
+    fn weight(&self, day: NaiveDate) -> f64 {
+        let age = (day - self.seen).num_days();
+        if self.level == 0 || !self.confidence.is_finite() || !(0..=180).contains(&age) {
+            return 0.0;
+        }
+        let minutes = self.evidence.example.minutes.unwrap_or(45).min(450);
+        let sample = (f64::from(minutes) / 90.0).sqrt();
+        let recency = 0.5_f64.powf(age as f64 / 90.0);
+        f64::from(self.confidence.clamp(0.0, 1.0)).powi(2) * sample * recency
+    }
+
+    fn supports(&self, brief: &TransferRequest) -> bool {
+        self.duty == brief.duty && self.evidence.example.position == Some(brief.position)
+    }
+}
+
 impl ScoutView {
     /// A scan can ask about thousands of players the club has never seen.
     /// Only players with a file need the date and role checks in `for_brief`.
@@ -29,9 +75,25 @@ impl ScoutView {
         plan.known_players
             .iter()
             .map(|m| m.player_id)
+            .chain(plan.scouting_visits.iter().map(|v| v.memory.player_id))
+            .chain(plan.shadow_reports.iter().map(|s| s.report.player_id))
             .chain(plan.scouting_reports.iter().map(|r| r.player_id))
             .chain(plan.scout_monitoring.iter().map(|m| m.player_id))
             .collect()
+    }
+
+    pub(crate) fn wage(
+        self,
+        player: &Player,
+        date: NaiveDate,
+        reputation: f32,
+        league: u16,
+    ) -> u32 {
+        let level = self
+            .assessed
+            .map(|r| r.0)
+            .unwrap_or_else(|| AbilityEstimator::level_on(player, date));
+        BuyerLevelWage::evaluate(player, player.age(date), reputation, league, None, level)
     }
 
     pub(crate) fn for_player(plan: &ClubTransferPlan, id: u32, day: NaiveDate) -> Self {
@@ -44,92 +106,127 @@ impl ScoutView {
         day: NaiveDate,
         brief: Option<&TransferRequest>,
     ) -> Self {
-        let recent = |seen: NaiveDate| (0..=180).contains(&(day - seen).num_days());
-        let memory = plan
-            .known_player(id)
-            .filter(|m| {
-                m.evidence.is_some()
-                    && recent(m.last_seen)
-                    && brief.is_none_or(|r| r.fits_shirt(m.position))
-            })
-            .map(|m| {
-                (
-                    m.assessed_ability,
-                    m.assessed_potential,
-                    m.confidence,
-                    m.estimated_fee,
-                    m.last_seen,
-                    m.projection,
-                )
-            });
+        let mut visits = plan
+            .scouting_visits
+            .iter()
+            .filter(|v| v.memory.player_id == id)
+            .filter_map(|v| Opinion::memory(&v.memory, v.duty))
+            .peekable();
+        let memory = if visits.peek().is_none() {
+            plan.known_player(id)
+                .and_then(|m| Opinion::memory(m, TacticalDuty::for_shirt(m.position, None)))
+        } else {
+            None
+        };
         let reports = plan
             .scouting_reports
             .iter()
-            .filter(|r| {
-                r.player_id == id
-                    && r.basis.as_ref().is_some_and(|b| {
-                        recent(b.date)
-                            && b.evidence.as_ref().is_some_and(|e| {
-                                brief.is_none_or(|r| {
-                                    r.duty == b.duty
-                                        && e.example.position.is_some_and(|p| r.fits_shirt(p))
-                                })
-                            })
-                    })
-            })
-            .map(|r| {
-                (
-                    r.assessed_ability,
-                    r.assessed_potential,
-                    r.confidence,
-                    r.estimated_value,
-                    r.basis.as_ref().map_or(day, |b| b.date),
-                    r.basis.as_ref().and_then(|b| b.projection),
-                )
+            .chain(plan.shadow_reports.iter().map(|s| &s.report))
+            .filter(|r| r.player_id == id)
+            .filter_map(|r| {
+                let b = r.basis.as_ref()?;
+                Some(Opinion {
+                    evidence: b.evidence.as_ref()?,
+                    duty: b.duty,
+                    level: r.assessed_ability,
+                    ceiling: r.assessed_potential,
+                    confidence: r.confidence,
+                    value: r.estimated_value,
+                    seen: b.date,
+                    projection: b.projection,
+                })
             });
         let watched = plan
             .scout_monitoring
             .iter()
-            .filter(|m| {
-                m.player_id == id
-                    && recent(m.last_observed)
-                    && brief.is_none_or(|r| {
-                        m.basis.as_ref().is_some_and(|b| {
-                            b.duty == r.duty
-                                && b.evidence
-                                    .as_ref()
-                                    .and_then(|e| e.example.position)
-                                    .is_some_and(|p| r.fits_shirt(p))
-                        })
-                    })
-                    && (m.basis.as_ref().is_some_and(|b| b.evidence.is_some())
-                        || m.appearance_at_discovery.is_some())
-            })
-            .map(|m| {
-                (
-                    m.current_assessed_ability,
-                    m.current_assessed_potential,
-                    m.confidence,
-                    m.estimated_value,
-                    m.last_observed,
-                    m.role_at_observation.and_then(|r| r.projection()),
-                )
+            .filter(|m| m.player_id == id)
+            .filter_map(|m| {
+                let b = m.basis.as_ref();
+                let evidence = b
+                    .and_then(|b| b.evidence.as_ref())
+                    .or_else(|| m.appearance_at_discovery.as_ref().map(|(_, e)| e))?;
+                let duty = b
+                    .map(|b| b.duty)
+                    .or_else(|| m.role_at_observation.and_then(|r| r.played_duty))
+                    .or_else(|| {
+                        evidence
+                            .example
+                            .position
+                            .map(|p| TacticalDuty::for_shirt(p, None))
+                    })?;
+                Some(Opinion {
+                    evidence,
+                    duty,
+                    level: m.current_assessed_ability,
+                    ceiling: m.current_assessed_potential,
+                    confidence: m.confidence,
+                    value: m.estimated_value,
+                    seen: b.map_or(m.last_observed, |b| b.date),
+                    projection: m.role_at_observation.and_then(|r| r.projection()),
+                })
             });
-        memory
-            .into_iter()
+        let opinions = visits
+            .chain(memory)
             .chain(reports)
             .chain(watched)
-            .filter(|&(level, _, confidence, ..)| level > 0 && confidence > 0.0)
-            .max_by(|a, b| a.4.cmp(&b.4).then_with(|| a.2.total_cmp(&b.2)))
-            .map_or_else(
-                Self::default,
-                |(level, ceiling, confidence, value, _, projection)| Self {
-                    projection,
-                    assessed: Some((level, ceiling)),
-                    confidence: Some(confidence),
-                    estimated_value: value,
-                },
-            )
+            .filter(|o| brief.is_none_or(|b| o.supports(b)));
+        Self::weigh(opinions, day)
+    }
+
+    fn weigh<'a>(opinions: impl Iterator<Item = Opinion<'a>>, day: NaiveDate) -> Self {
+        // A report, its archived copy and a watch can all refer to one appearance.
+        // Use the most reliable assessment of that performance only once.
+        let mut samples: Vec<(Opinion<'a>, f64)> = Vec::new();
+        for opinion in opinions {
+            let weight = opinion.weight(day);
+            if weight <= 0.0 {
+                continue;
+            }
+            let previous = samples
+                .iter_mut()
+                .find(|(prior, _)| prior.evidence.same_fixture(opinion.evidence));
+            match previous {
+                Some(sample) if weight > sample.1 => *sample = (opinion, weight),
+                None => samples.push((opinion, weight)),
+                _ => {}
+            }
+        }
+        let total: f64 = samples.iter().map(|s| s.1).sum();
+        if total <= 0.0 {
+            return Self::default();
+        }
+        let mean = |read: fn(&Opinion<'_>) -> f64| {
+            samples
+                .iter()
+                .map(|(opinion, weight)| read(opinion) * (weight / total))
+                .sum::<f64>()
+        };
+        let level = mean(|o| f64::from(o.level));
+        let spread = samples
+            .iter()
+            .map(|(o, w)| (f64::from(o.level) - level).abs() * w / total)
+            .sum::<f64>();
+        let projections = samples
+            .iter()
+            .filter_map(|(o, w)| o.projection.map(|r| (r, *w)));
+        let projected: f64 = projections.clone().map(|(_, w)| w).sum();
+        Self {
+            assessed: Some((
+                level.round() as u8,
+                mean(|o| f64::from(o.ceiling)).round() as u8,
+            )),
+            confidence: Some((mean(|o| f64::from(o.confidence)) / (1.0 + spread / 50.0)) as f32),
+            estimated_value: mean(|o| o.value),
+            projection: (projected > 0.0).then(|| RoleReading {
+                level: projections
+                    .clone()
+                    .map(|(r, w)| f64::from(r.level) * w / projected)
+                    .sum::<f64>() as f32,
+                confidence: projections
+                    .map(|(r, w)| f64::from(r.confidence) * w / projected)
+                    .sum::<f64>() as f32,
+            }),
+        }
     }
 }
 

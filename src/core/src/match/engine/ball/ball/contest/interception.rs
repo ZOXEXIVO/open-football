@@ -10,14 +10,14 @@ use crate::r#match::engine::ball::ball::lane_diag;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::{GrantPath, StrikeCensus};
 use crate::r#match::engine::ball::ball::{
-    AerialReach, Ball, CONTROL_DISTANCE, LOOSE_CLAIM_DISTANCE,
+    AerialReach, Ball, CONTROL_DISTANCE, LOOSE_CLAIM_DISTANCE, PlayerReach,
 };
 use crate::r#match::events::EventCollection;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::TakeRule;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
-use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
+use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::BoxPassDiag;
 use nalgebra::Vector3;
@@ -286,6 +286,7 @@ struct InterceptionWindow<'a> {
     #[cfg(feature = "match-logs")]
     target: &'a MatchPlayer,
     receiver_gap: f32,
+    receiving: bool,
     speed: f32,
     dir: Vector3<f32>,
     since_strike: f32,
@@ -392,9 +393,8 @@ impl Ball {
         let passer = self
             .previous_owner
             .and_then(|id| players.iter().find(|p| p.id == id))?;
-        // The last stride and a half to its man is the receiver's: what
-        // happens there is his first touch under pressure and the duel
-        // after it, both priced elsewhere, not an interception.
+        // The receiver's first playable touch ends the flight. A defender
+        // can get there first even if the ball has yet to draw level with him.
         let target = self
             .pass_target_player_id
             .and_then(|id| players.iter().find(|p| p.id == id))?;
@@ -417,6 +417,7 @@ impl Ball {
             #[cfg(feature = "match-logs")]
             target,
             receiver_gap,
+            receiving: receiver_gap <= CONTROL_DISTANCE && PlayerReach::can_receive(self, target),
             speed,
             dir,
             since_strike,
@@ -446,14 +447,20 @@ impl Ball {
         // level with him. A man it was already moving away from (the
         // presser it was played past at the kick, a chaser behind it)
         // never crosses, so never rolls.
-        if along > 0.0 || along < -(window.speed + STRIDE) {
+        if along < -(window.speed + STRIDE) {
             return false;
         }
-        // His CLOSEST approach, not his distance at the sample the
-        // crossing happened to be caught on. The along-axis window is
-        // a tick wide, so a driven ball put up to half a metre of
-        // pure sampling error into the reach term.
-        let miss = (dx * window.dir.y - dy * window.dir.x).abs();
+        let miss = if along > 0.0 {
+            // There won't be a crossing tick once the receiver takes it.
+            // Contest only a ball already at the defender's foot, using
+            // the actual gap instead of a hypothetical future crossing.
+            if !window.receiving || !PlayerReach::can_touch(self, player) {
+                return false;
+            }
+            dx.hypot(dy)
+        } else {
+            (dx * window.dir.y - dy * window.dir.x).abs()
+        };
         #[cfg(feature = "match-logs")]
         if let Some(census) = self.lane_census.as_mut() {
             census.note_zone_gap(miss, window.since_strike, window.receiver_gap);
@@ -464,15 +471,7 @@ impl Ball {
         if miss > InterceptionContest::REACH {
             return false;
         }
-        // ⚠ THE LAST STRIDE AND A HALF IS A CONTEST, NOT A GIFT.
-        //
-        // The whole function used to return once the ball was within
-        // `CONTROL_DISTANCE` (12u) of its intended man, which removes
-        // every defender from the last metre and a half whatever his
-        // own reach. Controlled reception and clean interception keep
-        // their separate reaches; where they overlap, the man who is
-        // physically closer to the ball has it.
-        if window.receiver_gap <= CONTROL_DISTANCE && miss > window.receiver_gap {
+        if window.receiving && miss >= window.receiver_gap {
             return false;
         }
         // One go, whatever the height: a ball over his head at the
@@ -483,15 +482,26 @@ impl Ball {
         if height_factor <= 0.0 {
             return false;
         }
+        let read = sc::interception(player, window.minute);
+        // A player deliberately stepping into the lane can set his foot
+        // on a roller anywhere on the pitch once he has read the pass.
+        // Only a player already set at the kick gets the shorter reaction.
         let set = self.intercept_set.is_some_and(|mask| mask & bit != 0);
+        let prepared = window.since_strike >= InterceptionContest::read_delay(read)
+            && PlayerReach::can_touch(self, player)
+            && (player.state.is_intercepting()
+                || window.receiving
+                || context
+                    .penalty_area(player.side == Some(PlayerSide::Left))
+                    .contains(&self.position));
         let chance = InterceptionContest::chance(
             miss,
             window.speed,
             window.since_strike,
             self.position.z,
-            sc::interception(player, window.minute),
+            read,
             window.delivery,
-            set,
+            set || prepared,
         ) * height_factor;
         let fires = context.rng.unit_f32() < chance;
         #[cfg(feature = "match-logs")]

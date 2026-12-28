@@ -47,13 +47,12 @@ impl StateProcessingHandler for DefenderHeadingState {
             return Some(DefenderRead::change(ctx));
         }
         let position = ctx.tick_context.positions.ball.position;
-        if !MatchContext::cross_head_arrival_off()
-            && ball.aerial_contest_winner == Some(me)
-            && PlayerReach::can_head(position, ctx.player)
-        {
+        let reached = ball.aerial_contest_winner == Some(me)
+            && PlayerReach::can_head_now(position, ctx.player);
+        if reached && !MatchContext::cross_head_arrival_off() {
             return Some(self.strike(ctx));
         }
-        if ball.aerial_contest_winner == Some(me)
+        if reached
             && ctx.ball().distance_to_opponent_goal() < Self::ATTACKING_RANGE
             && ctx.ball().distance() <= Self::CONTACT_RADIUS
             && position.z >= Self::CONTACT_HEIGHT

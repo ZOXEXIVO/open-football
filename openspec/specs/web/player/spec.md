@@ -96,12 +96,18 @@ The field SHALL NOT fall back to another squad. If the Main team has no usable s
 The system SHALL provide, for a player, an awards page summarizing career awards: a lifetime summary (weekly/
 monthly/season/global totals), a past-12-months chart, and one block per league/competition the player has won
 awards in (most recent first), each broken into weekly/monthly/season/silverware/global award tallies.
+Domestic and continental cup wins SHALL count separately as team silverware in the appropriate competition.
 
 #### Scenario: Player with award history
 - **WHEN** a user requests the awards page for a player who has won at least one award
 - **THEN** the system SHALL return the summary totals, the 12-month chart, and a league block per distinct
   league/competition (plus a global block for Continental/World Player of the Year, only when won), each block
   showing tallies for every award category won there
+
+#### Scenario: Domestic and continental cup medals
+- **WHEN** a player has won one domestic cup and one continental club cup
+- **THEN** each win contributes once to the relevant competition's total and appears under its own cup category
+- **AND** neither medal counts as an individual player of the year award
 
 #### Scenario: Player with no awards
 - **WHEN** the player has never won an award
@@ -134,6 +140,10 @@ journal notes (his own formed wants and convictions), and career chapters (the t
 event carrying a positive/negative/big classification and, where available, cause/evidence detail and a follow-up hint.
 
 A dream chapter SHALL describe the change on its recorded date and identify the club it concerned when known. A loss of a place SHALL refer to where the player held it. A change in the club or level he aims for SHALL be distinguishable from winning or losing a role.
+
+#### Scenario: Qualification for the Copa Libertadores
+- **WHEN** the player's history contains a Copa Libertadores qualification event
+- **THEN** the event names the Copa Libertadores group stage in the selected language
 
 #### Scenario: Requesting the events feed
 - **WHEN** a user requests the events page for a player
@@ -654,6 +664,9 @@ Only the club that owns a player can sell the player. A manual transfer SHALL th
 
 Neither refusal changes anything.
 
+A manual loan SHALL require an existing parent agreement covering the entire spell, no pending pre-contract or
+future purchase, and clearance to register at the destination. The loan SHALL leave the parent agreement unchanged.
+
 #### Scenario: Manual release to free agency
 - **WHEN** an editor triggers the release action for a rostered player
 - **THEN** the system SHALL move the player to the global free-agent pool, clear his contract, record a transfer-
@@ -689,13 +702,22 @@ Neither refusal changes anything.
   with the owning club as the seller
 
 #### Scenario: Manual loan
-- **WHEN** an editor submits a loan action with a destination club id and a season count
-- **THEN** the system SHALL move the player to the destination roster under a loan contract that references the
-  original parent club, set the loan expiration from the borrower league's season end (or a default), adding one
-  year per additional requested season, extend the parent contract to cover the loan if needed, and record the loan
-  in transfer history
+- **WHEN** an editor submits a valid loan with a destination club and an optional season count
+- **THEN** the term defaults to one season and the requested count is bounded to one through five seasons
+- **AND** the player joins the borrower under a loan that names the parent club and ends at the borrower's
+  corresponding season close, using the default calendar when necessary
+- **AND** the move appears once in transfer history
 - **AND** the submitted deal SHALL have a zero upfront fee and no appearance fee, contingent payment, purchase clause, minimum appearances or promised playing time. The clubs SHALL share the wage under ordinary loan rules.
 - **AND** the contract page SHALL show the loan wage and expiry and omit the match-fee row
+
+#### Scenario: A requested loan outlasts the parent contract
+- **WHEN** the requested spell ends in May and the player's parent agreement expires in March of the same year
+- **THEN** the editor receives HTTP 400 and the contract, both rosters, finances, registration and history stay unchanged
+- **AND** a separately agreed renewal covering May allows the editor to submit the same loan again
+
+#### Scenario: A loan conflicts with an agreed move or lacks clearance
+- **WHEN** the player has a pending pre-contract or future purchase, or lacks the required registration clearance
+- **THEN** the editor receives HTTP 400 before the player moves or a loan is recorded
 
 #### Scenario: A two-season loan crosses a different calendar
 - **WHEN** an editor lends a player for two seasons from a parent whose league closes in December to a borrower whose league closes in May

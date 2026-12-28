@@ -1,14 +1,20 @@
+mod access;
+mod bracket;
 mod copa_libertadores;
+#[cfg(test)]
+mod edition_tests;
 mod european_league;
 mod fixture;
 mod group_stage;
+mod league_phase;
 mod qualification;
 mod registration;
-pub use registration::ContinentalSquad;
 pub(crate) use registration::ContinentalSquads;
+pub use registration::{ContinentalSquad, KeeperApproval};
 mod super_cup;
 mod types;
 
+pub use access::*;
 pub use copa_libertadores::*;
 pub use european_league::*;
 pub(crate) use fixture::ContinentalFixture;
@@ -16,6 +22,7 @@ pub use qualification::*;
 pub use super_cup::*;
 pub use types::*;
 
+use crate::competitions::FixtureId;
 use chrono::NaiveDate;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -26,6 +33,7 @@ pub struct ContinentalCompetitions {
     pub conference_league: ConferenceLeague,
     pub copa_libertadores: CopaLibertadores,
     pub super_cup: SuperCup,
+    pub(crate) settled_fixtures: FxHashSet<FixtureId>,
 }
 
 /// Continental fixture dates by club id, from
@@ -60,6 +68,7 @@ impl ContinentalCompetitions {
             conference_league: ConferenceLeague::new(),
             copa_libertadores: CopaLibertadores::new(),
             super_cup: SuperCup::new(),
+            settled_fixtures: FxHashSet::default(),
         }
     }
 

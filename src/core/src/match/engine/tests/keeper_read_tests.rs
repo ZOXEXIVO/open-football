@@ -15,7 +15,8 @@ use crate::r#match::engine::result::Score;
 use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::goalkeepers::states::shared::{
     KeeperAerialClaim, KeeperBallClaim, KeeperFeetDecision, KeeperOneOnOne, KeeperRead,
-    KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition, KeeperShotReaction, KeeperSmother,
+    KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition, KeeperShotDive,
+    KeeperShotReaction, KeeperSmother, KeeperSplitStep, ShotInterception,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::goalkeepers::states::{
@@ -345,6 +346,125 @@ fn the_keeper_claims_an_uncontested_ball_but_yields_it_to_a_closer_back() {
     }
 }
 
+/// Baltika, 2026-08-08_1301106_1523 at 358470 ms. Latyshonok is
+/// retreating as the ball settles, with Filin and the striker chasing.
+#[test]
+fn keeper_turns_and_meets_the_through_ball_outside_his_area_with_his_feet() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let (mut field, mut context, _) = scene((450., GOAL_Y));
+        context.rng = MatchRng::from_seed(358470);
+        let dir = side.forward_dir_x();
+        let x = |v| {
+            if side == PlayerSide::Left {
+                v
+            } else {
+                840. - v
+            }
+        };
+        let keeper = if side == PlayerSide::Left { 100 } else { 200 };
+        let back = outfielders(&field, side)[0];
+        let runner = outfielders(&field, side.opposite())[0];
+        put(&mut field, back, x(321.9), 230.3);
+        put(&mut field, runner, x(345.1), 271.6);
+        put(&mut field, keeper, x(101.8), 275.2);
+        let k = player_mut(&mut field, keeper);
+        k.velocity = Vector3::new(-dir * 0.32, -0.03, 0.);
+        k.skills.goalkeeping.rushing_out = 14.;
+        k.skills.mental.anticipation = 14.;
+        k.skills.mental.decisions = 14.;
+        field.ball.position = Vector3::new(x(196.9), 262.5, 0.11);
+        field.ball.velocity = Vector3::new(-dir * 0.245, -0.01, 0.);
+        field.ball.pass_target_player_id = Some(runner);
+        assert_eq!(
+            destination(
+                &mut field,
+                &context,
+                keeper,
+                GoalkeeperState::ReturningToGoal
+            ),
+            GoalkeeperState::ComingOut
+        );
+        for _ in 0..240 {
+            engine_tick(&mut field, &mut context);
+            assert!(!field.ball.held_in_hands);
+            if field.ball.current_owner.is_some() {
+                break;
+            }
+        }
+        assert_eq!(field.ball.current_owner, Some(keeper), "{side:?}");
+        assert!(
+            !context
+                .penalty_area(side == PlayerSide::Left)
+                .contains(&field.ball.position)
+        );
+    }
+}
+
+#[test]
+fn keeper_covers_a_diagonal_through_ball_that_will_roll_inside_the_post() {
+    // CSKA v Rubin, seed 2026081066. Ruiz's long diagonal is dropping
+    // ahead of a high keeper. Reaching it before it passes him is hard,
+    // but he has three seconds to get across its path before the line.
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let (mut field, mut context, _) = scene((450., GOAL_Y));
+        context.rng = MatchRng::from_seed(2026081066);
+        let right = side == PlayerSide::Right;
+        let x = |v| if right { v } else { 840.0 - v };
+        let towards = -side.forward_dir_x();
+        let keeper = if right { 200 } else { 100 };
+        let attackers = outfielders(&field, side.opposite());
+        for player in &mut field.players {
+            player.position.x = x(player.position.x);
+        }
+        put(&mut field, keeper, x(691.4), 246.3);
+        player_mut(&mut field, keeper).velocity = Vector3::new(towards * 0.04, 0., 0.);
+        field.ball.position = Vector3::new(x(539.9), 158.0, 2.2);
+        field.ball.velocity = Vector3::new(towards * 1.58, 0.497, -0.04);
+        field.ball.pass_target_player_id = Some(attackers[1]);
+        field.ball.previous_owner = Some(attackers[0]);
+        field.ball.flags.in_flight_state = 20;
+        let mut closest = f32::INFINITY;
+        for _ in 0..360 {
+            engine_tick(&mut field, &mut context);
+            let gk = field.get_player(keeper).unwrap();
+            closest = closest.min((field.ball.position - gk.position).xy().norm());
+            if field.ball.current_owner == Some(keeper)
+                || field.ball.last_touch_player_id == Some(keeper)
+            {
+                break;
+            }
+            if field.ball.in_net.is_some() {
+                break;
+            }
+        }
+        assert!(
+            closest < 10.0,
+            "{side:?} never covered the pass, closest {closest}"
+        );
+        assert!(
+            field.ball.current_owner == Some(keeper)
+                || field.ball.last_touch_player_id == Some(keeper),
+            "{side:?} did not reach the ball"
+        );
+        assert!(field.ball.in_net.is_none());
+        assert_eq!(field.get_player(keeper).unwrap().statistics.saves, 0);
+    }
+}
+
+#[test]
+fn a_keeper_does_not_race_a_runner_already_in_the_path_or_follow_a_ball_away() {
+    let (mut field, context, keeper) = scene((764., GOAL_Y));
+    let runner = outfielders(&field, PlayerSide::Left)[0];
+    field.ball.position = Vector3::new(634., GOAL_Y, 0.11);
+    field.ball.velocity = Vector3::new(0.7, 0., 0.);
+    assert!(read(&field, &context, keeper, KeeperRead::can_sweep));
+    put(&mut field, runner, 648., GOAL_Y);
+    assert!(!read(&field, &context, keeper, KeeperRead::can_sweep));
+    put(&mut field, runner, 420., GOAL_Y);
+    field.ball.velocity.x = -0.7;
+    assert!(!read(&field, &context, keeper, KeeperRead::can_sweep));
+}
+
 #[test]
 fn command_of_area_changes_whether_he_commits_to_a_marginal_ball() {
     let (mut field, context, keeper) = scene((820.0, GOAL_Y));
@@ -413,7 +533,7 @@ fn keeper_covers_a_backpass_running_inside_the_posts_without_chasing_it() {
         .note_deliberate_kick(back, team, context.current_tick());
     // The intended receiver has missed it.
     field.ball.pass_target_player_id = None;
-    let cover = |field: &MatchField| read(field, &context, keeper, KeeperMotion::backpass_cover);
+    let cover = |field: &MatchField| read(field, &context, keeper, KeeperMotion::goal_line_cover);
     let point = cover(&field).expect("on course for goal");
     assert_eq!(point, Vector3::new(814.0, GOAL_Y - 10.0, 0.0));
     field.ball.velocity.x = 0.10;
@@ -422,6 +542,46 @@ fn keeper_covers_a_backpass_running_inside_the_posts_without_chasing_it() {
     assert!(cover(&field).is_none(), "passes wide");
     field.ball.velocity = Vector3::new(-1.0, 0.0, 0.0);
     assert!(cover(&field).is_none(), "moving away");
+}
+
+#[test]
+fn goal_line_cover_tracks_only_live_uncontrolled_rolls_inside_the_posts() {
+    let (mut field, context, keeper) = scene((814.0, GOAL_Y));
+    let receiver = outfielders(&field, PlayerSide::Left)[0];
+    let cover = |field: &MatchField| read(field, &context, keeper, KeeperMotion::goal_line_cover);
+    field.ball.position = Vector3::new(792.0, GOAL_Y + 18.0, 0.0);
+    field.ball.velocity = Vector3::new(0.45, 0.0, 0.0);
+    field.ball.current_owner = Some(receiver);
+    field.ball.pass_target_player_id = Some(receiver);
+    assert!(
+        cover(&field).is_some(),
+        "the receiver has yet to make contact"
+    );
+    field.ball.controlled_by = Some(receiver);
+    assert!(cover(&field).is_none());
+    field.ball.controlled_by = None;
+    field.ball.current_owner = None;
+    field.ball.pass_target_player_id = None;
+    field.ball.kickoff_taker = Some(receiver);
+    assert!(cover(&field).is_none());
+    field.ball.kickoff_taker = None;
+    field.ball.velocity.x = 0.1;
+    assert!(cover(&field).is_none(), "stops short");
+    field.ball.velocity.x = -0.45;
+    assert!(cover(&field).is_none(), "running away from goal");
+    field.ball.velocity.x = 0.45;
+    field.ball.position.y = GOAL_Y + GOAL_WIDTH + 1.0;
+    assert!(cover(&field).is_none(), "outside the post");
+    field.ball.position.y = GOAL_Y;
+    field.ball.velocity.z = 0.2;
+    assert!(cover(&field).is_none(), "rising ball");
+    field.ball.position = Vector3::new(837.0, 430.0, 0.0);
+    field.ball.velocity = Vector3::new(0.02, -1.05, 0.0);
+    let point = cover(&field).expect("an acute roll towards the centre");
+    assert!((point.y - GOAL_Y).abs() < 1.0);
+    shot_at(&mut field, Vector3::new(780.0, GOAL_Y, 0.0));
+    field.ball.position.z = 0.0;
+    assert!(cover(&field).is_none(), "shots keep their own response");
 }
 
 #[test]
@@ -504,6 +664,220 @@ fn a_struck_shot_sets_him_from_every_state() {
             "from {state:?}"
         );
     }
+}
+
+#[test]
+fn keeper_reacts_on_the_match_clock_even_when_a_shot_slows_down() {
+    let (mut field, mut context, keeper) = scene((814., GOAL_Y));
+    let from = Vector3::new(700., GOAL_Y + 18., 0.3);
+    shot_at(&mut field, from);
+    let struck = context.current_tick();
+    field.ball.last_shot_struck_tick = struck;
+    field.ball.cached_shot_target.as_mut().unwrap().goal_line_y = from.y;
+    let reaction = read(&field, &context, keeper, |ctx| {
+        KeeperShotReaction::reaction_ticks(&GoalkeeperSkillProfile::from_ctx(ctx))
+    });
+    for tick in 1..=28 {
+        context.total_match_time = (struck + tick) * 10;
+        field.ball.position.x = from.x + tick as f32 * 2.0;
+        field.ball.velocity.x = if tick < 10 { 2.0 } else { 1.15 };
+        read(&field, &context, keeper, |ctx| {
+            let step = GoalkeeperCatchingState::default().velocity(ctx).unwrap();
+            assert_eq!(KeeperShotReaction::since_strike(ctx), tick as f32);
+            assert_eq!(
+                step.y > 0.,
+                tick as f32 >= reaction,
+                "tick {tick}, {step:?}"
+            );
+        });
+    }
+    // The first half of the same flight was behind a wall.
+    field.ball.cached_shot_target.as_mut().unwrap().seen_from.x += 28.;
+    assert_eq!(
+        read(&field, &context, keeper, KeeperShotReaction::since_strike),
+        14.
+    );
+}
+
+#[test]
+fn keeper_chooses_the_save_at_his_depth_and_never_chases_a_beaten_shot() {
+    let (mut field, context, keeper) = scene((776., GOAL_Y));
+    for (across, height, expected) in [
+        (0., 0., None),
+        (0., 1.35, None),
+        (0., 2.40, Some(GoalkeeperState::Jumping)),
+        (-18., 0., Some(GoalkeeperState::Diving)),
+        (18., 1.35, Some(GoalkeeperState::Diving)),
+    ] {
+        let from = Vector3::new(676., GOAL_Y + across, 0.3);
+        shot_at(&mut field, from);
+        let shot = field.ball.cached_shot_target.as_mut().unwrap();
+        shot.goal_line_y = from.y;
+        // A dipping shot can be chest high here and low at the goal.
+        shot.goal_line_z = 0.;
+        field.ball.position = Vector3::new(736., from.y, height);
+        field.ball.velocity = Vector3::new(2., 0., 0.);
+        let state = read(&field, &context, keeper, |ctx| {
+            next_state(KeeperShotDive::launch(ctx))
+        });
+        assert_eq!(
+            state,
+            expected.map(PlayerState::Goalkeeper),
+            "{across} {height}"
+        );
+    }
+    for (x, rolled) in [(777., false), (776., false), (750., true)] {
+        field.ball.position.x = x;
+        field.ball.cached_shot_target.as_mut().unwrap().save_rolled = rolled;
+        read(&field, &context, keeper, |ctx| {
+            assert!(KeeperShotDive::launch(ctx).is_none());
+            assert_eq!(
+                GoalkeeperCatchingState::default().velocity(ctx),
+                Some(Vector3::zeros())
+            );
+        });
+    }
+}
+
+#[test]
+fn keeper_reconsiders_a_deflection_after_time_to_read_the_new_flight() {
+    for sign in [-1., 1.] {
+        let (mut field, context, keeper) = scene((812., GOAL_Y + sign * 12.));
+        let mental = &mut player_mut(&mut field, keeper).skills.mental;
+        mental.anticipation = 17.;
+        mental.positioning = 17.;
+        mental.decisions = 17.;
+        mental.concentration = 17.;
+        let from = Vector3::new(670., GOAL_Y, 0.);
+        shot_at(&mut field, from);
+        let target = field.ball.cached_shot_target.as_mut().unwrap();
+        target.goal_line_y = GOAL_Y + sign * 46.;
+        target.deflected = true;
+        field.ball.position = Vector3::new(772., GOAL_Y - sign * 15., 0.3);
+        field.ball.velocity = Vector3::new(2., -sign * 0.3, 0.);
+        field.ball.last_shot_struck_tick = context.current_tick() - 3;
+        read(&field, &context, keeper, |ctx| {
+            assert!(KeeperShotDive::launch(ctx).is_none());
+            assert_eq!(
+                GoalkeeperCatchingState::default().velocity(ctx),
+                Some(Vector3::zeros())
+            );
+        });
+        field.ball.last_shot_struck_tick = context.current_tick() - 51;
+        read(&field, &context, keeper, |ctx| {
+            let step = GoalkeeperCatchingState::default().velocity(ctx).unwrap();
+            assert!(step.y * sign < 0., "step {step:?}");
+            assert_eq!(
+                next_state(KeeperShotDive::launch(ctx)),
+                Some(PlayerState::Goalkeeper(GoalkeeperState::Diving)),
+            );
+        });
+    }
+}
+
+#[test]
+fn the_split_step_lands_in_time_for_the_first_directional_response() {
+    if !KeeperSplitStep::armed() {
+        return;
+    }
+    let (mut field, context, keeper) = scene((814., GOAL_Y));
+    player_mut(&mut field, keeper).skills.physical.agility = 20.;
+    shot_at(&mut field, Vector3::new(700., GOAL_Y, 0.));
+    field.ball.last_shot_struck_tick = context.current_tick() - 3;
+    read(&field, &context, keeper, |ctx| {
+        let apex = KeeperSplitStep::apex(ctx).unwrap();
+        let reaction = KeeperShotReaction::reaction_ticks(&GoalkeeperSkillProfile::from_ctx(ctx));
+        let landing = KeeperShotReaction::since_strike(ctx)
+            + Ball::hang_ticks(Ball::launch_speed_for_apex(apex));
+        assert!(apex > 0. && landing <= reaction + 0.001);
+    });
+}
+
+#[test]
+fn the_chest_stays_square_as_a_shot_passes_the_shoulder() {
+    for sign in [-1., 1.] {
+        let (mut field, context, keeper) = scene((810., GOAL_Y));
+        shot_at(&mut field, Vector3::new(700., GOAL_Y, 0.));
+        field.ball.position = Vector3::new(809., GOAL_Y + sign * 12., 1.);
+        let mut motion = read(&field, &context, keeper, |ctx| {
+            ctx.player
+                .keeper_motion
+                .unwrap()
+                .request(ctx, Vector3::zeros(), 0.42)
+        });
+        let p = player_mut(&mut field, keeper);
+        motion.integrate(p);
+        assert!(motion.facing.y.abs() < 0.001 && motion.facing.x < -0.99);
+        assert_eq!(p.velocity, Vector3::zeros());
+    }
+}
+
+#[test]
+fn the_last_step_loads_the_dive_without_leaving_the_ground() {
+    for sign in [-1., 1.] {
+        let (mut field, context, keeper) = scene((810., GOAL_Y));
+        let y = GOAL_Y + sign * 12.;
+        shot_at(&mut field, Vector3::new(710., y, 0.));
+        field.ball.cached_shot_target.as_mut().unwrap().goal_line_y = y;
+        field.ball.position = Vector3::new(730., y, 0.3);
+        field.ball.velocity = Vector3::new(2., 0., 0.);
+        player_mut(&mut field, keeper).transition_to(
+            PlayerState::Goalkeeper(GoalkeeperState::Diving),
+            TransitionSource::Handler,
+        );
+        let mut motion = read(&field, &context, keeper, |ctx| {
+            let mut motion = ctx
+                .player
+                .keeper_motion
+                .unwrap()
+                .request(ctx, Vector3::zeros(), 0.42);
+            motion.commit(ctx, None);
+            motion
+        });
+        let p = player_mut(&mut field, keeper);
+        let push = motion.action.unwrap().push;
+        assert!(push > motion.now);
+        while motion.now < push {
+            motion.integrate(p);
+            assert!(p.velocity.y * sign > 0. && p.velocity.norm() < 0.25);
+            assert!(!p.is_airborne());
+            p.position += p.velocity;
+            motion.finish_step(p);
+        }
+        motion.integrate(p);
+        assert!(motion.action.unwrap().launched);
+        assert!(p.velocity.y * sign > 0.);
+    }
+}
+
+#[test]
+fn keeper_push_meets_the_spinning_ball_at_the_time_of_the_crossing() {
+    let (mut field, context, keeper) = scene((810., GOAL_Y));
+    shot_at(&mut field, Vector3::new(660., GOAL_Y - 15., 0.1));
+    field.ball.position = Vector3::new(734., GOAL_Y, 1.4);
+    field.ball.velocity = Vector3::new(2., 0.4, 0.018);
+    field.ball.spin = Vector3::new(0.0, 0.25, 0.12);
+    let (_, z, ticks) = Ball::ballistic_crossing(
+        field.ball.position,
+        field.ball.velocity,
+        field.ball.spin,
+        810.,
+    )
+    .unwrap();
+    assert!(ticks > 38.);
+    player_mut(&mut field, keeper).transition_to(
+        PlayerState::Goalkeeper(GoalkeeperState::Diving),
+        TransitionSource::Handler,
+    );
+    read(&field, &context, keeper, |ctx| {
+        let meeting = ShotInterception::read(ctx, &GoalkeeperSkillProfile::from_ctx(ctx)).unwrap();
+        let mut motion = ctx.player.keeper_motion.unwrap();
+        motion.commit(ctx, None);
+        let action = motion.action.unwrap();
+        assert_eq!(action.target, meeting.point);
+        assert_eq!(action.target.z, z);
+        assert_eq!(action.meeting - action.start, ticks.round() as u64 * 10);
+    });
 }
 
 // ── A man through on goal ───────────────────────────────────────────────
@@ -1132,6 +1506,91 @@ fn engine_tick(field: &mut MatchField, context: &mut MatchContext) {
     context.increment_time();
 }
 
+/// Spartak – Baltika, 35th minute (2026-08-01_1529_1301106). Parada's
+/// delivery is rolling into the near post with Ćivić closer than the keeper.
+/// Mirror the same two seconds at both ends, with no shot on the ball.
+#[test]
+fn keeper_meets_paradas_goal_bound_ground_cross() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let x = |v| {
+            if side == PlayerSide::Left {
+                v
+            } else {
+                840.0 - v
+            }
+        };
+        let (mut field, mut context, _) = scene((540.0, GOAL_Y));
+        context.rng = MatchRng::from_seed(35);
+        let keeper = field
+            .players
+            .iter()
+            .find(|p| p.side == Some(side) && p.tactical_position.current_position.is_goalkeeper())
+            .unwrap()
+            .id;
+        let passer = outfielders(&field, side.opposite())[0];
+        let defender = outfielders(&field, side)[0];
+        put(&mut field, keeper, x(28.6), 295.9);
+        // Keep the full-back on his recorded track (120 ms samples).
+        // Left to his own AI in an empty box he'd intercept the cross.
+        let track = [
+            (30.2, 299.0),
+            (31.2, 296.8),
+            (32.3, 295.2),
+            (33.1, 294.5),
+            (34.1, 294.0),
+            (34.9, 294.3),
+            (35.5, 295.3),
+            (35.7, 296.7),
+            (35.4, 298.5),
+            (34.6, 300.4),
+            (33.3, 302.3),
+            (31.6, 303.9),
+            (29.6, 304.8),
+            (27.4, 305.2),
+            (25.0, 305.1),
+            (22.5, 304.5),
+            (19.9, 303.5),
+        ];
+        put(&mut field, passer, x(181.8), 520.9);
+        field.ball.position = Vector3::new(x(59.8), 377.1, 0.0);
+        field.ball.velocity = Vector3::new(-side.forward_dir_x() * 0.366, -0.524, 0.0);
+        field.ball.previous_owner = Some(passer);
+        let team = field.get_player(passer).unwrap().team_id;
+        field
+            .ball
+            .record_touch(passer, team, context.current_tick(), true);
+        let mut closest = f32::INFINITY;
+        let mut met = false;
+        for t in 0..200 {
+            if t % 12 == 0 {
+                let (dx, dy) = track[t / 12];
+                put(&mut field, defender, x(dx), dy);
+            }
+            engine_tick(&mut field, &mut context);
+            let player = field.get_player(keeper).unwrap();
+            let gap = (player.position - field.ball.position).norm();
+            closest = closest.min(gap);
+            if t == 75 {
+                assert!(
+                    player.position.y > 302.0,
+                    "{side:?}: still waiting at {:?}",
+                    player.position
+                );
+            }
+            if field.ball.controlled_by == Some(keeper)
+                || (field.ball.current_owner == Some(keeper) && field.ball.held_in_hands)
+            {
+                assert!(closest < 10.0, "claimed without getting within reach");
+                assert!(x(field.ball.position.x) > 0.0);
+                assert!(field.ball.cached_shot_target.is_none());
+                met = true;
+                break;
+            }
+        }
+        assert!(met, "{side:?}: missed the cross, nearest gap {closest}");
+    }
+}
+
 /// **A cross he comes for is decided once.** The contest decides it as it
 /// is delivered and keeps its call on the ball; what he does with the ball
 /// when it reaches him is that call, whatever the dice do afterwards.
@@ -1706,6 +2165,23 @@ fn a_keeper_caught_moving_reacts_later() {
         !reacted(&field, running).1,
         "the keeper caught running had reacted as soon as the set one"
     );
+}
+
+#[test]
+fn keeper_retreats_to_cover_the_near_post_as_the_winger_draws_level() {
+    // CSKA v Akron, 91:41. The keeper had been set for three seconds
+    // while the attacker carried the ball past his depth on the wing.
+    for sign in [-1., 1.] {
+        let at = (840.0 - 37.7, GOAL_Y + sign * 24.1);
+        let (mut field, context, keeper) = scene(at);
+        field.ball.position = Vector3::new(840.0 - 37.7, GOAL_Y + sign * 45.0, 0.0);
+        read(&field, &context, keeper, |ctx| {
+            let step = GoalkeeperPreparingForSaveState::default()
+                .velocity(ctx)
+                .unwrap();
+            assert!(step.x > 0.0, "near-post recovery {step:?}");
+        });
+    }
 }
 
 #[test]

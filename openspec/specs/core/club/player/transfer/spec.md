@@ -363,3 +363,20 @@ The player SHALL compare the available job with staying and with other credible 
 - **WHEN** a different club has a compatible live permanent job offering secure terms and timely starts while the player considers a loan
 - **THEN** the player can prefer that job
 - **AND** an offer first received later cannot change the earlier decision
+
+### Requirement: A player's departure has an effective date
+
+A player's market status SHALL distinguish interest, an accepted bid, preparation for immediate departure and a signed commitment to move later. A future departure SHALL preserve the current club's right to select him until the move takes effect, subject to his registration and the fixture rules. The record SHALL identify the destination and relevant date or condition. Only incompatible commitments SHALL prevent further moves. Resolving a separate negotiation SHALL leave existing agreements intact.
+
+#### Scenario: A January agreement for summer
+- **WHEN** the player agrees to join a rival after his current contract expires in June
+- **THEN** his club can plan his replacement and select him in the spring
+- **AND** the future employer has no playing rights and the player cannot sign a conflicting agreement
+
+#### Scenario: A second negotiation expires
+- **WHEN** an earlier enquiry expires after a future deal with another club has become binding
+- **THEN** the player's departure still names the agreed club and date and his current availability is unchanged
+
+#### Scenario: Immediate talks collapse
+- **WHEN** an imminent transfer falls through at the medical
+- **THEN** protection specific to that transfer ends and the player's existing injury or competition restrictions remain

@@ -69,6 +69,11 @@ impl<'gc> FinanceTickContext<'gc> {
 }
 
 impl TickContext for FinanceTickContext<'_> {
+    // The simulation consumes the result and discards the system reports.
+    fn trace_systems(&self) -> bool {
+        cfg!(feature = "profile-simulation")
+    }
+
     fn calendar(&self) -> TickCalendar {
         self.calendar
     }

@@ -8,6 +8,7 @@ use crate::r#match::engine::ball::ball::AwaitedRestart;
 use crate::r#match::engine::ball::ball::FoulWalk;
 use crate::r#match::engine::ball::ball::KeeperResult;
 use crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE;
+use crate::r#match::engine::ball::ball::ProvisionalSave;
 use crate::r#match::engine::ball::ball::RestartQuiet;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::block_diag::StrikeOrigin;
@@ -65,15 +66,13 @@ use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
 use crate::r#match::engine::psychology::{
     ActionLapse, LapseFamily, NegativeEvent, PositiveEvent, PsychState,
 };
-use crate::r#match::engine::result::DeadTime;
+use crate::r#match::engine::result::{CardEvent, CardKind, DeadTime, ExitReason};
 use crate::r#match::engine::set_pieces::{FreeKickBand, SetPieces};
 use crate::r#match::engine::zones::MatchZone;
 use crate::r#match::engine::zones::Progression;
 use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::goalkeepers::states::shared::KeeperAerialClaim;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
-#[cfg(feature = "match-logs")]
-use crate::r#match::player::diagnostics::defender_census::DefenderCensus;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::{DeflectionKind, TakeRule};
 #[cfg(feature = "match-logs")]
@@ -110,8 +109,8 @@ use crate::r#match::shared_states::{
 };
 use crate::r#match::{
     ChanceDetail, GoalDetail, GoalPosition, HighlightSelector, MatchContext, MatchField,
-    MatchPlayer, OffsideLine, OffsideSnapshot, PassOriginRestart, PlayerSide,
-    ResultMatchPositionData, ShotTarget,
+    MatchPlayer, OffsideSnapshot, PassOriginRestart, PlayerSide, ResultMatchPositionData,
+    ShotTarget,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::CardDiag;
@@ -125,6 +124,7 @@ use crate::mid_run_diag::RestartCensus;
 use crate::mid_run_diag::SetPieceDiag;
 use log::debug;
 use nalgebra::Vector3;
+use serde::{Deserialize, Serialize};
 use std::cmp;
 use std::env::var;
 use std::sync::OnceLock;
@@ -896,7 +896,7 @@ pub struct FoulCommitted {
 /// `Normal`: shirt pull, mistimed challenge → occasional yellow.
 /// `Reckless`: studs-up, late, from behind → high yellow, sometimes red.
 /// `Violent`: denial of goalscoring opportunity or violent conduct → direct red.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FoulSeverity {
     Normal,
     Reckless,
@@ -906,7 +906,7 @@ pub enum FoulSeverity {
 /// What the offence was, the way a referee's report lists it. Carried on
 /// the foul event so the whistled, booked and sent-off rates can be read
 /// per source rather than as one number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FoulSource {
     Tackle,
     Holding,
@@ -1695,10 +1695,9 @@ impl PlayerEventDispatcher {
         // are exempt by rule. Normal goalkeeper open-play passes
         // are NOT exempt — the previous "exempt all GK passes"
         // shortcut hid genuine offsides on long GK clearances.
-        let snapshot = Self::build_offside_snapshot(
+        let snapshot = field.ball.offside_at_kick(
             pass_event_model.from_player_id,
-            field.ball.pass_origin_restart,
-            field,
+            &field.players,
             context.current_tick(),
         );
         Self::note_offside_trap(
@@ -2013,7 +2012,7 @@ impl PlayerEventDispatcher {
             shoot_event_model.from_player_id,
             // The shot says what it is: a header is a header
             // whatever state the emitter has already moved on to.
-            shoot_event_model.shot_type == ShotType::Header,
+            shoot_event_model.shot_type.is_header(),
             field,
             context.current_tick(),
         ) {
@@ -2228,19 +2227,15 @@ impl PlayerEventDispatcher {
     }
 
     /// A man who was offside when a team-mate last played the ball plays
-    /// it now without ever having had it — a header, a volley, a touch on.
-    /// The flag goes up instead of the strike. A man who owns the ball was
-    /// judged when he gained it.
+    /// it now. A grant and a strike can arrive in the same event batch,
+    /// before the next ownership check.
     fn offside_on_strike(
         striker_id: u32,
         field: &mut MatchField,
         context: &MatchContext,
         remaining_events: &mut Vec<Event>,
     ) -> bool {
-        if field.ball.current_owner == Some(striker_id) {
-            return false;
-        }
-        let mut flagged = EventCollection::with_capacity(2);
+        let mut flagged = EventCollection::new();
         if !field
             .ball
             .flag_offside_striker(context, &field.players, striker_id, &mut flagged)
@@ -2295,7 +2290,9 @@ impl PlayerEventDispatcher {
             || player.is_striking_in_the_air()
             || field.ball.pending_aerial_strike == Some(striker_id);
         // A keeper's fist reaches what his claim committed him to.
-        let reached = if player.state == PlayerState::Goalkeeper(GoalkeeperState::Punching) {
+        let reached = if declared_aerial {
+            PlayerReach::can_head_now(field.ball.position, player)
+        } else if player.state == PlayerState::Goalkeeper(GoalkeeperState::Punching) {
             KeeperAerialClaim::within_reach(player, field.ball.position)
         } else {
             PlayerReach::can_strike(&field.ball, player, aerial)
@@ -2399,6 +2396,10 @@ impl PlayerEventDispatcher {
             PlayerEvent::ChallengeSpent(id, missed) => {
                 if let Some(player) = field.get_player_mut(id) {
                     player.on_challenge_spent(missed);
+                    #[cfg(feature = "match-logs")]
+                    if matches!(missed, Some(ChallengeKind::Block | ChallengeKind::Slide)) {
+                        field.ball.delivery_tally.missed_challenges += 1;
+                    }
                 }
             }
             PlayerEvent::Dispossessed(id, taker) => {
@@ -2631,6 +2632,7 @@ impl PlayerEventDispatcher {
         field: &mut MatchField,
         context: &MatchContext,
     ) -> bool {
+        let goal = field.ball.in_net;
         let Some(player) = field.get_player_mut(player_id) else {
             return false;
         };
@@ -2642,7 +2644,14 @@ impl PlayerEventDispatcher {
         // aren't counted as an on-target shot for the defender that
         // deflected the ball.
         if !is_auto_goal {
-            player.memory.credit_shot_on_target();
+            // A scoring delivery counts as an attempt even though the
+            // original action was a pass and had no shot xG estimate.
+            if let Some(tick) = goal.and_then(|net| net.unrecorded_attempt_tick) {
+                player.memory.record_shot(tick);
+            }
+            if goal.is_none_or(|net| net.provisional_save.is_none()) {
+                player.memory.credit_shot_on_target();
+            }
             #[cfg(feature = "match-logs")]
             {
                 save_accounting_stats::ON_TARGET_FROM_GOAL.fetch_add(1, Ordering::Relaxed);
@@ -2663,7 +2672,27 @@ impl PlayerEventDispatcher {
         context: &mut MatchContext,
     ) {
         let shot_xg = field.ball.last_shot_xgot;
-        if let Some(scoring_team) = scorer_team_id {
+        if let Some(save) = field.ball.in_net.and_then(|net| net.provisional_save) {
+            // The attempt, on-target credit, shot faced and xG faced were
+            // already counted at contact. Only the outcome has changed.
+            if let Some(keeper) = field.get_player_mut(save.keeper) {
+                keeper.statistics.saves -= 1;
+                keeper.statistics.xg_prevented -= 2.0 * save.xgot;
+            }
+            if save.penalty
+                && let Some(i) = context
+                    .penalty_saves
+                    .iter()
+                    .rposition(|&id| id == save.keeper)
+            {
+                context.penalty_saves.remove(i);
+            }
+            #[cfg(feature = "match-logs")]
+            {
+                save_accounting_stats::SAVES_CREDITED[save.site].fetch_sub(1, Ordering::Relaxed);
+                save_accounting_stats::ON_TARGET_PAIRED[save.site].fetch_sub(1, Ordering::Relaxed);
+            }
+        } else if let Some(scoring_team) = scorer_team_id {
             let conceding_gk_id = field
                 .players
                 .iter()
@@ -3751,7 +3780,11 @@ impl PlayerEventDispatcher {
 
         // Extract player skills and condition
         let player = field.get_player(event_model.from_player_id).unwrap();
-        let passer_position = player.position;
+        let passer_position = if field.ball.goal_kick_taker == Some(player.id) {
+            field.ball.position
+        } else {
+            player.position
+        };
         let passer_side = player.side;
         let passer_team_id = player.team_id;
         let skills = PassSkills::from_player(player, minute);
@@ -4449,7 +4482,9 @@ impl PlayerEventDispatcher {
             context.current_tick(),
         );
 
-        field.ball.previous_owner = field.ball.current_owner;
+        // A first-time pass has a passer even when nobody controlled
+        // the incoming ball. Both interception and blocking read this id.
+        field.ball.previous_owner = Some(event_model.from_player_id);
         field.ball.current_owner = None;
         field.ball.controlled_by = None;
         field.ball.pass_target_player_id = Some(event_model.to_player_id);
@@ -5071,6 +5106,10 @@ impl PlayerEventDispatcher {
             let astray = field.ball.pass_went_astray();
             field.ball.clear_pending_pass_metadata();
             if astray {
+                #[cfg(feature = "match-logs")]
+                {
+                    field.ball.delivery_tally.misplaced += 1;
+                }
                 Self::lose_ball(passer_id, LapseFamily::Pass, field, context);
             } else {
                 Self::note_turnover(passer_id, field, context);
@@ -5234,7 +5273,7 @@ impl PlayerEventDispatcher {
         let Some(player) = field.players.iter().find(|p| p.id == player_id) else {
             return false;
         };
-        if !player.can_play_ball() {
+        if !player.can_play_ball() || field.ball.smother_obstructs_reclaim(player, &field.players) {
             return false;
         }
         if field.ball.within_possession_reach(player) {
@@ -5272,6 +5311,10 @@ impl PlayerEventDispatcher {
         let missed = (outcome == TackleOutcome::Missed).then_some(ChallengeKind::Block);
         if let Some(player) = field.get_player_mut(claimer) {
             player.on_challenge_spent(missed);
+            #[cfg(feature = "match-logs")]
+            if missed.is_some() {
+                field.ball.delivery_tally.missed_challenges += 1;
+            }
         }
         if let TackleOutcome::Foul(severity) = outcome {
             Self::handle_commit_foul_event(
@@ -6447,10 +6490,13 @@ impl PlayerEventDispatcher {
             && let Some(side) = setup.shooter_side
         {
             for other in field.players.iter() {
-                if other.id == shoot_event_model.from_player_id {
-                    continue;
-                }
-                if other.side == Some(side) {
+                // A keeper can only redirect the ball when he actually
+                // reaches it. His contact is settled later by the save.
+                if other.id == shoot_event_model.from_player_id
+                    || other.off_pitch
+                    || other.side != Some(side.opposite())
+                    || other.tactical_position.current_position.is_goalkeeper()
+                {
                     continue;
                 }
                 let to_other = other.position - setup.shooter_position;
@@ -6490,21 +6536,19 @@ impl PlayerEventDispatcher {
             field.ball.pass_origin_restart,
             PassOriginRestart::Corner | PassOriginRestart::DirectFreeKick
         );
-        let setpiece_bonus = if is_set_piece { 0.12 } else { 0.0 };
+        let setpiece_bonus = if is_set_piece && defenders_in_lane > 0 {
+            0.12
+        } else {
+            0.0
+        };
         let deflection_chance = (defenders_in_lane as f32 * 0.04 + setpiece_bonus).min(0.26);
         let deflected = was_offtarget && rng.random_range(0.0f32..1.0) < deflection_chance;
         #[cfg(feature = "match-logs")]
         if was_offtarget {
             ShotAccuracyDiag::note_lane(defenders_in_lane, deflected);
         }
-        // Save the pre-deflection trajectory: when a deflection fires, the
-        // GK shouldn't track the new trajectory in mid-flight — real
-        // deflections happen close to arrival and the keeper has already
-        // committed to the original line. We keep `original_y_target` for
-        // building the GK's cached intercept point further down so they
-        // sprint toward the off-target path while the ball arcs into the
-        // corner. Without this the GK would just reposition mid-flight
-        // and reach the deflected target with no penalty.
+        // The keeper starts with the original aim. He needs time to
+        // react again before he can correct for the deflection.
         let original_y_target = actual_y_target;
         let actual_y_target = if deflected {
             // Bias to the FAR corner (|offset| 0.78..0.97 of goal half-
@@ -7532,20 +7576,19 @@ impl PlayerEventDispatcher {
         {
             field.ball.touch_kind_hint = Some(TouchKind::Shot);
         }
+        // A shot is a team-mate playing the ball: a rebound off the keeper
+        // or the post to a man who was offside when it was struck is
+        // offside.
+        field.ball.offside_snapshot = field.ball.offside_at_kick(
+            shoot_event_model.from_player_id,
+            &field.players,
+            context.current_tick(),
+        );
         field.ball.record_touch(
             shoot_event_model.from_player_id,
             setup.shooter_team_id,
             context.current_tick(),
             false,
-        );
-        // A shot is a team-mate playing the ball: a rebound off the keeper
-        // or the post to a man who was offside when it was struck is
-        // offside.
-        field.ball.offside_snapshot = Self::build_offside_snapshot(
-            shoot_event_model.from_player_id,
-            field.ball.pass_origin_restart,
-            field,
-            context.current_tick(),
         );
         #[cfg(feature = "match-logs")]
         {
@@ -8483,34 +8526,39 @@ impl PlayerEventDispatcher {
             return;
         }
 
-        // Re-enabled red cards. The unified foul model + GK violent
-        // recalibration brought foul frequency into the spec band, so
-        // sending players off no longer cascades into half-empty teams.
-        // Direct reds and second yellows both fully send the fouler off.
-        let (second_yellow, ends_with_red, temperament_for_psych) = {
-            let player = match field.get_player_mut(fouler_id) {
-                Some(p) => p,
-                None => return,
-            };
-            let temperament = player.attributes.temperament;
-            if direct_red {
-                player.statistics.add_red_card(match_second);
-                context.tally.note_card(source, true);
-                (false, true, temperament)
+        let Some(player) = field.get_player_mut(fouler_id).filter(|p| !p.off_pitch) else {
+            return;
+        };
+        let team_id = player.team_id;
+        let temperament_for_psych = player.attributes.temperament;
+        let kind = if direct_red {
+            CardKind::DirectRed
+        } else {
+            player.yellow_cards = player.yellow_cards.saturating_add(1);
+            player.statistics.add_yellow_card(match_second);
+            context.tally.note_card(source, false);
+            #[cfg(feature = "match-logs")]
+            CardDiag::note(if player.yellow_cards >= 2 { 2 } else { 1 });
+            if player.yellow_cards >= 2 {
+                CardKind::SecondYellow
             } else {
-                player.yellow_cards = player.yellow_cards.saturating_add(1);
-                player.statistics.add_yellow_card(match_second);
-                let promoted = player.yellow_cards >= 2;
-                #[cfg(feature = "match-logs")]
-                CardDiag::note(if promoted { 2 } else { 1 });
-                context.tally.note_card(source, false);
-                if promoted {
-                    context.tally.note_card(source, true);
-                    player.statistics.add_red_card(match_second);
-                }
-                (promoted, promoted, temperament)
+                CardKind::Caution
             }
         };
+        let ends_with_red = kind != CardKind::Caution;
+        if ends_with_red {
+            player.statistics.add_red_card(match_second);
+            context.tally.note_card(source, true);
+            context.record_departure(player, ExitReason::Dismissal);
+        }
+        context.participation.cards.push(CardEvent {
+            player_id: fouler_id,
+            team_id,
+            time_ms: match_second,
+            kind,
+            source: Some(source),
+            severity: Some(severity),
+        });
 
         // The name goes in the book before play restarts.
         let pause_ms = if ends_with_red {
@@ -8535,86 +8583,13 @@ impl PlayerEventDispatcher {
             .psychology
             .record_negative(fouler_id, NegativeEvent::YellowCard, psych_tick);
 
-        if ends_with_red && let Some(team_id) = field.get_player(fouler_id).map(|p| p.team_id) {
+        if ends_with_red {
             field.take_off(fouler_id, context.coach_for_team(team_id).spare_line());
+            context.players.remove_player(fouler_id);
+            context.sync_roles(field);
             context.on_sending_off(team_id);
-            // Roster effectively changed (one fewer active player) —
-            // invalidate the cached team skill composites.
-            context.invalidate_skill_aggregates();
-
-            if second_yellow {
-                debug!(
-                    "Second yellow → red: player {} at {}s (severity {:?})",
-                    fouler_id, match_second, severity
-                );
-            } else {
-                debug!(
-                    "Direct red: player {} at {}s (severity {:?})",
-                    fouler_id, match_second, severity
-                );
-            }
-        } else {
-            debug!(
-                "Yellow card: player {} at {}s (severity {:?})",
-                fouler_id, match_second, severity
-            );
         }
-    }
-
-    /// Build an offside snapshot at pass-kick. The actual offside call
-    /// fires later, when the receiver becomes active — see
-    /// `evaluate_offside_snapshot`.
-    /// Everybody in an offside position as `passer_id` plays the ball —
-    /// see [`OffsideSnapshot`].
-    fn build_offside_snapshot(
-        passer_id: u32,
-        origin: PassOriginRestart,
-        field: &MatchField,
-        tick: u64,
-    ) -> Option<OffsideSnapshot> {
-        if origin.is_offside_exempt() {
-            return None;
-        }
-        let passer = field.players.iter().find(|p| p.id == passer_id)?;
-        let passer_side = passer.side?;
-        let defending = match passer_side {
-            PlayerSide::Left => PlayerSide::Right,
-            PlayerSide::Right => PlayerSide::Left,
-        };
-        let line_x = OffsideLine::second_last(
-            field
-                .players
-                .iter()
-                .filter(|p| p.side == Some(defending) && !p.off_pitch)
-                .map(|p| p.position.x),
-            passer_side,
-        )?;
-        let snapshot = OffsideSnapshot::at_kick(
-            origin,
-            passer_id,
-            passer_side,
-            field.ball.position.x,
-            line_x,
-            field.size.half_width as f32,
-            field
-                .players
-                .iter()
-                .filter(|p| p.side == Some(passer_side) && !p.off_pitch)
-                .map(|p| (p.id, p.position.x)),
-            tick,
-        );
-        #[cfg(feature = "match-logs")]
-        if snapshot.is_some() {
-            RestartCensus::note_offside_snapshot();
-            if let Some(setter) = field
-                .players
-                .iter()
-                .find(|p| p.side == Some(defending) && !p.off_pitch && p.position.x == line_x)
-            {
-                DefenderCensus::note_offside_line(setter);
-            }
-        }
-        snapshot
+        debug!("{kind:?} for player {fouler_id} at {match_second}ms ({severity:?})");
     }
 
     /// A ball played to the runner the other side's line had stepped up
@@ -8846,6 +8821,20 @@ impl PlayerEventDispatcher {
         if Self::offside_on_strike(clearer_id, field, context, remaining_events) {
             return;
         }
+        // ClearBall also represents parries. A save keeps the original
+        // shot's snapshot alive for a rebound, a deliberate kick replaces it.
+        if !field.ball.cached_shot_target.is_some_and(|shot| {
+            shot.struck_on_frame(&context.goal_positions)
+                && field
+                    .get_player(clearer_id)
+                    .is_some_and(|p| p.side == Some(shot.defending_side))
+        }) {
+            field.ball.offside_snapshot =
+                field
+                    .ball
+                    .offside_at_kick(clearer_id, &field.players, context.current_tick());
+        }
+        field.ball.pass_origin_restart = PassOriginRestart::OpenPlay;
         Self::handle_clear_ball_event(clearer_id, velocity, miscued, credited, field, context);
     }
 
@@ -9006,6 +8995,18 @@ impl PlayerEventDispatcher {
             {
                 shooter.memory.credit_shot_on_target();
                 shooter_found = true;
+                if let Some(met) = &mut field.ball.shot_met
+                    && met.on_frame
+                    && met.shooter == sid
+                {
+                    met.save = Some(ProvisionalSave {
+                        keeper: gk_id,
+                        xgot: 0.0,
+                        penalty: false,
+                        #[cfg(feature = "match-logs")]
+                        site: 2,
+                    });
+                }
             }
             #[cfg(feature = "match-logs")]
             Self::dbg_save_credit(2, shooter_id.is_some(), shooter_id.is_none(), shooter_found);
@@ -9392,6 +9393,7 @@ impl PlayerEventDispatcher {
         // over, and a goal from the set piece is not its error.
         ball.close_giveaway();
         ball.pass_origin_restart = origin;
+        ball.direct_restart = Some((origin, taker_id));
         let team_id = field
             .players
             .iter()
@@ -9443,33 +9445,8 @@ impl PlayerEventDispatcher {
     }
 
     fn pick_penalty_taker(field: &MatchField, victim_side: PlayerSide) -> Option<u32> {
-        use crate::r#match::engine::set_pieces::{SetPieces, TakerScore};
-        field
-            .players
-            .iter()
-            .filter(|p| {
-                p.side == Some(victim_side)
-                    && !p.off_pitch
-                    && p.tactical_position.current_position.position_group()
-                        != PlayerFieldPositionGroup::Goalkeeper
-            })
-            .map(|p| TakerScore {
-                player_id: p.id,
-                score: SetPieces::score_penalty_taker(
-                    p.skills.technical.penalty_taking,
-                    p.skills.technical.finishing,
-                    p.skills.mental.composure,
-                    p.attributes.pressure,
-                    p.skills.technical.technique,
-                    0.0,
-                ),
-            })
-            .max_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(cmp::Ordering::Equal)
-            })
-            .map(|t| t.player_id)
+        use crate::r#match::engine::officiating::restart_plan::{RestartDuty, RestartPlan};
+        RestartPlan::choose(&field.players, victim_side, RestartDuty::Penalty).map(|p| p.id)
     }
 
     fn pick_free_kick_taker(
@@ -9477,43 +9454,21 @@ impl PlayerEventDispatcher {
         victim_side: PlayerSide,
         restart_pos: Vector3<f32>,
     ) -> Option<u32> {
-        use crate::r#match::engine::set_pieces::{SetPieces, TakerScore};
-        field
-            .players
-            .iter()
-            .filter(|p| {
-                p.side == Some(victim_side)
-                    && !p.off_pitch
-                    && p.tactical_position.current_position.position_group()
-                        != PlayerFieldPositionGroup::Goalkeeper
-            })
-            .map(|p| {
-                let dx = p.position.x - restart_pos.x;
-                let dy = p.position.y - restart_pos.y;
-                let dist = (dx * dx + dy * dy).sqrt();
-                // Distance penalty: a player 200u away isn't realistically
-                // walking over to take a quick free kick.
-                let dist_penalty = (dist / 200.0).clamp(0.0, 1.0) * 0.20;
-                let base = SetPieces::score_free_kick_taker(
-                    p.skills.technical.free_kicks,
-                    p.skills.technical.technique,
-                    p.skills.technical.long_shots,
-                    p.skills.technical.crossing,
-                    p.skills.mental.vision,
-                    p.skills.mental.composure,
-                    p.attributes.pressure,
-                );
-                TakerScore {
-                    player_id: p.id,
-                    score: base - dist_penalty,
-                }
-            })
-            .max_by(|a, b| {
-                a.score
-                    .partial_cmp(&b.score)
-                    .unwrap_or(cmp::Ordering::Equal)
-            })
-            .map(|t| t.player_id)
+        use crate::r#match::engine::officiating::restart_plan::RestartPlan;
+        use crate::r#match::engine::set_pieces::FreeKickBand;
+        let goal_x = if victim_side == PlayerSide::Left {
+            field.size.width as f32
+        } else {
+            0.0
+        };
+        let distance =
+            (restart_pos.x - goal_x).hypot(restart_pos.y - field.size.height as f32 * 0.5);
+        RestartPlan::choose(
+            &field.players,
+            victim_side,
+            FreeKickBand::from_distance(distance).into(),
+        )
+        .map(|p| p.id)
     }
 }
 

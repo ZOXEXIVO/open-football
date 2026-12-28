@@ -1,10 +1,12 @@
-use chrono::{Datelike, NaiveDate};
-use log::info;
+use chrono::NaiveDate;
+use std::collections::BTreeMap;
 
 use crate::continent::Continent;
+use crate::continent::national::finals::FinalsCalendar;
 use crate::continent::national::{
     CompetitionPhase, NationalCompetitionConfig, NationalCompetitionPhase, NationalTeamCompetition,
 };
+use crate::{EditionId, NationalTeamLevel};
 
 /// Manages global-scope competitions (e.g. World Cup) at the SimulatorData level.
 /// Qualifying runs per-continent; the tournament is assembled here from all zones.
@@ -12,6 +14,8 @@ use crate::continent::national::{
 pub struct GlobalCompetitions {
     pub configs: Vec<NationalCompetitionConfig>,
     pub tournaments: Vec<NationalTeamCompetition>,
+    pub feeder_playoffs: Vec<NationalTeamCompetition>,
+    pub blocked: BTreeMap<EditionId, String>,
 }
 
 impl GlobalCompetitions {
@@ -19,76 +23,37 @@ impl GlobalCompetitions {
         GlobalCompetitions {
             configs,
             tournaments: Vec::new(),
+            feeder_playoffs: Vec::new(),
+            blocked: BTreeMap::new(),
         }
     }
 
-    /// On June 1 of the tournament year, aggregate qualified teams from all continents
-    /// and create the tournament phase.
-    pub fn check_tournament_assembly(&mut self, date: NaiveDate, continents: &[Continent]) {
-        let month = date.month();
-        let day = date.day();
-
-        // Assembly happens on June 1 of the tournament year
-        if month != 6 || day != 1 {
-            return;
-        }
-
-        let year = date.year();
-
-        for config in &self.configs {
-            // Check if this is a tournament year for this competition
-            // Tournament year: qualifying started 2 years ago
-            let qualifying_start_year = year - 2;
-            if !config.should_start_cycle(qualifying_start_year) {
-                continue;
-            }
-
-            // Check if we already have an active tournament for this config
-            let already_active = self
-                .tournaments
-                .iter()
-                .any(|t| t.config.id == config.id && t.cycle_year == year as u16);
-
-            if already_active {
-                continue;
-            }
-
-            // Aggregate qualified teams from all continents
-            let mut all_qualified: Vec<u32> = Vec::new();
-            for continent in continents {
-                let qualified = continent
-                    .national_team_competitions
-                    .get_qualified_teams_for(config.id);
-                all_qualified.extend(qualified);
-            }
-
-            if all_qualified.is_empty() {
-                continue;
-            }
-
-            // Cap at tournament total_teams
-            all_qualified.truncate(config.tournament.total_teams as usize);
-
-            // Create tournament competition
-            let mut tournament = NationalTeamCompetition::new(config.clone(), year as u16);
-            tournament.qualified_teams = all_qualified;
-            tournament.phase = CompetitionPhase::GroupStage;
-            tournament.draw_tournament_groups(year);
-
-            info!(
-                "Global {} {} tournament assembled: {} teams",
-                config.name,
-                year,
-                tournament.qualified_teams.len()
-            );
-
-            self.tournaments.push(tournament);
+    pub fn competition(&self, fixture: &GlobalCompetitionFixture) -> &NationalTeamCompetition {
+        if fixture.phase == NationalCompetitionPhase::QualifyingPlayoff {
+            &self.feeder_playoffs[fixture.tournament_idx]
+        } else {
+            &self.tournaments[fixture.tournament_idx]
         }
     }
 
     /// Get all tournament fixtures for today
     pub fn get_todays_matches(&self, date: NaiveDate) -> Vec<GlobalCompetitionFixture> {
         let mut matches = Vec::new();
+
+        for (tournament_idx, feeder) in self.feeder_playoffs.iter().enumerate() {
+            for (group_idx, fixture_idx, game) in feeder.playoff_games(date) {
+                matches.push(GlobalCompetitionFixture {
+                    home_country_id: game.home_country_id,
+                    away_country_id: game.away_country_id,
+                    level: feeder.config.team_level,
+                    home_entitled: false,
+                    tournament_idx,
+                    phase: NationalCompetitionPhase::QualifyingPlayoff,
+                    group_idx,
+                    fixture_idx,
+                });
+            }
+        }
 
         for (tournament_idx, tournament) in self.tournaments.iter().enumerate() {
             match tournament.phase {
@@ -104,6 +69,8 @@ impl GlobalCompetitions {
                                 away_country_id: fixture.away_country_id,
                                 tournament_idx,
                                 phase: NationalCompetitionPhase::GroupStage,
+                                home_entitled: tournament.hosts.contains(&fixture.home_country_id),
+                                level: tournament.config.team_level,
                                 group_idx: group_idx as usize,
                                 fixture_idx: fix_idx,
                             });
@@ -120,6 +87,8 @@ impl GlobalCompetitions {
                                 away_country_id: fixture.away_country_id,
                                 tournament_idx,
                                 phase: NationalCompetitionPhase::Knockout,
+                                home_entitled: tournament.hosts.contains(&fixture.home_country_id),
+                                level: tournament.config.team_level,
                                 group_idx: bracket_idx,
                                 fixture_idx: fix_idx,
                             });
@@ -141,7 +110,17 @@ impl GlobalCompetitions {
         away_score: u8,
         penalty_winner: Option<u32>,
     ) {
-        if let Some(tournament) = self.tournaments.get_mut(fixture.tournament_idx) {
+        if fixture.phase == NationalCompetitionPhase::QualifyingPlayoff {
+            if let Some(feeder) = self.feeder_playoffs.get_mut(fixture.tournament_idx) {
+                feeder.record_playoff(
+                    fixture.group_idx,
+                    fixture.fixture_idx,
+                    home_score,
+                    away_score,
+                    penalty_winner,
+                );
+            }
+        } else if let Some(tournament) = self.tournaments.get_mut(fixture.tournament_idx) {
             match fixture.phase {
                 NationalCompetitionPhase::GroupStage => {
                     tournament.record_tournament_group_result(
@@ -166,18 +145,19 @@ impl GlobalCompetitions {
     }
 
     /// Check phase transitions for all active tournaments
-    pub fn check_phase_transitions(&mut self) {
-        for tournament in &mut self.tournaments {
-            let tournament_year = tournament.cycle_year as i32;
-
-            match tournament.phase {
-                CompetitionPhase::GroupStage => {
-                    tournament.check_tournament_groups_complete(tournament_year);
-                }
-                CompetitionPhase::Knockout => {
-                    tournament.progress_knockout(tournament_year);
-                }
-                _ => {}
+    pub fn check_phase_transitions(&mut self, continents: &[Continent]) {
+        for playoff in &mut self.feeder_playoffs {
+            playoff.advance_qualifying_playoffs();
+        }
+        for index in 0..self.tournaments.len() {
+            let tournament = &self.tournaments[index];
+            if tournament.ready_for_draw() {
+                let booked = FinalsCalendar::bookings(
+                    tournament.config.team_level,
+                    continents,
+                    &self.tournaments,
+                );
+                self.tournaments[index].advance_finals(&booked);
             }
         }
     }
@@ -186,6 +166,8 @@ impl GlobalCompetitions {
 /// A fixture from a global competition tournament phase
 #[derive(Debug, Clone)]
 pub struct GlobalCompetitionFixture {
+    pub level: NationalTeamLevel,
+    pub home_entitled: bool,
     pub home_country_id: u32,
     pub away_country_id: u32,
     pub tournament_idx: usize,

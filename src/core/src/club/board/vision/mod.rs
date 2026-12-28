@@ -158,43 +158,6 @@ impl VisionPlayingStyle {
         };
         palette[roll as usize % palette.len()]
     }
-
-    /// How poorly does `tactic` embody this style? 0 = fine, up to 2 = a
-    /// strong clash. Read as a monthly confidence drag, so the board
-    /// slowly loses patience with a manager whose football is not the
-    /// football he was hired to play. `Balanced` never drags.
-    pub fn drag_against(self, tactic: MatchTacticType) -> i32 {
-        use MatchTacticType::*;
-        use VisionPlayingStyle::*;
-
-        // Bias each formation on two axes: attacking weight (more forwards)
-        // and possession weight (tight midfield). Hand-tuned from conventional
-        // football wisdom rather than derived from match-engine values.
-        let (attacking, possession) = match tactic {
-            T343 => (2, 0),
-            T4222 => (2, 1),
-            T433 => (1, 2),
-            T4231 => (1, 2),
-            T4312 => (1, 1),
-            T442 => (0, 0),
-            T442Diamond | T442Narrow | T442DiamondWide => (0, 1),
-            T352 => (0, 0),
-            T4411 => (-1, 0),
-            T4141 => (-1, 1),
-            T451 => (-2, 0),
-            T1333 => (-2, -1),
-        };
-
-        match self {
-            Balanced => 0,
-            AttackingFootball => (1 - attacking).max(0),
-            DefensiveSolid => (1 + attacking).max(0),
-            Possession => (1 - possession).max(0),
-            DirectPlay => (possession).max(0),
-            HighPressing => (1 - possession).max(0) + (0 - attacking).max(0),
-            CounterAttack => (attacking - 1).max(0),
-        }
-    }
 }
 
 impl VisionYouthFocus {
@@ -361,64 +324,5 @@ impl ClubVision {
             Some(LongTermGoal::Survive) => 0.55,
             None => 0.85,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn balanced_vision_never_drags() {
-        for t in MatchTacticType::all() {
-            assert_eq!(VisionPlayingStyle::Balanced.drag_against(t), 0);
-        }
-    }
-
-    #[test]
-    fn attacking_vision_punishes_defensive_formations() {
-        assert!(VisionPlayingStyle::AttackingFootball.drag_against(MatchTacticType::T451) > 0);
-        assert!(VisionPlayingStyle::AttackingFootball.drag_against(MatchTacticType::T1333) > 0);
-    }
-
-    #[test]
-    fn attacking_vision_accepts_attacking_formations() {
-        assert_eq!(
-            VisionPlayingStyle::AttackingFootball.drag_against(MatchTacticType::T343),
-            0
-        );
-        assert_eq!(
-            VisionPlayingStyle::AttackingFootball.drag_against(MatchTacticType::T4222),
-            0
-        );
-    }
-
-    #[test]
-    fn defensive_vision_punishes_attacking_formations() {
-        assert!(VisionPlayingStyle::DefensiveSolid.drag_against(MatchTacticType::T343) > 0);
-        assert!(VisionPlayingStyle::DefensiveSolid.drag_against(MatchTacticType::T4222) > 0);
-    }
-
-    #[test]
-    fn possession_vision_accepts_possession_formations() {
-        assert_eq!(
-            VisionPlayingStyle::Possession.drag_against(MatchTacticType::T433),
-            0
-        );
-        assert_eq!(
-            VisionPlayingStyle::Possession.drag_against(MatchTacticType::T4231),
-            0
-        );
-    }
-
-    #[test]
-    fn counter_attack_vision_prefers_modest_formations() {
-        // T442 = balanced → fits counter-attack fine.
-        assert_eq!(
-            VisionPlayingStyle::CounterAttack.drag_against(MatchTacticType::T442),
-            0
-        );
-        // T343 = all-out attack → clashes with counter-attack's defensive base.
-        assert!(VisionPlayingStyle::CounterAttack.drag_against(MatchTacticType::T343) > 0);
     }
 }

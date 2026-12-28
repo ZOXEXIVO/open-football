@@ -161,15 +161,20 @@ impl TouchlineCase {
             assert!(views[&Self::ROTATION].ordinary && views[&Self::ROTATION].bench_pool);
             if injury {
                 assert!(side.substitutes.contains(&Self::ROTATION));
-                // The simplified engine uses the right midfielder in this
-                // fixture. Both coaches selected him on the bench.
+                // A change in the match can change the coach's substitutions.
+                // Exercise both outcomes on this sheet, then check the one
+                // that occurred. LoanResult compares the actual substitutions
+                // and minutes with the unobserved run across worker counts.
+                let rotation = &views[&Self::ROTATION];
                 assert_eq!(
-                    side.substitutes_used.contains(&Self::ROTATION),
-                    cfg!(feature = "match-stub")
+                    rotation.omission(false, true, false),
+                    Some(LoanOmission::UnusedSubstitute)
                 );
+                assert_eq!(rotation.omission(false, true, true), None);
+                let entered = side.substitutes_used.contains(&Self::ROTATION);
                 assert_eq!(
                     omission(Self::ROTATION),
-                    (!cfg!(feature = "match-stub")).then_some(LoanOmission::UnusedSubstitute)
+                    (!entered).then_some(LoanOmission::UnusedSubstitute)
                 );
                 assert_eq!(
                     omission(Self::KEEPER),

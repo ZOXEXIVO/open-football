@@ -365,10 +365,10 @@ mod tests {
 
     #[test]
     fn both_parsers_deliver_the_same_keeper_timeline() {
+        use crate::recording::fixtures::OVERHEAD;
         use crate::recording::playback::Playback;
-        let source = include_str!("fixtures/overhead.json");
-        let residue: Residue = serde_json::from_str(source).unwrap();
-        let fallback = Requests::decode(Request::Chunk(0), Some(source.as_bytes()), false);
+        let residue: Residue = serde_json::from_str(OVERHEAD).unwrap();
+        let fallback = Requests::decode(Request::Chunk(0), Some(OVERHEAD.as_bytes()), false);
         let woven = Delivery::Woven(
             0,
             Weave {

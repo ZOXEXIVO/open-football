@@ -449,13 +449,9 @@ pub struct Ball {
     /// winner. See [`AerialDelivery`] — this is what lets the corner and
     /// cross contests keep their duel and lose their teleport.
     pub aerial_delivery: Option<AerialDelivery>,
-    /// The man an [`AerialDelivery`] has just reached, waiting to be put
-    /// into his heading state.
-    ///
-    /// Stashed rather than applied because `Ball::update` holds the
-    /// players immutably — the same reason, and the same shape, as
-    /// [`Self::pending_set_piece_teleport`]. Drained by
-    /// `FootballEngine::apply_pending_aerial_strike`.
+    /// The winner to alert on the final approach of an aerial delivery.
+    /// The ball update borrows players immutably, so the engine passes the
+    /// award to the player before processing his state on the same tick.
     pub pending_aerial_strike: Option<u32>,
     /// Counter for "ball is owned but nothing is happening" stalls.
     /// The unowned-stall warning can't see these because ownership is
@@ -551,6 +547,8 @@ pub struct Ball {
     /// Read by the delayed-offside resolver. Resets to OpenPlay on any
     /// non-restart pass or once the pass-window expires.
     pub pass_origin_restart: PassOriginRestart,
+    /// Exact restart provenance until a different player touches the ball.
+    pub direct_restart: Option<(PassOriginRestart, u32)>,
     /// The set-piece phase play is still inside, if any — see
     /// [`PhaseOrigin`]. Opened when a restart is taken, closed by
     /// [`Ball::record_touch`] once the defence has the ball.
@@ -692,14 +690,7 @@ pub struct Ball {
     /// tame the strikes actually were. This value describes the STRIKE.
     pub last_shot_xgot: f32,
     pub last_shot_shooter_id: Option<u32>,
-    /// Tick the ball was last STRUCK as a shot, whoever has touched it
-    /// since. `check_goal` needs a property of the BALL here, not of
-    /// whoever happens to be its `previous_owner` when it crosses the
-    /// line: a keeper who gets a hand to a shot becomes the previous
-    /// owner, and the shot-provenance test then failed on him and
-    /// refused the goal. Measured 2026-08: 2604 balls per 300 matches
-    /// crossed the line and were rejected — 34% of all shots, and the
-    /// single largest reason the engine scored 1.6 goals a game.
+    /// Time of the previous shot, used to identify an untouched shot at a deflection.
     pub last_shot_struck_tick: u64,
     /// That shot was heading on frame as it was struck.
     pub last_shot_on_frame: bool,
@@ -968,10 +959,24 @@ impl ShotTarget {
 /// A shot met by the side defending against it before anybody else had
 /// touched it — the one ball an own goal is not made of when it was going
 /// in anyway.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShotMet {
     pub shooter: u32,
     pub on_frame: bool,
+    pub(crate) origin: GoalOrigin,
+    pub(crate) save: Option<ProvisionalSave>,
+}
+
+/// A keeper's touch has been credited, but the same ball can still roll
+/// over the line. The next touch replaces ShotMet, leaving a genuine save
+/// intact even if the same attacker scores from the rebound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ProvisionalSave {
+    pub keeper: u32,
+    pub xgot: f32,
+    pub penalty: bool,
+    #[cfg(feature = "match-logs")]
+    pub site: usize,
 }
 
 #[derive(Default, Clone)]
@@ -1602,6 +1607,12 @@ impl Ball {
     /// Record a meaningful touch. Drives restart resolution. `controlled`
     /// distinguishes a clean reception from a deflection / failed save.
     pub fn record_touch(&mut self, player_id: u32, team_id: u32, tick: u64, controlled: bool) {
+        if self
+            .direct_restart
+            .is_some_and(|(_, taker)| taker != player_id)
+        {
+            self.direct_restart = None;
+        }
         self.record_aerial_contact(player_id);
         self.shot_met = self.untouched_shot_against(team_id);
         // The first man to play a cross decides it: a team-mate completes
@@ -1743,6 +1754,8 @@ impl Ball {
         .then_some(ShotMet {
             shooter,
             on_frame: self.last_shot_on_frame,
+            origin: self.goal_origin(false),
+            save: None,
         })
     }
 
@@ -1763,6 +1776,7 @@ impl Ball {
     /// rather than zeroing individual fields, so a future field added
     /// to the open-play set is reset automatically.
     pub fn clear_open_play_metadata(&mut self) {
+        self.direct_restart = None;
         self.keeper_claim = None;
         #[cfg(feature = "match-logs")]
         {
@@ -1780,6 +1794,10 @@ impl Ball {
         self.shot_met = None;
         self.cross_in_flight = None;
         self.aerial_challengers = None;
+        self.aerial_contest_winner = None;
+        self.aerial_delivery = None;
+        self.pending_aerial_strike = None;
+        self.controlled_by = None;
         self.last_shot_on_frame = false;
         self.cached_shot_target = None;
         self.pass_target_player_id = None;
@@ -1798,8 +1816,6 @@ impl Ball {
         self.pending_failed_claim_charged = false;
         self.last_shot_xgot = 0.0;
         self.last_shot_shooter_id = None;
-        // A dead ball ends the shot: without this a stale strike would
-        // let the next pass that rolls over the line stand as a goal.
         self.last_shot_struck_tick = 0;
         #[cfg(feature = "match-logs")]
         {
@@ -2015,8 +2031,8 @@ impl Ball {
     }
 
     pub fn is_ball_outside(&self) -> bool {
-        self.position.x <= 0.0
-            || self.position.x >= self.field_width
+        self.position.x < -GoalFrame::BALL_RADIUS_UNITS
+            || self.position.x > self.field_width + GoalFrame::BALL_RADIUS_UNITS
             || self.position.y <= 0.0
             || self.position.y >= self.field_height
     }
@@ -2051,6 +2067,7 @@ impl Ball {
     /// centre spot, it is in the net travelling at whatever it was hit at.
     /// Sharing the body is what stops the two drifting apart.
     fn clear_for_dead_ball(&mut self) {
+        self.direct_restart = None;
         self.aerial_challengers = None;
         self.current_owner = None;
         self.controlled_by = None;

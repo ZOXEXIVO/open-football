@@ -40,10 +40,8 @@ impl ChemistryContextBuilder {
 
     /// Top-N leadership scores. Raw 0..20 attribute (skills.mental.leadership).
     fn top_leadership_scores(team: &Team) -> Vec<f32> {
-        let mut leadership: Vec<f32> = team
-            .players
-            .players
-            .iter()
+        let mut leadership: Vec<f32> = TeamSocialSnapshot::active_social_players(team)
+            .into_iter()
             .map(|p| p.skills.mental.leadership.clamp(0.0, 20.0))
             .collect();
         leadership.sort_by(|a, b| b.partial_cmp(a).unwrap_or(Ordering::Equal));
@@ -55,8 +53,12 @@ impl ChemistryContextBuilder {
     /// standing distinct from raw leadership.
     fn top_influence_scores(team: &Team) -> Vec<f32> {
         let mut influence_totals: FxHashMap<u32, f32> = FxHashMap::default();
-        for p in team.players.players.iter() {
+        let present = TeamSocialSnapshot::active_social_players(team);
+        for p in &present {
             for (id, rel) in p.relations.player_relations_iter() {
+                if !present.iter().any(|other| other.id == *id) {
+                    continue;
+                }
                 *influence_totals.entry(*id).or_insert(0.0) += rel.influence;
             }
         }

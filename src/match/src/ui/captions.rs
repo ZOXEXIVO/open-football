@@ -134,6 +134,7 @@ impl Captions {
         view: &View,
         squad: &Squad,
         recording: &Recording,
+        clock_opacity: f32,
     ) {
         let empty = recording.spans.nothing_recorded();
         if empty || !recording.loader.ready {
@@ -156,7 +157,7 @@ impl Captions {
         if view.lineup.presenting() {
             TeamSheet::draw(canvas, self);
         } else if !self.card.showing() {
-            Scoreboard::draw(canvas, self, &squad.aftermath);
+            Scoreboard::draw(canvas, self, &squad.aftermath, clock_opacity);
         }
         Watermark::draw(canvas);
         self.card.draw(canvas, self);
@@ -247,6 +248,28 @@ mod tests {
         let mut view = View::default();
         view.resize(Vec2::new(800., 450.), 800, 450);
         (config, squad, view)
+    }
+
+    #[test]
+    fn play_shows_all_surnames_except_in_first_person() {
+        let (config, squad, mut view) = pitch();
+        let mut recording = Recording::new(Playback::new(10000.));
+        recording.playback.playing = true;
+        let mut canvas = Overlay::default();
+        let mut names = |view: &View| {
+            canvas.begin(view.logical, 800, 450);
+            Captions::players(&mut canvas, &config, view, &squad, &mut recording, false);
+            canvas.boxes().count()
+        };
+        let all = 2 * "LeeAliDiaz".len();
+        assert_eq!(names(&view), all);
+        view.pick(view.project(Vec3::Y).unwrap(), &squad);
+        assert_eq!(view.subject.id(), Some(10));
+        assert_eq!(names(&view), all);
+        view.first_person(10, &squad);
+        assert_eq!(names(&view), 0);
+        view.reset();
+        assert_eq!(names(&view), all);
     }
 
     #[test]

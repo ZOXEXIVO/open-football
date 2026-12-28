@@ -2,6 +2,7 @@
 mod drawing;
 mod portraits;
 mod selection_replay;
+mod realism_observations;
 
 use axum::http::header as response_header;
 use axum::response::IntoResponse;
@@ -30,7 +31,7 @@ use core::midfielder_census::{
 };
 use core::r#match::engine::forwarders::states::ForwardState;
 use core::r#match::engine::midfielders::states::MidfielderState;
-use core::r#match::FootballEngine;
+use core::r#match::{FootballEngine, MatchEngineConfig, MatchResultRaw};
 use core::r#match::MatchSquad;
 use core::r#match::engine::defenders::states::DefenderState;
 use core::r#match::engine::goalkeepers::states::state::GoalkeeperState;
@@ -62,15 +63,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 const RANDOM_LEVEL_MIN: u8 = 6;
 const RANDOM_LEVEL_MAX: u8 = 18;
 
-/// Allocation-counting global allocator — compiled in only with
-/// `--features alloc-count`. Two relaxed atomics per alloc: fine for
-/// counting, but it skews the timing benchmark, so the default build
-/// keeps the plain system allocator. `Bench::run` prints allocs/match
-/// and bytes/match when this is active.
-#[cfg(feature = "alloc-count")]
+/// The match profile includes allocation counts. A plain benchmark
+/// keeps the system allocator for timing without instrumentation.
+#[cfg(feature = "profile-match")]
 mod alloc_count {
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::cell::Cell;
+    use std::cmp::Reverse;
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -82,7 +81,7 @@ mod alloc_count {
     /// can attribute allocation volume to call sites. Backtrace capture
     /// itself allocates, so a thread-local recursion guard keeps the
     /// sampler from re-entering itself. Set OF_ALLOC_STACKS=1 to enable
-    /// (needs the `profiling` cargo profile for symbolicated frames).
+    /// with CARGO_PROFILE_RELEASE_DEBUG=true for symbolicated frames.
     const SAMPLE_EVERY: u64 = 512;
     static STACKS_ENABLED: AtomicU64 = AtomicU64::new(u64::MAX); // MAX = unresolved
     pub static SITE_COUNTS: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
@@ -103,7 +102,7 @@ mod alloc_count {
     }
 
     fn maybe_sample(calls_so_far: u64) {
-        if calls_so_far % SAMPLE_EVERY != 0 || !stacks_enabled() {
+        if !calls_so_far.is_multiple_of(SAMPLE_EVERY) || !stacks_enabled() {
             return;
         }
         IN_SAMPLER.with(|flag| {
@@ -184,7 +183,7 @@ mod alloc_count {
             return;
         };
         let mut rows: Vec<(String, u64)> = map.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|row| Reverse(row.1));
         let total: u64 = rows.iter().map(|r| r.1).sum();
         println!(
             "ALLOC SITES (sampled 1/{}, {} samples):",
@@ -945,10 +944,17 @@ impl SquadSpread {
         if sd <= 0.0 {
             return 0.0;
         }
-        let mut rng = rand::rng();
-        let u: f32 = rng.random_range(-1.0..1.0);
-        let v: f32 = rng.random_range(-1.0..1.0);
-        (u + v) * sd
+        // The optional quality spread must also repeat in a replay.
+        use rand::{SeedableRng, rngs::SmallRng};
+        use std::cell::RefCell;
+        thread_local! {
+            static JITTER: RefCell<SmallRng> = RefCell::new(SmallRng::seed_from_u64(RealismBatch::SEED_BASE));
+        }
+        JITTER.with_borrow_mut(|rng| {
+            let u: f32 = rng.random_range(-1.0..1.0);
+            let v: f32 = rng.random_range(-1.0..1.0);
+            (u + v) * sd
+        })
     }
 
     /// Apply the spread to an already-retargeted player.
@@ -4719,7 +4725,7 @@ impl Bench {
         // would be unfair; instead snapshot before the loop and divide by
         // n — squad building is ~1k allocs/match, noise next to the
         // engine's total.
-        #[cfg(feature = "alloc-count")]
+        #[cfg(feature = "profile-match")]
         let (allocs_before, bytes_before) = (
             alloc_count::ALLOC_CALLS.load(std::sync::atomic::Ordering::Relaxed),
             alloc_count::ALLOC_BYTES.load(std::sync::atomic::Ordering::Relaxed),
@@ -4748,7 +4754,7 @@ impl Bench {
                 .wrapping_add(h.wrapping_mul(131).wrapping_add(a).wrapping_add(i as u64));
         }
         let secs = start.elapsed().as_secs_f64();
-        #[cfg(feature = "alloc-count")]
+        #[cfg(feature = "profile-match")]
         {
             let calls =
                 alloc_count::ALLOC_CALLS.load(std::sync::atomic::Ordering::Relaxed) - allocs_before;
@@ -5567,7 +5573,7 @@ impl AssuranceHarness {
     ) {
         use core::r#match::engine::psychology::LapseFamily;
         let census_per_draw = (per_draw / 2).max(2);
-        let arms: Vec<(Vec<(u64, u64, u64, u64)>, [u64; core::lapse_diag::PHASES])> = [false, true]
+        let arms: Vec<_> = [false, true]
             .into_iter()
             .map(|second| {
                 core::lapse_diag::LapseDiag::reset();
@@ -5587,7 +5593,7 @@ impl AssuranceHarness {
                     LapseFamily::ALL
                         .iter()
                         .map(|f| core::lapse_diag::LapseDiag::snapshot(*f))
-                        .collect(),
+                        .collect::<Vec<_>>(),
                     core::lapse_diag::LapseDiag::errors_by_phase(),
                 )
             })
@@ -7138,6 +7144,7 @@ fn run_audit_engine_gap(n: usize, level_a: u8, level_b: u8) {
 ///
 /// ```text
 ///   dev_match realism [N]              report, diff against the stored baseline, exit 1 on a miss
+///   dev_match realism [N] --paired     swap home sides for each seed (REALISM_A/B levels, TACTIC/TACTIC_B)
 ///   dev_match realism [N] --baseline   …and store this run as the new baseline
 /// ```
 ///
@@ -7361,9 +7368,9 @@ impl DeliveryCensusReport {
             );
         }
         println!(
-            "  own goals given off an attacker's last touch {:.3}/match; balls in off an attacker with no shot (refused) {:.3}/match",
+            "  own goals given off an attacker's last touch {:.3}/match, prohibited direct restart goals {:.3}/match",
             per(t.own_goals_off_an_attacker as f64),
-            per(t.refused_no_shot as f64)
+            per(t.prohibited_restarts as f64)
         );
     }
 }
@@ -7620,6 +7627,8 @@ impl TeamCensusReport {
 // loses at that gap. `OF_PLAN=neutral ladder N` is the decomposition arm.
 struct StrengthLadder;
 
+type LadderMetric = (String, f64, Option<(f64, f64)>);
+
 #[derive(Default, Clone, Copy)]
 struct LadderSide {
     goals: f64,
@@ -7690,7 +7699,7 @@ impl StrengthLadder {
             "Strength ladder: {n} fixtures a gap around level {}, half with the favourite at home",
             Self::CENTRE
         );
-        let mut lines: Vec<(String, f64, Option<(f64, f64)>)> = Vec::new();
+        let mut lines: Vec<LadderMetric> = Vec::new();
         let mut all_results: Vec<core::r#match::MatchResultRaw> = Vec::new();
         for (rung_index, &gap) in Self::GAPS.iter().enumerate() {
             let (favourite_level, underdog_level) = Self::levels(gap);
@@ -7786,7 +7795,7 @@ impl StrengthLadder {
             println!("Baseline written to {}", path.display());
         }
 
-        let misses: Vec<&(String, f64, Option<(f64, f64)>)> = lines
+        let misses: Vec<&LadderMetric> = lines
             .iter()
             .filter(|(_, value, band)| band.is_some_and(|(lo, hi)| *value < lo || *value > hi))
             .collect();
@@ -7805,7 +7814,7 @@ impl StrengthLadder {
         favourite_level: u8,
         underdog_level: u8,
         rung: &LadderRung,
-        lines: &mut Vec<(String, f64, Option<(f64, f64)>)>,
+        lines: &mut Vec<LadderMetric>,
     ) {
         let n = rung.matches.max(1) as f64;
         let total = |outcome: usize| (rung.results[0][outcome] + rung.results[1][outcome]) as f64 / n;
@@ -7861,10 +7870,10 @@ impl RealismBatch {
     const LEVEL: u8 = 14;
     const SEED_BASE: u64 = 0x5EA5_0000;
 
-    /// A matchday squad: the level-14 eleven and a seven-man bench three
+    /// A matchday squad: the requested eleven and a seven-man bench three
     /// levels below it, the same bench `reel` gives its sides. Changes and
     /// injuries both need somebody to come on.
-    fn squad(team_id: u32) -> MatchSquad {
+    fn squad(team_id: u32, level: u8) -> MatchSquad {
         const BENCH: [PlayerPositionType; 7] = [
             PlayerPositionType::Goalkeeper,
             PlayerPositionType::DefenderCenterLeft,
@@ -7874,8 +7883,8 @@ impl RealismBatch {
             PlayerPositionType::ForwardLeft,
             PlayerPositionType::ForwardRight,
         ];
-        let mut squad = make_squad_simple(team_id, Self::LEVEL);
-        let bench_level = Self::LEVEL - 3;
+        let mut squad = make_squad_simple(team_id, level);
+        let bench_level = level.saturating_sub(3).max(1);
         squad.substitutes = BENCH
             .iter()
             .enumerate()
@@ -7893,42 +7902,114 @@ impl RealismBatch {
             .join(format!("realism-{n}.json"))
     }
 
+    fn level(name: &str) -> u8 {
+        env::var(name).map_or(Self::LEVEL, |s| {
+            let level = s.parse().expect("strength from 1 through 20");
+            assert!((1..=20).contains(&level));
+            level
+        })
+    }
+
+    fn fixtures(n: usize, paired: bool) -> Vec<MatchResultRaw> {
+        let (a, b) = (Self::level("REALISM_A"), Self::level("REALISM_B"));
+        let mode = if cfg!(feature = "match-stub") {
+            "match-stub"
+        } else {
+            "full"
+        };
+        let build = env::var("REALISM_BUILD").unwrap_or_else(|_| {
+            env::current_exe()
+                .expect("executable")
+                .display()
+                .to_string()
+        });
+        let venues = if paired { "AB BA" } else { "AB" };
+        println!(
+            "Realism batch: {n} seeds from {:#x}, build={build} mode={mode}",
+            Self::SEED_BASE
+        );
+        let today = NaiveDate::from_ymd_opt(2026, 12, 28).unwrap();
+        println!(
+            "rules=league/default date={today} venues={venues} pitch=840x545 starters=11 bench=7 (-3 levels)"
+        );
+        println!(
+            "spread={} STAR_HOG={} PLAYMAKER={}",
+            SquadSpread::sd(),
+            env::var("STAR_HOG").unwrap_or_default(),
+            env::var("PLAYMAKER").unwrap_or_default()
+        );
+        println!(
+            "A=100..117 level {a} {:?} B=200..217 level {b} {:?}",
+            HarnessTactic::selected(),
+            HarnessTactic::selected_away()
+        );
+        // Player generation draws from a thread-local stream. Draw once in
+        // seed order, then distribute immutable inputs across match workers.
+        let mut fixtures = Vec::with_capacity(n * if paired { 2 } else { 1 });
+        for i in 0..n {
+            let seed = Self::SEED_BASE + i as u64;
+            let (home, away) = (Self::squad(1, a), Self::squad(2, b));
+            if paired {
+                fixtures.push((seed, home.clone(), away.clone()));
+                fixtures.push((seed, away, home));
+            } else {
+                fixtures.push((seed, home, away));
+            }
+        }
+        fixtures
+            .into_par_iter()
+            .map(|(seed, home, away)| {
+                let config = MatchEngineConfig {
+                    today,
+                    ..MatchEngineConfig::seeded(seed)
+                };
+                FootballEngine::<840, 545>::play_with_config(home, away, config)
+            })
+            .collect()
+    }
+
     fn run(n: usize, write_baseline: bool) -> bool {
         use core::r#match::MatchCalibrationStats;
+        use serde_json::{Map, Value, from_str, json, to_string_pretty};
+        use std::fs;
         env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("error")).init();
-
-        println!(
-            "Realism batch: {n} seeded matches, level {} vs level {}",
-            Self::LEVEL,
-            Self::LEVEL
+        assert!(n > 0, "realism requires at least one match");
+        let paired = env::args().any(|arg| arg == "--paired");
+        let reference = !paired
+            && !cfg!(feature = "match-stub")
+            && SquadSpread::sd() == 0.0
+            && env::var_os("STAR_HOG").is_none()
+            && env::var_os("PLAYMAKER").is_none()
+            && Self::level("REALISM_A") == Self::LEVEL
+            && Self::level("REALISM_B") == Self::LEVEL
+            && HarnessTactic::selected() == MatchTacticType::T442
+            && HarnessTactic::selected_away() == MatchTacticType::T442;
+        assert!(
+            reference || !write_baseline,
+            "only write the default full-engine baseline"
         );
-        let results: Vec<core::r#match::MatchResultRaw> = (0..n)
-            .into_par_iter()
-            .map(|i| {
-                FootballEngine::<840, 545>::play_seeded(
-                    Self::squad(1),
-                    Self::squad(2),
-                    false,
-                    false,
-                    false,
-                    Some(Self::SEED_BASE + i as u64),
-                )
-            })
-            .collect();
-
+        let results = Self::fixtures(n, paired);
         let mut calibration = MatchCalibrationStats::new();
         for result in &results {
             calibration.record(result);
         }
         calibration.print_report();
-        let refs: Vec<&core::r#match::MatchResultRaw> = results.iter().collect();
-        TeamCensusReport::print(&calibration.tally.team_census, &refs);
+        let refs: Vec<&MatchResultRaw> = results.iter().collect();
+        if cfg!(feature = "match-stub") {
+            println!(
+                "Legacy acceptance bands include full-engine channels absent from match-stub. Use the availability-aware observations for comparisons."
+            );
+        } else {
+            TeamCensusReport::print(&calibration.tally.team_census, &refs);
+        }
 
+        realism_observations::ObservationReport::print(&refs, paired);
         let path = Self::baseline_path(n);
         let lines = calibration.report_lines();
-        match std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|text| serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&text).ok())
+        match reference
+            .then_some(&path)
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|text| from_str::<Map<String, Value>>(&text).ok())
         {
             Some(baseline) => {
                 println!();
@@ -7947,17 +8028,17 @@ impl RealismBatch {
                     }
                 }
             }
-            None => println!("
-No baseline at {} yet.", path.display()),
+            None if !reference => println!("Separate cohort, no historical baseline comparison."),
+            None => println!("\nNo baseline at {} yet.", path.display()),
         }
 
         if write_baseline {
-            let map: serde_json::Map<String, serde_json::Value> = lines
+            let map: Map<String, Value> = lines
                 .iter()
-                .map(|l| (l.name.to_string(), serde_json::json!(l.value)))
+                .map(|l| (l.name.to_string(), json!(l.value)))
                 .collect();
-            std::fs::create_dir_all(path.parent().expect("baseline dir")).expect("create baselines dir");
-            std::fs::write(&path, serde_json::to_string_pretty(&map).expect("baseline json"))
+            fs::create_dir_all(path.parent().expect("baseline dir")).expect("create baselines dir");
+            fs::write(&path, to_string_pretty(&map).expect("baseline json"))
                 .expect("write baseline");
             println!("Baseline written to {}", path.display());
         }
@@ -8491,7 +8572,7 @@ impl LevelSweep {
         core::shot_accuracy_diag::ShotAccuracyDiag::reset();
         core::reception_diag::ReceptionDiag::reset();
 
-        let outcomes: Vec<(u8, u8, TeamStats, TeamStats, (u32, u32))> = (0..n_matches)
+        let outcomes: Vec<_> = (0..n_matches)
             .into_par_iter()
             .map(|_| {
                 let home = make_squad_simple(1, level);
@@ -13453,7 +13534,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     .enumerate()
                     .filter(|(_, n)| *n > 0)
                     .collect();
-                rows.sort_by(|a, b| b.1.cmp(&a.1));
+                rows.sort_by_key(|row| Reverse(row.1));
                 rows.iter()
                     .take(6)
                     .map(|(slot, n)| {
@@ -13549,7 +13630,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     depth.join("  ")
                 );
                 let mut by_state = g.intruder_state.clone();
-                by_state.sort_by(|a, b| b.1.cmp(&a.1));
+                by_state.sort_by_key(|row| Reverse(row.1));
                 let all = PlayerState::all();
                 let states: Vec<String> = by_state
                     .iter()
@@ -13568,7 +13649,7 @@ fn run_stats(n_matches: usize, level_a: Option<u8>, level_b: Option<u8>) {
                     g.clear_by_a_stride_ticks as f64 * 100.0 / g.at_spot_ticks.max(1) as f64
                 );
                 let mut fast = g.fast_mate_state.clone();
-                fast.sort_by(|a, b| b.1.cmp(&a.1));
+                fast.sort_by_key(|row| Reverse(row.1));
                 let fast_total = fast.iter().map(|(_, n)| n).sum::<u64>().max(1) as f64;
                 let fast_states: Vec<String> = fast
                     .iter()
@@ -16623,8 +16704,8 @@ impl StateCensusReport {
         println!();
         println!("--- STATES per match (AI ticks in the state; effort tiers VH/H/M/L/R) ---");
         println!(
-            "  {:<40} {:>8} {:>7} {:>6} {:>9} {:>8} {:>7} {:>6}  {}",
-            "state", "exits", "dwell", "<=1", "ticks", "on-ball", "still", "m/s", "tiers %",
+            "  {:<40} {:>8} {:>7} {:>6} {:>9} {:>8} {:>7} {:>6}  tiers %",
+            "state", "exits", "dwell", "<=1", "ticks", "on-ball", "still", "m/s",
         );
         for row in core::motion_diag::StateCensus::state_rows() {
             let exit = row

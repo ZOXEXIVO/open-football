@@ -18,8 +18,10 @@
 use super::goal_celebration_tests::squad;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, OffsideSnapshot, PassOriginRestart};
 use crate::r#match::engine::result::Score;
+use crate::r#match::player::events::{PlayerEvent, PlayerEventDispatcher};
 use crate::r#match::{
-    MatchContext, MatchField, MatchPlayerCollection, PlayerSide, events::EventCollection,
+    MatchContext, MatchField, MatchPlayerCollection, PlayerSide, ResultMatchPositionData,
+    ShotTarget, events::EventCollection,
 };
 use nalgebra::Vector3;
 
@@ -106,6 +108,107 @@ fn a_through_ball_about_to_be_flagged(
     );
     assert!(field.ball.offside_snapshot.is_some());
     (receiver, reception)
+}
+
+#[test]
+fn the_defenders_winning_header_cannot_erase_the_challenge() {
+    let (mut field, mut context) = kickoff();
+    let (receiver, at) = a_through_ball_about_to_be_flagged(&mut field, &context);
+    let defender = field
+        .players
+        .iter_mut()
+        .find(|p| {
+            p.side == Some(PlayerSide::Right)
+                && !p.tactical_position.current_position.is_goalkeeper()
+        })
+        .unwrap();
+    defender.position = Vector3::new(at.x + 1.0, at.y, 0.0);
+    field.ball.aerial_challengers = Some([defender.id, receiver]);
+    field.ball.position.z = 1.85;
+    field.ball.velocity.z = -0.02;
+    let mut events = EventCollection::with_capacity(8);
+    field
+        .ball
+        .update_light(&mut context, &field.players, &mut events);
+    let award = field
+        .ball
+        .awaiting_restart
+        .expect("challenging for the header");
+    assert_eq!(award.origin, PassOriginRestart::IndirectFreeKick);
+    assert_eq!(award.spot, Vector3::new(at.x, at.y, 0.0));
+    assert_ne!(field.ball.last_touch_player_id, Some(receiver));
+}
+
+#[test]
+fn a_screen_blocks_the_goalkeeper_but_passive_presence_leaves_play_live() {
+    for offset in [0.0, 15.0] {
+        let (mut field, mut context) = kickoff();
+        let (receiver, _) = a_through_ball_about_to_be_flagged(&mut field, &context);
+        field.get_player_mut(receiver).unwrap().position = Vector3::new(789.0, 272.5 + offset, 0.0);
+        let keeper = field
+            .players
+            .iter_mut()
+            .find(|p| {
+                p.side == Some(PlayerSide::Right)
+                    && p.tactical_position.current_position.is_goalkeeper()
+            })
+            .unwrap();
+        keeper.position = Vector3::new(810.0, 272.5, 0.0);
+        field.ball.position = Vector3::new(735.0, 272.5, 0.4);
+        field.ball.velocity = Vector3::new(2.0, 0.0, 0.0);
+        field.ball.pass_target_player_id = None;
+        let mut events = EventCollection::with_capacity(8);
+        field
+            .ball
+            .update_light(&mut context, &field.players, &mut events);
+        if offset == 0.0 {
+            let restart = field.ball.awaiting_restart.expect("keeper screened");
+            assert_eq!(restart.origin, PassOriginRestart::IndirectFreeKick);
+            assert_eq!(restart.spot, Vector3::new(789.0, 272.5, 0.0));
+        } else {
+            assert!(field.ball.awaiting_restart.is_none());
+        }
+        field.ball.position.x = 841.0;
+        field.ball.check_goal(&context, &mut events);
+        assert_eq!(field.ball.goal_scored, offset != 0.0);
+    }
+}
+
+#[test]
+fn direct_receipt_and_an_own_half_break_are_exempt_in_either_direction() {
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let x = |v| {
+            if side == PlayerSide::Left {
+                v
+            } else {
+                840.0 - v
+            }
+        };
+        for origin in [
+            PassOriginRestart::OpenPlay,
+            PassOriginRestart::ThrowIn,
+            PassOriginRestart::GoalKick,
+            PassOriginRestart::Corner,
+        ] {
+            let snapshot = OffsideSnapshot::at_kick(
+                origin,
+                1,
+                side,
+                x(280.0),
+                x(360.0),
+                420.0,
+                [(2, x(390.0)), (3, x(430.0)), (4, x(421.0))].into_iter(),
+                1,
+            );
+            if origin == PassOriginRestart::OpenPlay {
+                let snapshot = snapshot.unwrap();
+                assert!(!snapshot.flags(2) && !snapshot.flags(4));
+                assert!(snapshot.flags(3));
+            } else {
+                assert!(snapshot.is_none());
+            }
+        }
+    }
 }
 
 /// **The flag does not move the ball.**
@@ -223,6 +326,85 @@ fn gains_it(field: &mut MatchField, context: &mut MatchContext, player: u32) {
 }
 
 #[test]
+fn a_clearance_punt_or_flick_on_judges_the_run_when_struck() {
+    for (striker, origin, from_hands, receiver, flagged) in [
+        (102, PassOriginRestart::OpenPlay, false, 109, true),
+        (102, PassOriginRestart::OpenPlay, false, 110, false),
+        (100, PassOriginRestart::OpenPlay, true, 109, true),
+        (105, PassOriginRestart::Corner, false, 109, true),
+        (100, PassOriginRestart::GoalKick, false, 109, false),
+    ] {
+        let (mut field, mut context) = kickoff();
+        let from = if striker == 105 { 480. } else { 80. };
+        for p in &mut field.players {
+            p.position.x = match p.id {
+                200 => 800.,
+                109 => 570.,
+                110 => 510.,
+                id if id == striker => from,
+                _ if p.team_id == 2 => 520.,
+                _ => 250.,
+            };
+        }
+        let velocity = Vector3::new(1.7, 0., 0.05);
+        let event = if striker == 105 {
+            PlayerEvent::KnockDown(striker, velocity)
+        } else {
+            PlayerEvent::ClearBall(striker, velocity)
+        };
+        field.ball.position = field.get_player(striker).unwrap().position;
+        field.ball.kickoff_taker = None;
+        field.ball.current_owner = (striker != 105).then_some(striker);
+        field.ball.held_in_hands = from_hands;
+        field.ball.pass_origin_restart = origin;
+        if striker == 105 {
+            field
+                .ball
+                .note_release(108, Vector3::zeros(), context.current_tick() - 150);
+        }
+        PlayerEventDispatcher::dispatch(
+            event,
+            &mut field,
+            &mut context,
+            &mut ResultMatchPositionData::empty(),
+        );
+        assert_eq!(field.ball.last_release_player_id, Some(striker));
+        assert_eq!(
+            field.ball.offside_snapshot.is_some(),
+            origin != PassOriginRestart::GoalKick,
+            "{striker} {origin:?}"
+        );
+        assert!(!field.ball.offside_snapshot.is_some_and(|s| s.flags(110)));
+        assert!(field.ball.awaiting_restart.is_none());
+        // One drops back, the other outruns the defence while the ball travels.
+        field.get_player_mut(109).unwrap().position.x = 490.;
+        field.get_player_mut(110).unwrap().position.x = 720.;
+        gains_it(&mut field, &mut context, receiver);
+        assert_eq!(field.ball.awaiting_restart.is_some(), flagged);
+    }
+}
+
+#[test]
+fn an_offside_receiver_cannot_clear_it_in_the_tick_he_is_given_the_ball() {
+    let (mut field, mut context) = kickoff();
+    let (_, receiver) = two_runners_one_offside(&mut field, &context);
+    field.ball.kickoff_taker = None;
+    field.ball.current_owner = Some(receiver);
+    field.ball.controlled_by = Some(receiver);
+    field.ball.position = field.get_player(receiver).unwrap().position;
+    let events = PlayerEventDispatcher::dispatch(
+        PlayerEvent::ClearBall(receiver, Vector3::new(1.3, 0., 0.)),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    assert!(field.ball.awaiting_restart.is_some());
+    assert!(field.ball.controlled_by.is_none());
+    assert_eq!(field.ball.last_release_player_id, None);
+    assert!(!events.is_empty());
+}
+
+#[test]
 fn whoever_was_offside_is_flagged_not_only_the_intended_man() {
     let (mut field, mut context) = kickoff();
     let (_, offside) = two_runners_one_offside(&mut field, &context);
@@ -254,8 +436,28 @@ fn a_rebound_off_the_keeper_to_the_offside_man_is_offside() {
         })
         .map(|p| p.id)
         .unwrap();
-    let tick = context.current_tick();
-    field.ball.record_touch(keeper, 2, tick, false);
+    field.ball.kickoff_taker = None;
+    field.ball.position = field.get_player(keeper).unwrap().position;
+    let from = Vector3::new(700., 272., 0.);
+    field.ball.cached_shot_target = Some(ShotTarget {
+        goal_line_y: 272.,
+        goal_line_z: 0.5,
+        defending_side: PlayerSide::Right,
+        save_rolled: true,
+        block_rolled: true,
+        blocked_by: None,
+        deflected: false,
+        shooter_threat: 0.5,
+        struck_from: from,
+        seen_from: from,
+    });
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::ClearBall(keeper, Vector3::new(-1., 0., 0.)),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    assert_eq!(field.ball.last_release_player_id, Some(keeper));
     gains_it(&mut field, &mut context, offside);
     assert!(field.ball.awaiting_restart.is_some());
 }

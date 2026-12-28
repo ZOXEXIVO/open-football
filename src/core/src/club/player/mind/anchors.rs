@@ -9,6 +9,7 @@ use super::organs::memory::{ActorRef, EpochDay, FactClaim, FixedStore, MindClock
 use super::organs::{MindOrgans, SpellChange};
 use super::situation::MindSituation;
 use crate::{ClubLevelAnchor, PlayerFieldPositionGroup};
+use chrono::NaiveDate;
 
 /// The strongest division he has been a regular in.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -235,7 +236,7 @@ impl CareerDream {
         }
     }
 
-    pub(super) fn destination(
+    pub(crate) fn destination(
         &self,
         club_id: u32,
         standing: Option<f32>,
@@ -263,7 +264,11 @@ impl CareerDream {
 
     pub fn assess(&self, s: &MindSituation, club_id: u32, today: EpochDay) -> DreamAssessment {
         let destination = self.destination(club_id, s.senior_standing(), s.at_home(), self.arrived);
-        let needs_starts = self.kind != DreamKind::FinishAtHome && !s.is_regular_here();
+        let demoted = s
+            .senior_gap
+            .is_some_and(|(club, gap)| club_id == club && gap >= MindSituation::TRACKED_APPS);
+        let needs_starts =
+            self.kind != DreamKind::FinishAtHome && (!s.is_regular_here() || demoted);
         let service = if s.is_on_loan {
             s.days_on_loan
         } else {
@@ -272,7 +277,7 @@ impl CareerDream {
         let needs_service =
             self.kind == DreamKind::BelongHere && service < Self::BELONGS_AFTER_DAYS;
         let holds_place = self.arrived
-            && (!s.has_playing_view()
+            && ((!s.has_playing_view() && !demoted)
                 || MindClock::elapsed(self.last_there_on, today) < Self::PLACE_LOST_AFTER_DAYS);
         let arrived = destination == DreamDestination::Met
             && !needs_service
@@ -418,6 +423,12 @@ pub struct CareerChapter {
 /// The long-term facts a player's decisions rest on.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CareerAnchors {
+    /// Permanent milestones outlive the limited space in the career diary.
+    pub first_debut: Option<(EpochDay, u32)>,
+    pub first_service: Option<(EpochDay, u32)>,
+    pub first_honour: Option<(EpochDay, u32)>,
+    pub first_fulfilment: Option<(EpochDay, DreamKind)>,
+    pub last_regain: Option<(EpochDay, DreamKind)>,
     pub summit: Option<CareerSummit>,
     /// The level he has most lately been a regular at. His record can sit
     /// a division above it and fade, and a man dropped from a side at this
@@ -628,6 +639,22 @@ impl CareerAnchors {
         });
     }
 
+    pub(crate) fn debuted(&mut self, club: u32, day: NaiveDate) {
+        if self.first_debut.is_none() {
+            let on = MindClock::day(day);
+            self.first_debut = Some((on, club));
+            if !self.told_first_club {
+                self.tell(CareerChapter {
+                    kind: ChapterKind::FirstSeniorClub,
+                    club_id: club,
+                    on,
+                    ..Default::default()
+                });
+                self.told_first_club = true;
+            }
+        }
+    }
+
     pub(super) fn read_club(&mut self, s: &MindSituation, club_id: u32) {
         self.playing_club = club_id;
         self.playing_standing = s.senior_standing();
@@ -639,6 +666,17 @@ impl CareerAnchors {
     /// regular there or leaves.
     pub(super) fn read_arrival(&mut self, s: &MindSituation, club_id: u32, today: EpochDay) {
         self.read_club(s, club_id);
+        let service = if s.is_on_loan {
+            s.days_on_loan
+        } else {
+            s.days_at_club
+        };
+        if club_id > 0 && (CareerDream::BELONGS_AFTER_DAYS..u16::MAX).contains(&service) {
+            self.first_service.get_or_insert((
+                today.saturating_sub(service - CareerDream::BELONGS_AFTER_DAYS),
+                club_id,
+            ));
+        }
         let Some(mut dream) = self.dream else {
             return;
         };
@@ -655,8 +693,10 @@ impl CareerAnchors {
                 ChapterKind::LostIt
             } else if dream.arrived_on == 0 {
                 dream.arrived_on = today;
+                self.first_fulfilment.get_or_insert((today, dream.kind));
                 ChapterKind::Arrived
             } else {
+                self.last_regain = Some((today, dream.kind));
                 ChapterKind::Regained
             };
             dream.arrived = arrived;
@@ -1740,6 +1780,45 @@ mod tests {
                 (ChapterKind::Regained, day(142)),
             ]
         );
+    }
+
+    #[test]
+    fn demotion_needs_a_run_of_eligible_games_and_keeps_milestones() {
+        let starter = MindSituation {
+            days_at_club: 3 * 365,
+            ..regular(8700, 0.8)
+        };
+        let mut a = at_the_top(DreamKind::ReachTheTop, 0.8);
+        a.read_arrival(&starter, 7, day(1));
+        let reserve = MindSituation {
+            in_first_team: false,
+            appearances_tracked: 0,
+            ..starter
+        };
+        for gap in [0, 1, 5] {
+            a.read_arrival(
+                &MindSituation {
+                    senior_gap: Some((7, gap)),
+                    ..reserve
+                },
+                7,
+                day(121),
+            );
+            assert!(a.dream.unwrap().arrived);
+        }
+        let demoted = MindSituation {
+            senior_gap: Some((7, 6)),
+            ..reserve
+        };
+        a.read_arrival(&demoted, 7, day(120));
+        assert!(a.dream.unwrap().arrived);
+        a.read_arrival(&demoted, 7, day(121));
+        assert!(!a.dream.unwrap().arrived);
+        a.read_arrival(&starter, 7, day(170));
+        a.read_arrival(&starter, 7, day(175));
+        assert_eq!(a.first_fulfilment, Some((day(1), DreamKind::ReachTheTop)));
+        assert_eq!(a.first_service, Some((day(1), 7)));
+        assert_eq!(a.last_regain, Some((day(170), DreamKind::ReachTheTop)));
     }
 
     #[test]

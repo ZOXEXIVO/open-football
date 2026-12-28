@@ -65,6 +65,7 @@ pub struct AssuranceOrigin {
     pub position: Option<PlayerPositionType>,
     pub known_assignments: u16,
     pub in_position: u16,
+    pub evidence: super::duties::Delivery,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

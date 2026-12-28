@@ -4,9 +4,11 @@ use crate::club::board::ClubBoard;
 use crate::club::board::vision::VisionYouthFocus;
 use crate::club::facilities::ClubFacilities;
 use crate::club::news::{ClubAffair, ClubAffairLog};
+use crate::club::player::events::discipline::TeamDiscipline;
 use crate::club::status::ClubStatus;
 use crate::club::tick::squad::KeyDeparture;
 use crate::continent::competitions::ContinentalSquads;
+use crate::country::rules::registration::DomesticSheet;
 use crate::shared::Location;
 use crate::transfers::market::knowledge::{ClubMarketLedger, LoanPlacementLedger};
 use crate::transfers::pipeline::ClubTransferPlan;
@@ -107,6 +109,8 @@ pub struct Club {
 
     pub teams: TeamCollection,
     pub(crate) continental_squads: ContinentalSquads,
+    pub(crate) domestic_squad: Option<DomesticSheet>,
+    pub(crate) disciplinary_matches: TeamDiscipline,
 
     pub transfer_plan: ClubTransferPlan,
 
@@ -175,6 +179,8 @@ impl Club {
             board: ClubBoard::new(),
             teams,
             continental_squads: ContinentalSquads::default(),
+            domestic_squad: None,
+            disciplinary_matches: TeamDiscipline::default(),
             transfer_plan: ClubTransferPlan::new(),
             philosophy,
             philosophy_under_review: false,

@@ -14,6 +14,7 @@ use crate::r#match::engine::ball::ball::stall::dead_ball_diag::MotionCensus;
 use crate::r#match::engine::ball::ball::{Ball, GRAVITY_PER_TICK, RunOff};
 use crate::r#match::engine::engine::MATCH_HALF_TIME_MS;
 use crate::r#match::engine::flow::touchline::TouchlineStand;
+use crate::r#match::engine::officiating::restart_shape::RestartShape;
 use crate::r#match::engine::player::injury::{InjuryGrade, InjuryRisk};
 use crate::r#match::engine::result::PlayerMatchPhysicalSnapshot;
 use crate::r#match::engine::tactics::TacticalPositions;
@@ -65,8 +66,19 @@ use crate::r#match::TransitionGraph;
 use crate::r#match::engine::ball::ball::teleport::PSITE_BOUNDARY;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::teleport::PlayerTeleportCensus;
+use crate::r#match::engine::officiating::restart_plan::RestartPlan;
 #[cfg(debug_assertions)]
 use log::debug;
+
+/// Recent observations of a named teammate. Role pairs keep different
+/// uses of the same two players separate after a change of shape.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct PartnerHistory {
+    pub id: u32,
+    pub shared: Vec<(PlayerPositionType, PlayerPositionType, u16)>,
+    pub sessions: u8,
+    pub communication: f32,
+}
 
 #[derive(Debug, Clone)]
 pub struct MatchPlayer {
@@ -362,6 +374,8 @@ pub struct MatchPlayer {
     /// The team-mates he has started alongside in the club's recent
     /// record; `None` with no record, when he counts as settled with all.
     pub started_with: Option<Vec<u32>>,
+    pub partners: Vec<PartnerHistory>,
+    pub restarts: RestartPlan,
 
     /// The worst injury he has picked up in this match, if any. Read by
     /// the treatment, the medical pass, his effective skill and, after the
@@ -806,6 +820,8 @@ impl MatchPlayer {
             buy_in: 0.5,
             adherence: Adherence::NEUTRAL,
             started_with: None,
+            partners: Vec::new(),
+            restarts: RestartPlan::default(),
             injury: None,
             treated_by_ms: 0,
             lost_ball: None,
@@ -915,6 +931,8 @@ impl MatchPlayer {
             buy_in,
             adherence: Adherence::NEUTRAL,
             started_with: None,
+            partners: Vec::new(),
+            restarts: RestartPlan::default(),
             injury: None,
             treated_by_ms: 0,
             lost_ball: None,
@@ -1320,6 +1338,8 @@ impl MatchPlayer {
         self.tick_contact_clock(tick_context);
 
         PlayerMatchState::process(self, context, tick_context, events);
+
+        RestartShape::hold_opponent(self, context, tick_context);
 
         // The route index steers nobody while routes are disarmed; only
         // the census reads it then.

@@ -370,6 +370,26 @@ impl Ball {
         );
     }
 
+    /// An offside challenge can stop play before the header, or the
+    /// header itself can be the first involvement. Both tick paths must
+    /// stop before another player can act on the resulting free kick.
+    fn advance_to_contests(
+        &mut self,
+        context: &MatchContext,
+        players: &[MatchPlayer],
+        events: &mut EventCollection,
+    ) -> bool {
+        if !self.police_interference(context, players, events) {
+            self.update_velocity();
+            self.tick_aerial_delivery(context, players, events);
+        }
+        if self.awaiting_restart.is_some() {
+            self.update_landing_cache();
+            return false;
+        }
+        true
+    }
+
     /// Everything a live ball does in one tick: physics, every contest that
     /// can touch it, the stall nets, ownership, the keeper's body and the
     /// boundaries.
@@ -381,8 +401,9 @@ impl Ball {
         events: &mut EventCollection,
         trace: &mut TickTrace,
     ) {
-        self.update_velocity();
-        self.tick_aerial_delivery(players, events);
+        if !self.advance_to_contests(context, players, events) {
+            return;
+        }
 
         self.try_intercept(context, players, events);
         self.try_aerial_duel(context, players, events);
@@ -493,6 +514,7 @@ impl Ball {
         // hit the frame has not crossed the line, gone over the bar or gone
         // out, and each of those would otherwise claim it.
         self.check_frame_rebound(context, events);
+        self.police_offside(context, players, events);
         self.check_goal(context, events);
         trace.note(TickTrace::STAGE_GOAL, self.position, self.velocity, 0.0);
         self.check_over_goal(context, players, events);
@@ -503,7 +525,6 @@ impl Ball {
         trace.note(TickTrace::STAGE_THROW_IN, self.position, self.velocity, 0.0);
         self.check_boundary_collision(context);
         trace.note(TickTrace::STAGE_BOUNDARY, self.position, self.velocity, 0.0);
-        self.police_offside(context, players, events);
         self.update_landing_cache();
     }
 
@@ -954,8 +975,11 @@ impl Ball {
             }
         }
 
-        self.update_velocity();
-        self.tick_aerial_delivery(players, events);
+        if !self.advance_to_contests(context, players, events) {
+            #[cfg(feature = "match-logs")]
+            census.close(self, TickTrace::STAGE_BALL_RESTART);
+            return;
+        }
         self.try_intercept(context, players, events);
         self.try_aerial_duel(context, players, events);
         self.try_block_shot(context, players, events);
@@ -974,12 +998,12 @@ impl Ball {
         #[cfg(feature = "match-logs")]
         self.settle_arrival(before_move);
         self.check_frame_rebound(context, events);
+        self.police_offside(context, players, events);
         self.check_goal(context, events);
         self.check_over_goal(context, players, events);
         self.check_wide_of_goal(context, players, events);
         self.check_throw_in(context, players, events);
         self.check_boundary_collision(context);
-        self.police_offside(context, players, events);
         self.update_landing_cache();
 
         #[cfg(feature = "match-logs")]

@@ -1,5 +1,11 @@
 # Replay comparison
 
+The [broadcast pace review](broadcast.md) compares footwork, camera movement and real-time playback on a fresh match.
+
+The [player animation review](animations.md) covers foot placement, first touches, shooting, challenges and runs off the ball.
+
+The [goalkeeper review](keepers.md) follows the ball from the first reach through contact, landing, recovery and release.
+
 The [goal netting review](netting.md) compares the weave and motion at both goals, replay behaviour and desktop performance.
 
 The [natural turf review](turf.md) compares grass at playing distance, wear at both goals, paused pans and desktop performance.

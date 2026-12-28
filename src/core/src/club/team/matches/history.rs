@@ -2,6 +2,7 @@ use crate::FormationFamiliarity;
 use crate::MatchTacticType;
 use crate::PlayerPositionType;
 use crate::r#match::TeamScore;
+use crate::r#match::engine::flow::result::RoleStint;
 use chrono::{NaiveDateTime, NaiveTime};
 use std::cmp::Ordering;
 use std::iter::repeat_n;
@@ -112,6 +113,41 @@ impl MatchHistory {
         });
         let unplayed = repeat_n((current, 1.0), Self::RECORD - recent.len());
         FormationFamiliarity::from_starts(played.chain(unplayed), Self::RECORD)
+    }
+
+    /// Recent shared time, rounded only after intersecting all half-open
+    /// intervals. A replacement has no overlap with the player leaving.
+    pub(crate) fn shared_roles(
+        &self,
+        player: u32,
+        mate: u32,
+    ) -> Vec<(PlayerPositionType, PlayerPositionType, u16)> {
+        let mut totals: Vec<(PlayerPositionType, PlayerPositionType, u64)> = Vec::new();
+        for game in self.items.iter().rev().take(Self::RECORD) {
+            for a in game.stints.iter().filter(|s| s.player_id == player) {
+                for b in game.stints.iter().filter(|s| s.player_id == mate) {
+                    let overlap = a
+                        .to_ms
+                        .min(b.to_ms)
+                        .saturating_sub(a.from_ms.max(b.from_ms));
+                    if overlap == 0 {
+                        continue;
+                    }
+                    if let Some(pair) = totals
+                        .iter_mut()
+                        .find(|p| p.0 == a.position && p.1 == b.position)
+                    {
+                        pair.2 += overlap;
+                    } else {
+                        totals.push((a.position, b.position, overlap));
+                    }
+                }
+            }
+        }
+        totals
+            .into_iter()
+            .map(|(a, b, ms)| (a, b, (ms / 60_000) as u16))
+            .collect()
     }
 
     /// The team-mates `player_id` started alongside in the side's last ten
@@ -262,6 +298,7 @@ pub struct MatchHistoryItem {
     /// Empty for legacy items predating the recording (and for paths
     /// that don't go through the squad selector, e.g. dev_match).
     pub starting_eleven: Vec<(u32, PlayerPositionType)>,
+    pub stints: Vec<RoleStint>,
     /// Which end of the fixture this team was. Together with the date
     /// and the two team ids this reconstructs the match record's id
     /// (`{date}_{home}_{away}`), which is how the newspaper's scorelines
@@ -289,6 +326,7 @@ impl MatchHistoryItem {
             tactic_used: None,
             tactic_change_minute: None,
             starting_eleven: Vec::new(),
+            stints: Vec::new(),
             is_home: false,
             match_id: Arc::default(),
             league_id: 0,
@@ -577,6 +615,39 @@ mod tests {
         let rotated = rotated.formation_familiarity(MatchTacticType::T442, &eleven);
         assert!(rotated.of(MatchTacticType::T442) < same.of(MatchTacticType::T442));
         assert!(rotated.of(MatchTacticType::T442) > 0.0);
+    }
+
+    #[test]
+    fn disjoint_role_stints_never_count_as_a_partnership() {
+        use crate::r#match::engine::flow::result::ExitReason;
+        let mut history = MatchHistory::new();
+        let mut game = started(MatchTacticType::T442, &[1, 2]);
+        let stint = RoleStint {
+            player_id: 1,
+            team_id: 1,
+            position: PlayerPositionType::Striker,
+            from_ms: 0,
+            to_ms: 60 * 60_000,
+            exit: ExitReason::Substitution,
+        };
+        game.stints = vec![
+            stint,
+            RoleStint {
+                player_id: 2,
+                to_ms: 90 * 60_000,
+                ..stint
+            },
+            RoleStint {
+                player_id: 3,
+                from_ms: stint.to_ms,
+                to_ms: 90 * 60_000,
+                ..stint
+            },
+        ];
+        history.add(game);
+        assert!(history.shared_roles(1, 3).is_empty());
+        assert_eq!(history.shared_roles(3, 2)[0].2, 30);
+        assert_eq!(history.shared_roles(1, 2)[0].2, 60);
     }
 
     #[test]

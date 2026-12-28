@@ -35,6 +35,7 @@ use nalgebra::Vector3;
 use std::env::var;
 
 mod goal_kick;
+mod interception;
 mod mind;
 mod punt;
 mod read;
@@ -42,6 +43,7 @@ mod release;
 mod set_piece;
 mod split_step;
 pub use goal_kick::*;
+pub(crate) use interception::ShotInterception;
 pub use mind::*;
 pub use punt::*;
 pub use read::*;
@@ -1015,52 +1017,8 @@ impl KeeperSetPosition {
     /// trade-off is real in both directions rather than a free bonus.
     const READ_DEPTH: f32 = 26.0;
 
-    /// The spot to defend a strike from `shot_distance` away, guarding
-    /// `guard_y`. `read` is the keeper's positioning composite.
-    ///
-    /// ⚠ **`guard_y` is the `y` at HIS OWN DEPTH, not at the goal line.**
-    /// This took the crossing at the line, which is the same point for a
-    /// keeper standing on it and a different one for every keeper who is
-    /// not — and both save paths adjudicate him at his own plane
-    /// (`SaveModel::contact`), so a keeper who had come out was steered at
-    /// one point and scored against another. [`KeeperShotDive::crossing_at`]
-    /// is the projection, and its own note says why: aiming at the goal
-    /// line "sends him backwards into his own net whenever he has come out
-    /// to narrow the angle". It was wired into the dive and into
-    /// `KeeperShotReaction::ticks_left` and left out of the two states he
-    /// spends the flight ON HIS FEET in — which is where the error shows:
-    /// measured over 200 matches, lateral error at the arrival was
-    /// **1.88 m** when the ball found him still standing against 1.21 m
-    /// when it found him already diving.
-    ///
-    /// Both callers project his BELIEF ([`KeeperShotReaction::crossing_y`])
-    /// rather than the truth, so this changes where a keeper's read takes
-    /// him and not how good the read is.
-    /// **…and `keeper_depth` is a FLOOR on it, never a target to come back
-    /// to.** He steps out to it; he does not step back.
-    ///
-    /// This depth is a pre-shot idea — where to stand to defend a strike
-    /// from `shot_distance` — and it was being applied to a ball already in
-    /// the air. A keeper who has come to meet a one-on-one is 10-16 m off
-    /// his line, so the moment the shot left the foot he was handed a
-    /// target 2-5 m off it and turned round: `KeeperShotReaction::on_foot`
-    /// caps the whole steering VECTOR at a set keeper's shuffle, so almost
-    /// all of the little he has left went backwards along the goal axis
-    /// instead of across the ball's line. Measured, that is the difference
-    /// between the two ways an arrival can find him — lateral error
-    /// **1.74 m still on his feet against 1.13 m already diving** — and it
-    /// grows with depth, which is the signature: 1.20 m at 4-7 m out,
-    /// 1.51 m at 7-11 m, 1.61 m beyond that.
-    ///
-    /// A keeper set for a shot plants and covers across. Back-pedalling
-    /// into your own goal at a struck ball is a mistake in football and it
-    /// was a mistake here, and he could never complete it anyway — the
-    /// retreat is 6-12 m and a shot's flight is a third of a second.
-    ///
-    /// The floor is the right shape rather than "hold whatever depth you
-    /// have": a keeper ON his line must still step out to `MIN_DEPTH`, or
-    /// the ball the physics save snaps onto him ends up inside his own
-    /// goal frame, which is what this depth was introduced for.
+    /// Defend the crossing at the keeper's depth. He can step out to
+    /// close the angle, but must never backpedal during a shot.
     pub fn set_point(
         own_goal: Vector3<f32>,
         guard_y: f32,
@@ -2246,13 +2204,28 @@ impl KeeperOneOnOne {
     /// entered on, so a stutter in the carrier's run does not end it.
     const STILL_COMING: f32 = -0.5;
 
-    /// A runner who can attack the goal directly. Wide of the near
-    /// post, the keeper guards the angle and stays available for a cross.
-    /// Give a duel already in progress another two metres of width so
-    /// a single sideways touch does not send him back to his line.
-    fn direct_route(goal: Vector3<f32>, position: Vector3<f32>, margin: f32) -> bool {
-        let depth = (position.x - goal.x).abs();
-        (position.y - goal.y).abs() <= GOAL_WIDTH + depth * 0.5 + margin
+    /// Time to turn, close and plant against an approaching runner, in physics ticks.
+    const APPROACH_TICKS: f32 = 145.0;
+
+    /// A diagonal run can stay outside the narrowing shooting angle all
+    /// the way to the near post. Read the ground he is cutting in across
+    /// while the keeper closes, up to five metres and never past the byline.
+    /// A winger running straight down the flank still calls for a set stance.
+    fn direct_route(ctx: &StateProcessingContext, carrier: &MatchPlayerLite, margin: f32) -> bool {
+        let to_goal = ctx.ball().direction_to_own_goal() - carrier.position;
+        let depth = to_goal.x.abs();
+        let outside = to_goal.y.abs() - (GOAL_WIDTH + depth * 0.5 + margin);
+        if outside <= 0.0 {
+            return true;
+        }
+        let run = ctx.tick_context.positions.players.velocity(carrier.id);
+        let forward = run.x * to_goal.x.signum();
+        if depth > Self::DANGER_DEPTH || forward <= 0.0 {
+            return false;
+        }
+        let ticks = Self::APPROACH_TICKS.min(depth / forward);
+        let inward = run.y * to_goal.y.signum();
+        outside <= (inward * ticks).min(40.0)
     }
 
     /// A carrier running at goal with nobody between them.
@@ -2263,7 +2236,7 @@ impl KeeperOneOnOne {
         let carrier = KeeperRead::carrier(ctx)?;
         let ball = ctx.tick_context.positions.ball.position;
         let goal = ctx.ball().direction_to_own_goal();
-        if !Self::direct_route(goal, carrier.position, 0.0) || Self::beaten(ctx, &carrier) {
+        if !Self::direct_route(ctx, &carrier, 0.0) || Self::beaten(ctx, &carrier) {
             return None;
         }
         let risk = GoalkeeperSkillProfile::from_ctx(ctx)
@@ -2282,7 +2255,7 @@ impl KeeperOneOnOne {
             .xy()
             .norm();
         let closing = (toward * speed).clamp(0.0, 0.65);
-        let lead = closing * (145.0 + 40.0 * risk);
+        let lead = closing * (Self::APPROACH_TICKS + 40.0 * risk);
         let distance = (ball - goal).xy().norm();
         let in_range = ctx.ball().distance() < Self::MEETING_RANGE * (1.0 + risk * 0.4)
             || distance < Self::DANGER_DEPTH + lead;
@@ -2308,7 +2281,7 @@ impl KeeperOneOnOne {
             return Some(DuelLapse::OffTheBall);
         };
         if Self::beaten(ctx, &carrier)
-            || !Self::direct_route(ctx.ball().direction_to_own_goal(), carrier.position, 16.0)
+            || !Self::direct_route(ctx, &carrier, 16.0)
             || Self::run_at_goal(ctx, &carrier) <= Self::STILL_COMING
         {
             return Some(DuelLapse::TurnedAway);
@@ -2461,47 +2434,8 @@ impl KeeperOneOnOne {
     }
 }
 
-/// **What a keeper can physically do about a ball that is already on its
-/// way** — how long before he moves at all, and how fast he can move on
-/// his feet once he does.
-///
-/// # Why this exists: the keeper could RUN faster than he could DIVE
-///
-/// Measured on a real recording (`dev_match record`, 30 airborne episodes
-/// across one match): **22 of them started with the ball already inside
-/// 3 m of the keeper**, most of them inside 2 m of a ball travelling at
-/// 35 m/s — i.e. 50 ms before it reached him. Not one dive began while the
-/// ball was more than 6 m away. The viewer draws that as the ball stopping
-/// dead at a standing man who then falls over, which is exactly the report:
-/// *"he doesn't dive for the ball at all, for any shot"*.
-///
-/// [`KeeperShotDive`] below was already asking the right question — can he
-/// get there on his feet? — but it asked it against
-/// `GoalkeeperSpeedContext::Explosive`, which is `1.0 + agility*0.5 +
-/// acceleration*0.5` times a base of 0.36-0.63 u/tick: **8 to 13 m/s**,
-/// sideways, for the whole flight. A keeper who can cover the width of his
-/// own goal in two thirds of a second never has to dive, because the answer
-/// to "can he walk it?" is always yes. The gate was not mis-tuned; the
-/// thing it was measuring against was not a goalkeeper.
-///
-/// # The model
-///
-/// A shot leaves a keeper with two resources and no others:
-///
-/// * **A reaction.** 160 ms for an elite shot-stopper, 280 ms for a poor
-///   one — the standard human simple-reaction band, and the reason a
-///   penalty is a coin flip. He is motionless for it. Measured from the
-///   strike, which is recoverable without a new field: `ShotTarget` carries
-///   `struck_from`, so the distance already flown divided by the ball's
-///   speed IS the elapsed flight.
-/// * **A shuffle.** From a set stance — knees bent, weight forward, feet
-///   apart — a keeper side-steps at 2.4 to 4.0 m/s. He is not running; a
-///   man who runs at a struck ball arrives unset and saves nothing, which
-///   is why keepers are coached to be still at the moment of contact.
-///
-/// Everything else has to come out of the dive. That is the whole point:
-/// the dive is not decoration on top of a save the keeper was going to make
-/// anyway, it is the only way he covers ground once the ball is struck.
+/// Delay from seeing the strike to changing direction, and the distance
+/// a set keeper can still cover by shuffling before the ball arrives.
 pub struct KeeperShotReaction;
 
 /// The reach model for a dive: how far across and up the ball is, and
@@ -2519,24 +2453,19 @@ struct LaunchModel {
 impl LaunchModel {
     fn read(
         ctx: &StateProcessingContext,
-        target: &ShotTarget,
-        goal: Vector3<f32>,
-        ticks: f32,
+        meeting: &ShotInterception,
         prof: &GoalkeeperSkillProfile,
         range_band: usize,
     ) -> Option<Self> {
-        let ball = &ctx.tick_context.positions.ball;
-        // How far across he actually has to travel. Asked through the SAME
-        // wedge the save itself is scored with, so the dive and the save can
-        // never disagree about the geometry.
         let base_reach = KeeperShotSave::base_reach(prof);
-        let (lateral_error, reach) = SaveModel::wedge(
-            target.struck_from,
-            ball.velocity.norm(),
+        let (lateral_error, reach) = SaveModel::contact(
+            KeeperShotReaction::since_strike(ctx) + meeting.ticks,
             ctx.player.position,
             base_reach,
-            goal.x,
-            target.goal_line_y,
+            meeting.point.y,
+            false,
+            KeeperShotReaction::reaction_ticks(prof)
+                * KeeperShotReaction::moving_penalty(ctx.player),
         );
         if reach <= 1e-3 {
             return None;
@@ -2544,39 +2473,20 @@ impl LaunchModel {
         #[cfg(feature = "match-logs")]
         KeeperDiveDiag::note(3);
 
-        // `wedge` works in goal-line space, where both terms are magnified
-        // by the projection; their RATIO scaled back through his real reach
-        // gives the units he has to cover from where he is standing.
-        //
-        // Deliberately NOT clamped at 1.0 the way the save model's
-        // `stretch` is: past full stretch is exactly the shot he has to go
-        // for and will not get, and clamping it there is what made the
-        // corner the one place he never dived. See `DESPAIR_REACH`.
         let across = lateral_error * base_reach / reach;
-        // …and HOW HIGH it is going, which nothing here could see. A ball
-        // over his head is a ball he has to leave his feet for however
-        // straight at him it is — see [`SaveModel::climb_gap`], which is the
-        // whole of why a top-corner shot from range used to be the one he
-        // never moved for.
-        //
-        // ⚠ Read off `ShotTarget::goal_line_z` and NOT re-projected from
-        // the ball's live vertical state. Re-projecting was tried first and
-        // reported the mean long shot arriving **15 cm off the deck**: the
-        // gravity term over a 45-tick window is a whole metre, and a shot
-        // that has already flattened out clamps straight to zero.
-        let climb = SaveModel::climb_gap(target.goal_line_z, SaveModel::set_ceiling(prof));
+        let climb = SaveModel::climb_gap(meeting.point.z, SaveModel::set_ceiling(prof));
         let gap = (across * across + climb * climb).sqrt();
         #[cfg(feature = "match-logs")]
         {
             #[cfg(feature = "match-logs")]
             use crate::mid_run_diag::KeeperRangeDiag as R;
-            R::add(range_band, 23, (target.goal_line_z * 100.0).max(0.0) as u64);
+            R::add(range_band, 23, (meeting.point.z * 100.0).max(0.0) as u64);
             if climb > 0.0 {
                 R::note(range_band, 16);
                 R::add(range_band, 19, (climb * 10.0) as u64);
             }
         }
-        let walkable = KeeperShotReaction::ground_left(ctx, prof, ticks);
+        let walkable = KeeperShotReaction::ground_left(ctx, prof, meeting.ticks);
         #[cfg(feature = "match-logs")]
         {
             #[cfg(feature = "match-logs")]
@@ -2652,55 +2562,12 @@ impl LaunchModel {
         }
         true
     }
-
-    #[cfg(feature = "match-logs")]
-    fn note_launch(&self, ctx: &StateProcessingContext, target: &ShotTarget, goal: Vector3<f32>) {
-        #[cfg(feature = "match-logs")]
-        use crate::mid_run_diag::KeeperCommitDiag as C;
-        let b = &ctx.tick_context.positions.ball;
-        let to_plane = (ctx.player.position.x - b.position.x) / b.velocity.x;
-        if to_plane.is_finite() && to_plane > 0.0 {
-            let true_y = b.position.y + b.velocity.y * to_plane;
-            let aim = KeeperShotDive::crossing_at(
-                ctx.player.position.x,
-                target.struck_from,
-                goal.x,
-                target.goal_line_y,
-            );
-            C::note_launch(
-                self.range_band,
-                aim.y - true_y,
-                aim.y - ctx.player.position.y,
-                true_y - ctx.player.position.y,
-            );
-        }
-    }
-
-    #[cfg(not(feature = "match-logs"))]
-    fn note_launch(
-        &self,
-        _ctx: &StateProcessingContext,
-        _target: &ShotTarget,
-        _goal: Vector3<f32>,
-    ) {
-    }
 }
 
 impl KeeperShotReaction {
-    /// Reaction time, in ENGINE ticks (10 ms), for a keeper at the bottom
-    /// and the top of the shot-stopping range.
-    ///
-    /// ⚠ **NOT a simple-reaction time**, and that distinction is worth a
-    /// paragraph because getting it wrong costs the population save rate.
-    /// A simple reaction — a light comes on, press the button — is 150-280
-    /// ms and a keeper does not beat it. But a keeper facing a shot is not
-    /// doing that task: he is set, he has watched the striker's hips and
-    /// standing foot, and he is already loading one leg as the boot comes
-    /// through. What is measured here is the delay between the ball leaving
-    /// the foot and his weight going the other way, and for a prepared
-    /// keeper that runs 120-240 ms. `anticipation` is what buys the
-    /// difference, so it is scored through the positioning composite as
-    /// well as through pure reflexes.
+    /// Delay in 10 ms ticks for a keeper already reading the striker.
+    /// The reference range is 120–240 ms before scaling by shot tempo.
+    /// A moving keeper also has to transfer his weight.
     const SLOW_REACTION: f32 = 24.0 * Self::SHOT_TEMPO;
     const FAST_REACTION: f32 = 12.0 * Self::SHOT_TEMPO;
 
@@ -2724,7 +2591,7 @@ impl KeeperShotReaction {
 
     /// Diagnostic switch: with `OF_KEEPER_SERVO` set, the keeper goes back
     /// to being a tracking servo — no reaction, no shuffle cap, no read
-    /// lag, and [`KeeperShotDive::should_launch`] weighed against a sprint.
+    /// lag, and [`KeeperShotDive::launch`] weighed against a sprint.
     ///
     /// The A/B control for this whole model. Its effects reach every shot
     /// in the game, so "did the reaction work cost the save rate?" cannot
@@ -2738,27 +2605,38 @@ impl KeeperShotReaction {
         *SERVO.get_or_init(|| var("OF_KEEPER_SERVO").is_ok())
     }
 
-    /// Ticks of flight already elapsed, from the geometry of the shot.
-    ///
-    /// `struck_from` is on the target and the ball's speed is known, so
-    /// the strike needs no timestamp of its own — which matters, because
-    /// `ShotTarget` is copied into every player's frozen `tick_context`
-    /// and a clock on it would have to be right in all of them.
+    /// The ball slows in flight. Dividing distance by its current speed
+    /// would give the keeper extra reaction time, especially after a bounce.
     pub fn since_strike(ctx: &StateProcessingContext) -> f32 {
         let ball = &ctx.tick_context.positions.ball;
         let Some(target) = ctx.tick_context.ball.cached_shot_target.as_ref() else {
             return f32::MAX;
         };
-        Self::seen_ticks(target, ball.position, ball.velocity.norm())
+        Self::seen_ticks(
+            target,
+            ball.position,
+            ball.velocity,
+            ctx.tick_context.ball.last_shot_struck_tick,
+            ctx.context.current_tick(),
+        )
     }
 
-    pub(crate) fn seen_ticks(target: &ShotTarget, ball: Vector3<f32>, speed: f32) -> f32 {
-        if speed < 1e-3 {
-            return f32::MAX;
+    pub(crate) fn seen_ticks(
+        target: &ShotTarget,
+        ball: Vector3<f32>,
+        velocity: Vector3<f32>,
+        struck: u64,
+        now: u64,
+    ) -> f32 {
+        let flown = (ball - target.struck_from).xy().norm();
+        let visible = (flown - target.screened()).max(0.0);
+        if struck == 0 {
+            // Untimed shots only have a flight path.
+            return visible / velocity.xy().norm().max(1e-3);
         }
-        // Seen from where he first sees it: a free kick is behind its wall
-        // for the first of its flight.
-        ((ball - target.struck_from).magnitude() - target.screened()).max(0.0) / speed
+        // A wall hides the first part of the flight. Apportion elapsed
+        // ticks by ground distance, with no sight of a ball still behind it.
+        now.saturating_sub(struck) as f32 * (visible / flown.max(1e-3))
     }
 
     /// His own reaction time, in engine ticks. Two thirds reflexes, one
@@ -2860,7 +2738,7 @@ impl KeeperShotReaction {
     const PLANT_TICKS: f32 = 20.0 * Self::SHOT_TEMPO;
 
     /// Ground he can still cover on his feet in `ticks_left`, in units —
-    /// the quantity [`KeeperShotDive::should_launch`] weighs the gap
+    /// the quantity [`KeeperShotDive::launch`] weighs the gap
     /// against, and the reason a shot into the corner is a dive rather
     /// than a walk.
     pub fn ground_left(
@@ -2912,166 +2790,9 @@ impl KeeperShotReaction {
             Self::SLOW_READ - (Self::SLOW_READ - Self::SHARP_READ) * positioning.clamp(0.0, 1.0);
         (elapsed / read_by).clamp(0.0, 1.0)
     }
-
-    /// **Where he currently believes the shot will cross the goal line.**
-    ///
-    /// This is the second half of why the keeper never dived, and it is the
-    /// deeper half. Both save states steered him straight at
-    /// `ShotTarget::goal_line_y` — the true crossing point — from the tick
-    /// the ball left the boot. A tracking servo with the answer in hand
-    /// never has a gap to close, so `KeeperShotDive` correctly concluded he
-    /// could walk to every shot in the game, and the reported symptom
-    /// ("*he doesn't dive for the ball at all if it's a long shot*") is the
-    /// direct consequence: the longer the flight, the more completely
-    /// perfect tracking removes the need to leave his feet.
-    ///
-    /// A keeper does not know where a shot is going when it is struck. He
-    /// holds the position he set himself in and commits as he reads the
-    /// flight. Placement beats a keeper because he reads it late, not
-    /// because he decides to stand still.
-    ///
-    /// **The anchor is where he already IS, not the middle of the goal.**
-    /// Hedging to the centre was tried first and is worse in both
-    /// directions: against a shot from a wide angle it sends him AWAY from
-    /// the ball before it brings him back, which is ground he never gets
-    /// again, and it is not what a keeper does — he does not abandon a
-    /// near post he has just taken up to stand in the middle. Anchoring on
-    /// himself also means confidence 0 costs him nothing at all.
-    ///
-    /// Continuous in elapsed flight, so there is no instant at which he
-    /// snaps onto the answer, and scaled by his positioning composite, so
-    /// reading a shot early is finally worth something.
-    pub fn crossing_y(
-        ctx: &StateProcessingContext,
-        prof: &GoalkeeperSkillProfile,
-        own_goal: Vector3<f32>,
-        target: &ShotTarget,
-    ) -> f32 {
-        let ball = ctx.tick_context.positions.ball.position;
-        // Elapsed share of the flight, measured as GROUND rather than as
-        // time: a shot decelerates, so the same fraction of the clock is
-        // not the same fraction of the journey, and what he is reading is
-        // the ball moving across his eye-line.
-        let arrives_at = Vector3::new(own_goal.x, target.goal_line_y, 0.0);
-        let flown = (ball - target.struck_from).magnitude();
-        let left = (ball - arrives_at).magnitude();
-        let elapsed = flown / (flown + left).max(1e-3);
-        let confidence = Self::confidence(elapsed, prof.positioning);
-        let held = ctx.player.position.y;
-        let belief = held + (target.goal_line_y - held) * confidence;
-        // Which way that pulls him, against which way the ball is really
-        // going. This is the site the commitment is actually made at — the
-        // dive only ratifies it — so it is the only place a keeper walking
-        // away from the ball can be counted. See `KeeperCommitDiag`.
-        #[cfg(feature = "match-logs")]
-        {
-            let b = &ctx.tick_context.positions.ball;
-            let to_line = (own_goal.x - b.position.x) / b.velocity.x;
-            if to_line.is_finite() && to_line > 0.0 {
-                let true_line = b.position.y + b.velocity.y * to_line;
-                // ⚠ ON-FRAME ONLY. Unfiltered, the wide shots he correctly
-                // ignores dominate every tick counted here and the mean
-                // reads nineteen metres across him.
-                if (true_line - own_goal.y).abs() <= GOAL_WIDTH {
-                    KeeperCommitDiag::note_steer(belief - held, true_line - held);
-                }
-            }
-        }
-        belief
-    }
-
-    /// Hold a steering vector to what a set keeper can actually do.
-    ///
-    /// Returns the vector unchanged when there is no shot of his in
-    /// flight, so open play — sweeping, coming for a cross, getting back
-    /// to his line — keeps every bit of the pace it had.
-    pub fn on_foot(
-        ctx: &StateProcessingContext,
-        prof: &GoalkeeperSkillProfile,
-        velocity: Vector3<f32>,
-    ) -> Vector3<f32> {
-        let live = !Self::servo()
-            && ctx
-                .tick_context
-                .ball
-                .cached_shot_target
-                .as_ref()
-                .is_some_and(|t| Some(t.defending_side) == ctx.player.side);
-        if !live {
-            return velocity;
-        }
-        if !Self::has_reacted(ctx, prof) {
-            return Vector3::zeros();
-        }
-        let cap = Self::step_speed(ctx, prof, Self::ticks_left(ctx));
-        match velocity.try_normalize(1e-4) {
-            Some(dir) => dir * velocity.magnitude().min(cap),
-            None => Vector3::zeros(),
-        }
-    }
-
-    /// Engine ticks until the shot reaches the keeper's own depth.
-    ///
-    /// ⚠ Measured to the point it crosses HIM, along the ball's own line of
-    /// flight — **not** as `x`-distance over `x`-velocity to the goal line.
-    /// That form divides by a component that goes to zero as a shot flattens
-    /// across the face of goal, and it did: measured, the mean window it
-    /// handed out was **4.5 seconds**, so `ground_left` credited the keeper
-    /// with walking 14 m and "can he get there on his feet?" answered yes
-    /// for every shot in the game.
-    pub fn ticks_left(ctx: &StateProcessingContext) -> f32 {
-        let Some(target) = ctx.tick_context.ball.cached_shot_target.as_ref() else {
-            return 0.0;
-        };
-        let ball = &ctx.tick_context.positions.ball;
-        let speed = ball.velocity.norm();
-        if speed < 0.05 {
-            return f32::MAX;
-        }
-        let goal = ctx.ball().direction_to_own_goal();
-        let _ = goal;
-        let crossing = KeeperShotDive::crossing_at(
-            ctx.player.position.x,
-            target.struck_from,
-            goal.x,
-            target.goal_line_y,
-        );
-        (crossing - ball.position).magnitude() / speed
-    }
 }
 
-/// **When a keeper has to leave his feet to reach the shot.**
-///
-/// # Why this exists
-///
-/// A keeper's dive was drawn AFTER the save. `Ball::try_save_shot` resolves
-/// a shot at the goal line and `apply_pending_save_credit` then puts him
-/// into [`GoalkeeperState::Diving`](super::state::GoalkeeperState::Diving)
-/// — so the leap fired on the tick the ball had already been stopped, and
-/// the whole flight before it was spent on his feet. From the stands the
-/// ball flew at the corner, stopped dead at a standing man, and the keeper
-/// then fell over: "he doesn't dive into the corners".
-///
-/// The state machine could not have produced the dive either.
-/// `PreparingForSave::should_dive` requires the ball within `DIVE_DISTANCE`
-/// — 40u, **5 metres**, about a seventh of a second of flight — and
-/// `Catching` never asks the question at all: it commits to the intercept
-/// point and shuffles there.
-///
-/// # The model
-///
-/// A dive is a decision made DURING the flight, and it has exactly one
-/// input: can he get there on his feet? Project the shot onto his own
-/// depth, measure the gap across, and compare it with the ground he can
-/// cover before the ball arrives. If he can walk it, he stays up — that is
-/// what a keeper who has read the shot properly does, and it is why good
-/// positioning looks like doing nothing. If he cannot, he goes, and he
-/// goes early enough to be at full stretch when the ball gets there.
-///
-/// It deliberately does NOT decide whether the save is MADE. That stays
-/// with `SaveModel` and the shared roll in [`KeeperShotSave`], so putting
-/// the keeper in the air changes where he is and what he looks like doing
-/// it, and changes no calibrated number.
+/// Decide whether the approaching ball calls for a jump or lateral dive.
 pub struct KeeperShotDive;
 
 impl KeeperShotDive {
@@ -3139,48 +2860,68 @@ impl KeeperShotDive {
     /// shots on a prediction the save itself did not believe.
     const CROSSBAR_MARGIN: f32 = 0.36;
 
-    /// Does he have to leave his feet for the shot in flight, right now?
-    ///
-    /// A predicate rather than a description: the two callers only need to
-    /// know whether to hand him to `Diving`, and `Diving` recomputes the
-    /// point it is aiming at every tick through [`Self::crossing_at`] —
-    /// carrying a snapshot of it across the transition would be a second
-    /// copy that goes stale the moment the projection updates.
-    pub fn should_launch(ctx: &StateProcessingContext) -> bool {
-        let Some(target) = ctx.tick_context.ball.cached_shot_target.as_ref() else {
-            return false;
-        };
-        if Some(target.defending_side) != ctx.player.side {
-            return false;
+    /// A ball directly overhead needs an upright jump. A lateral dive
+    /// commits the keeper to landing on his side even if the ball passes him.
+    pub fn launch(ctx: &StateProcessingContext) -> Option<StateChangeResult> {
+        let target = ctx.tick_context.ball.cached_shot_target.as_ref()?;
+        if !KeeperRead::live_shot(ctx) {
+            return None;
         }
         #[cfg(feature = "match-logs")]
         KeeperDiveDiag::note(0);
-
-        let goal: Vector3<f32> = ctx.ball().direction_to_own_goal();
+        let goal = ctx.ball().direction_to_own_goal();
         #[cfg(feature = "match-logs")]
-        {
+        let range_band = {
+            let from = target.struck_from;
+            let band = KeeperRangeDiag::band((from.x - goal.x).hypot(from.y - goal.y));
+            KeeperRangeDiag::note(band, 20);
+            band
+        };
+        #[cfg(not(feature = "match-logs"))]
+        let range_band = 0;
+        let prof = GoalkeeperSkillProfile::from_ctx(ctx);
+        if !KeeperShotReaction::has_reacted(ctx, &prof) {
             #[cfg(feature = "match-logs")]
-            use crate::mid_run_diag::KeeperRangeDiag as R;
-            let strike = (target.struck_from - Vector3::new(goal.x, goal.y, target.struck_from.z))
-                .magnitude();
-            let band = R::band(strike);
-            R::note(band, 20);
+            KeeperRangeDiag::note(range_band, 9);
+            return None;
         }
-
-        if !Self::in_frame(target, goal) {
-            return false;
+        let meeting = ShotInterception::read(ctx, &prof)?;
+        let revised = ShotTarget {
+            goal_line_y: meeting.goal_line_y,
+            ..*target
+        };
+        if !Self::in_frame(&revised, goal) {
+            return None;
         }
-        let Some((ticks, range_band, prof)) = Self::reaction(ctx) else {
-            return false;
-        };
-        let Some(model) = LaunchModel::read(ctx, target, goal, ticks, &prof, range_band) else {
-            return false;
-        };
+        if meeting.ticks > Self::FLIGHT_TICKS {
+            #[cfg(feature = "match-logs")]
+            KeeperDiveDiag::note(1);
+            return None;
+        }
+        #[cfg(feature = "match-logs")]
+        KeeperDiveDiag::note(2);
+        let across = (meeting.point.y - ctx.player.position.y).abs();
+        if across < Self::STANDING_GAP && meeting.point.z <= SaveModel::set_ceiling(&prof) {
+            return None;
+        }
+        let model = LaunchModel::read(ctx, &meeting, &prof, range_band)?;
         if !model.is_dive(ctx) {
-            return false;
+            return None;
         }
-        model.note_launch(ctx, target, goal);
-        true
+        #[cfg(feature = "match-logs")]
+        KeeperCommitDiag::note_launch(
+            range_band,
+            meeting.point.y - meeting.observed_y,
+            meeting.point.y - ctx.player.position.y,
+            meeting.observed_y - ctx.player.position.y,
+        );
+        Some(StateChangeResult::with_goalkeeper_state(
+            if across < Self::STANDING_GAP {
+                GoalkeeperState::Jumping
+            } else {
+                GoalkeeperState::Diving
+            },
+        ))
     }
 
     /// Over the bar, or wide of the post, is a ball he never moves for.
@@ -3231,53 +2972,6 @@ impl KeeperShotDive {
         true
     }
 
-    /// The reaction window: is the ball still in flight long enough for
-    /// him to have seen it strike?
-    fn reaction(ctx: &StateProcessingContext) -> Option<(f32, usize, GoalkeeperSkillProfile)> {
-        let ticks = KeeperShotReaction::ticks_left(ctx);
-        if !ticks.is_finite() || ticks > Self::FLIGHT_TICKS {
-            #[cfg(feature = "match-logs")]
-            KeeperDiveDiag::note(1);
-            return None;
-        }
-        let goal = ctx.ball().direction_to_own_goal();
-        let _ = goal;
-        #[cfg(feature = "match-logs")]
-        let range_band = {
-            #[cfg(feature = "match-logs")]
-            use crate::mid_run_diag::KeeperRangeDiag as R;
-            let target = ctx.tick_context.ball.cached_shot_target.as_ref()?;
-            let strike = (target.struck_from - Vector3::new(goal.x, goal.y, target.struck_from.z))
-                .magnitude();
-            R::band(strike)
-        };
-        #[cfg(not(feature = "match-logs"))]
-        let range_band = 0;
-        let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-        // He has not seen it yet. A keeper who leaves his feet inside his
-        // own reaction time is reading the shot before it is struck, and
-        // that is where a well-placed strike gets its value — see
-        // [`KeeperShotReaction`].
-        if !KeeperShotReaction::has_reacted(ctx, &prof) {
-            #[cfg(feature = "match-logs")]
-            KeeperRangeDiag::note(range_band, 9);
-            return None;
-        }
-        #[cfg(feature = "match-logs")]
-        KeeperDiveDiag::note(2);
-        Some((ticks, range_band, prof))
-    }
-    /// The `y` the dive is aimed at on the goal line: the crossing point
-    /// as he read it, unless he has COMMITTED to a side — a penalty guess
-    /// — in which case that side, for the life of the dive. See
-    /// [`KeeperPenaltyStance`] and `MatchPlayer::dive_aim`.
-    pub fn aim_y(ctx: &StateProcessingContext, target: &ShotTarget) -> f32 {
-        ctx.player.dive_aim.unwrap_or(target.goal_line_y)
-    }
-
-    /// Where the shot crosses the keeper's OWN depth — the point he is
-    /// diving at. Diving at the goal line instead sends him backwards into
-    /// his own net whenever he has come out to narrow the angle.
     pub fn crossing_at(
         keeper_x: f32,
         struck_from: Vector3<f32>,
@@ -3595,7 +3289,7 @@ mod tests {
     /// **A ball he cannot reach standing is one he has to leave his feet
     /// for, however straight at him it is.**
     ///
-    /// The gap `should_launch` weighs was purely lateral, so a shot into
+    /// The gap `launch` weighs was purely lateral, so a shot into
     /// the top corner from twenty-five yards — dead in line with him and
     /// two and a half metres up — read as "less than a step" and he stood
     /// and watched it go in with his arms by his sides. Measured off

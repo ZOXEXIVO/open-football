@@ -13,7 +13,7 @@
 
 use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::engine::set_pieces::{FreeKickBand, SetPieces};
-use crate::r#match::{MatchPlayer, PassOriginRestart, PlayerSide};
+use crate::r#match::{GameTickContext, MatchContext, MatchPlayer, PassOriginRestart, PlayerSide};
 use nalgebra::Vector3;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -36,6 +36,53 @@ impl RestartShape {
     const ON_STATION: f32 = 8.0;
     /// Two metres from the point on the touchline (Law 15).
     const THROW_CLEARANCE: f32 = 16.0;
+
+    /// Once the taker has the ball, pressing can start before he releases
+    /// it. Limit the inward stride through the next light tick too.
+    pub(crate) fn hold_opponent(
+        player: &mut MatchPlayer,
+        context: &MatchContext,
+        tick: &GameTickContext,
+    ) {
+        let ball = &tick.ball;
+        let mut spot = tick.positions.ball.position;
+        let (taker, distance) = if let Some(id) = ball.kickoff_taker {
+            (id, Self::RETREAT)
+        } else if let Some(id) = ball.set_piece_kicker
+            && ball.pass_origin_restart.is_free_kick()
+        {
+            (id, Self::RETREAT)
+        } else if let Some(id) = ball.throw_taker
+            && ball.held_in_hands
+        {
+            // The clearance is measured from the line, even when the
+            // replay puts the ball slightly infield in the thrower's hands.
+            let height = context.field_size.height as f32;
+            spot.y = if spot.y < height * 0.5 { 0.0 } else { height };
+            (id, Self::THROW_CLEARANCE)
+        } else {
+            return;
+        };
+        if context
+            .players
+            .by_id(taker)
+            .is_none_or(|p| p.team_id == player.team_id)
+        {
+            return;
+        }
+        let away = player.position - spot;
+        let gap = away.xy().norm();
+        if gap <= f32::EPSILON {
+            return;
+        }
+        let outward = Vector3::new(away.x, away.y, 0.0) / gap;
+        let approach = -player.velocity.dot(&outward);
+        let available = (gap - distance).max(0.0) * 0.5;
+        if approach > available {
+            player.velocity += outward * (approach - available);
+        }
+    }
+
     /// A man on the 18-yard line is out of the area for the referee: one
     /// stride, 1 m. Measured at goal kicks, an opponent stood inside the
     /// area on 82% of the waiting ticks and 97% of them less than a metre
@@ -208,7 +255,7 @@ impl RestartShape {
                 let target = if origin == PassOriginRestart::ThrowIn {
                     Self::throw_retreat(p.position, spot, field_height)
                 } else {
-                    Self::outside_retreat(p.position, spot)
+                    Self::outside_retreat(p.position, spot, field_width, field_height)
                 };
                 target.map(|position| RestartStation {
                     player_id: p.id,
@@ -283,7 +330,7 @@ impl RestartShape {
         let goal = Vector3::new(goal_x, field_height * 0.5, 0.0);
         match origin {
             PassOriginRestart::DirectFreeKick | PassOriginRestart::IndirectFreeKick => {
-                Self::free_kick(players, taker, spot, goal, field_height)
+                Self::free_kick(players, taker, spot, goal, field_width, field_height)
             }
             PassOriginRestart::Penalty => Self::penalty(players, taker, spot, goal, field_height),
             PassOriginRestart::ThrowIn => {
@@ -307,6 +354,7 @@ impl RestartShape {
         taker: &MatchPlayer,
         spot: Vector3<f32>,
         goal: Vector3<f32>,
+        field_width: f32,
         field_height: f32,
     ) -> Vec<RestartStation> {
         let to_goal = Vector3::new(goal.x - spot.x, goal.y - spot.y, 0.0);
@@ -355,7 +403,8 @@ impl RestartShape {
             });
         }
         for man in outfield.iter().skip(wall_n) {
-            if let Some(back) = Self::outside_retreat(man.position, spot) {
+            if let Some(back) = Self::outside_retreat(man.position, spot, field_width, field_height)
+            {
                 stations.push(RestartStation {
                     player_id: man.id,
                     position: back,
@@ -531,7 +580,12 @@ impl RestartShape {
 
     /// Where a man inside the restraining distance steps back to, or
     /// `None` when he is already outside it.
-    fn outside_retreat(at: Vector3<f32>, spot: Vector3<f32>) -> Option<Vector3<f32>> {
+    fn outside_retreat(
+        at: Vector3<f32>,
+        spot: Vector3<f32>,
+        width: f32,
+        height: f32,
+    ) -> Option<Vector3<f32>> {
         let from = Vector3::new(at.x - spot.x, at.y - spot.y, 0.0);
         let gap = from.norm();
         if gap >= Self::RETREAT {
@@ -542,6 +596,42 @@ impl RestartShape {
         } else {
             Vector3::new(1.0, 0.0, 0.0)
         };
-        Some(spot + dir * (Self::RETREAT + Self::MARGIN))
+        let target = spot + dir * Self::WALL_DISTANCE;
+        let inside = |p: &Vector3<f32>| {
+            (Self::MARGIN..=width - Self::MARGIN).contains(&p.x)
+                && (Self::MARGIN..=height - Self::MARGIN).contains(&p.y)
+        };
+        if inside(&target) {
+            return Some(target);
+        }
+
+        // A radial retreat near a byline can point outside the pitch.
+        // Clamping to the line alone leaves the player too close. Find
+        // the nearest place on the arc that he can actually stand on.
+        let mut nearest = None;
+        for (vertical, edge) in [
+            (true, Self::MARGIN),
+            (true, width - Self::MARGIN),
+            (false, Self::MARGIN),
+            (false, height - Self::MARGIN),
+        ] {
+            let delta = edge - if vertical { spot.x } else { spot.y };
+            if delta.abs() > Self::WALL_DISTANCE {
+                continue;
+            }
+            let offset = (Self::WALL_DISTANCE.powi(2) - delta * delta).sqrt();
+            for d in [offset, -offset] {
+                let point = if vertical {
+                    Vector3::new(edge, spot.y + d, 0.0)
+                } else {
+                    Vector3::new(spot.x + d, edge, 0.0)
+                };
+                let distance = (point - target).norm_squared();
+                if inside(&point) && nearest.is_none_or(|(_, best)| distance < best) {
+                    nearest = Some((point, distance));
+                }
+            }
+        }
+        nearest.map(|(point, _)| point)
     }
 }

@@ -12,6 +12,28 @@ The generated world's opening date SHALL be 1 August of the real-world year the 
 - **WHEN** a new world is generated
 - **THEN** its start date SHALL be 1 August, and the season computed from that date SHALL report the same year as its start year
 
+### Requirement: The opening world uses the resolved football rules
+The generator SHALL use the rules resolved for the loaded database when creating competitions and opening registrations. It SHALL apply documented player and club history before the first registration review.
+
+#### Scenario: Domestic competitions open under different calendars
+- **WHEN** two leagues are in seasons with different opening years on the first day of the world
+- **THEN** each uses its own opening year to select its rule version, playoff places, discipline and table tiebreaks
+- **AND** a configured domestic cup retains the profiles for its own competition
+
+#### Scenario: National competitions have several editions
+- **WHEN** the generator builds the initial national competition list
+- **THEN** it selects one applicable configuration per competition for the finals year two years after the world's opening season starts
+- **AND** the world retains the other editions for later lookups
+
+#### Scenario: The opening squad includes a player with earlier registrations
+- **WHEN** a player has documented registration periods, additional citizenship or an approved exception
+- **THEN** the generator attaches that evidence to the identified player before reviewing his current registration
+- **AND** an absent history supplies no invented prior training or clearance
+
+#### Scenario: A rivalry is supplied for two simulated clubs
+- **WHEN** the opening records identify a pair of rivals
+- **THEN** each club lists the other exactly once even if one of them already recognised the rivalry
+
 ### Requirement: Procedurally generated players never collide in id with seed-supplied players
 The procedural id sequence used for generated players SHALL be seeded past the highest id present in the external seed data before any generation begins, and re-seeded past the highest id present anywhere in the fully assembled world after generation completes.
 

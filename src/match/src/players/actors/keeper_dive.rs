@@ -186,6 +186,13 @@ impl PlayerActor {
     /// Only a flight FORWARD of the fall counts — one going back over him is
     /// reached for overhead, which is where that ball is.
     pub(super) fn smother(&self) -> f32 {
+        if self
+            .recorded
+            .and_then(|f| f.action)
+            .is_some_and(|a| a.kind == Kind::Smother)
+        {
+            return 1.;
+        }
         let (Some(flight), Some(fallen)) = (self.tip.try_normalize(), self.fallen()) else {
             return 0.0;
         };
@@ -237,9 +244,19 @@ impl PlayerActor {
     /// leaves the ground, and gone by [`Actors::PUSH_TIME`] after it.
     pub(super) fn pushing(&self) -> f32 {
         if let Some(f) = self.recorded {
-            return f.action.filter(|a| a.launched).map_or(0., |a| {
-                1. - Actors::ease((f.time - a.push as f64) as f32 / 170.)
-            });
+            let Some(a) = f.action.or(f.preparation).filter(|a| a.kind != Kind::Stand) else {
+                return 0.;
+            };
+            let since = (f.time - f64::from(a.push)) as f32;
+            if !a.launched {
+                return Actors::ease(1. + since / 80.);
+            }
+            let duration = match a.kind {
+                Kind::Smother => 110.,
+                Kind::Dive => (0.65 * (a.meet - a.push) as f32).clamp(135., 215.),
+                _ => 170.,
+            };
+            return 1. - Actors::ease(since / duration);
         }
         if self.air > 0.0 {
             if self.bounce {
@@ -261,12 +278,31 @@ impl PlayerActor {
         };
         let thrown =
             Actors::ease((takeoff.pace - Actors::THROWN.0) / (Actors::THROWN.1 - Actors::THROWN.0));
-        Actors::sideways(self.in_his_frame(takeoff.way), self.side) * thrown
+        let side = self
+            .recorded
+            .and_then(|f| f.action.or(f.preparation))
+            .map_or(self.side, |a| -f32::from(a.side));
+        Actors::sideways(self.in_his_frame(takeoff.way), side) * thrown
     }
 
     /// The take-off he is loading for, scaled by how much of the load and
     /// the push he is in — see [`Gait::coil`].
     pub(super) fn coiled(&self) -> Vec2 {
+        if let Some(frame) = self.recorded {
+            if let Some(a) = frame
+                .action
+                .or(frame.preparation)
+                .filter(|a| a.kind == Kind::Dive)
+            {
+                // The knees straighten during the push, but the shoulders
+                // keep leading until the roll of the whole body takes over.
+                let elapsed = (frame.time - f64::from(a.push)) as f32;
+                let weight =
+                    Actors::ease((elapsed + 105.) / 100.) * (1. - Actors::ease(elapsed / 110.));
+                return Vec2::new(-f32::from(a.side), 0.35) * weight;
+            }
+            return self.going() * self.loading();
+        }
         self.going() * self.loading().max(self.pushing())
     }
 

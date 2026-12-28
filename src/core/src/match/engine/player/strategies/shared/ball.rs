@@ -50,66 +50,24 @@ impl<'b> BallOperationsImpl<'b> {
         self.ctx.tick_context.ball.is_owned
     }
 
-    /// True while THIS player's team has an attacking corner in progress
-    /// — from the corner award, through the taker's set-up, the cross
-    /// flight, until the ball is next brought under open-play control (a
-    /// header / clearance / control resets the restart to OpenPlay).
-    /// Drives the corner set-up: the taker waits for the box to load and
-    /// centre-backs push up to attack the delivery. Keys off the
-    /// current-or-last owner being a teammate so it stays true during the
-    /// cross flight (when the ball is briefly unowned).
-    ///
-    /// # ⚠ While the corner is being SET UP, ask the restart, not the ball
-    ///
-    /// The current-or-last-owner test below cannot answer this during the
-    /// set-up, and it does not fail neutrally — it answers **false**. The
-    /// ball is dead, so `tick_awaited_restart` strips `current_owner`
-    /// every tick, and the last man to touch it is by definition an
-    /// OPPONENT: he is the reason it is a corner.
-    ///
-    /// `DefenderAttackingCornerState` bails straight to `Returning` on
-    /// this being false, so the two pushed-up centre-backs turned round
-    /// and ran back to their own half the tick the corner was awarded.
-    /// While corners were PLACED that was invisible — the cross left the
-    /// taker's boot 50 ms after the award and they had already been
-    /// teleported into the box — but it is the whole of why the walked
-    /// corner's box would not fill: measured with `OF_CORNER_WALK=on`,
-    /// **3.6 attackers in the box at the delivery against a placed
-    /// corner's 5.4**, and a per-player probe at the kick showed the
-    /// stationed men standing ON their stations (a mean 3 u away) with
-    /// the centre-backs missing entirely, in `Covering` and `HoldingLine`.
-    ///
-    /// A pending corner restart taken by one of my own team IS my team
-    /// attacking a corner. That is what the set-up is.
+    /// The corner shape identifies the attacking side from the award
+    /// through the flight. Possession can belong to the opposition both
+    /// before the walk to the flag and after their keeper catches the
+    /// cross, while the delivery still carries its corner origin.
     pub fn is_team_attacking_corner(&self) -> bool {
         use crate::r#match::PassOriginRestart;
-        if self.ctx.tick_context.ball.pass_origin_restart != PassOriginRestart::Corner {
+        let ball = &self.ctx.tick_context.ball;
+        let Some(taker) = ball.corner_taker else {
             return false;
-        }
-        if let Some(taker) = self.ctx.tick_context.ball.restart_taker {
-            return self
+        };
+        ball.pass_origin_restart == PassOriginRestart::Corner
+            && ball.current_owner.is_none_or(|owner| owner == taker)
+            && self
                 .ctx
                 .context
                 .players
                 .by_id(taker)
-                .map(|p| p.team_id == self.ctx.player.team_id)
-                .unwrap_or(false);
-        }
-        let owner = self.ctx.tick_context.ball.current_owner.or(self
-            .ctx
-            .tick_context
-            .ball
-            .last_owner);
-        match owner {
-            Some(id) => self
-                .ctx
-                .context
-                .players
-                .by_id(id)
-                .map(|p| p.team_id == self.ctx.player.team_id)
-                .unwrap_or(false),
-            None => false,
-        }
+                .is_some_and(|p| p.team_id == self.ctx.player.team_id)
     }
 
     /// **Not "the ball has been passed".** A tick countdown armed on a

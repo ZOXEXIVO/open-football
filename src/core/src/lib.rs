@@ -477,8 +477,8 @@ pub use crate::r#match::player::strategies::players::ops::forward_shot_decision:
 #[cfg(feature = "match-logs")]
 pub use crate::r#match::player::waypoints::census as waypoint_census;
 
-static STORE_MATCH_EVENTS_MODE: AtomicBool = AtomicBool::new(false);
-static MATCH_RECORDINGS_MODE: AtomicBool = AtomicBool::new(false);
+static STORE_MATCH_EVENTS_MODE: AtomicBool = AtomicBool::new(MatchRuntime::FULL_MATCH_PROFILE);
+static MATCH_RECORDINGS_MODE: AtomicBool = AtomicBool::new(MatchRuntime::FULL_MATCH_PROFILE);
 /// Defaults to `Full`, so anything that plays a match without going through
 /// `settings.rs` — `.dev/match`, the calibration harness, every test — keeps
 /// the whole recording. The game narrows it at startup.
@@ -493,6 +493,9 @@ static MATCH_ENGINE_POOL: OnceLock<r#match::MatchPlayEnginePool> = OnceLock::new
 pub struct MatchRuntime;
 
 impl MatchRuntime {
+    /// The analysis build keeps the whole replay, including player states.
+    pub const FULL_MATCH_PROFILE: bool = cfg!(profile_match);
+
     pub fn set_events_mode(enabled: bool) {
         STORE_MATCH_EVENTS_MODE.store(enabled, Ordering::SeqCst);
     }

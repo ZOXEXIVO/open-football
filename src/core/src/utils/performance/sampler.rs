@@ -1,6 +1,6 @@
 //! Instantaneous-parallelism sampler.
 //!
-//! The `cores` column in the phase table is an average, and an average hides
+//! The `Cores` column in the phase table is an average, and an average hides
 //! the shape that matters: a phase at 16 cores might be 32 cores throughout,
 //! or 32 cores for half its wall and 2 for the other half — a straggler
 //! tail. Only the second is worth attacking, and only the second is what
@@ -53,9 +53,9 @@ struct PhaseWindow {
     end_ns: u64,
 }
 
-pub struct PerformanceSampler;
+pub struct SimulationSampler;
 
-impl PerformanceSampler {
+impl SimulationSampler {
     fn samples_store() -> &'static Mutex<Vec<CoreSample>> {
         static SAMPLES: OnceLock<Mutex<Vec<CoreSample>>> = OnceLock::new();
         SAMPLES.get_or_init(|| Mutex::new(Vec::new()))
@@ -75,19 +75,18 @@ impl PerformanceSampler {
     /// Nanoseconds since the run origin.
     #[inline]
     pub fn now_ns() -> u64 {
-        if !RECORDING.swap(true, Ordering::Relaxed)
-            && let Some(sampler) = SAMPLER.get()
-        {
+        let sampler = SAMPLER.get_or_init(Self::spawn);
+        if !RECORDING.swap(true, Ordering::Relaxed) {
             sampler.unpark();
         }
         Self::origin().elapsed().as_nanos() as u64
     }
 
-    /// Start the sampling thread. Called once, from the profiler's env latch.
-    pub fn spawn() {
+    /// Start the sampling thread when the first phase opens.
+    fn spawn() -> Thread {
         Self::origin();
         let worker = Builder::new()
-            .name("performance_sampler".into())
+            .name("simulation_sampler".into())
             .spawn(|| {
                 let start = Self::origin();
                 let mut last_wall = start.elapsed().as_nanos() as u64;
@@ -119,7 +118,7 @@ impl PerformanceSampler {
                 }
             })
             .expect("performance sampler thread");
-        SAMPLER.set(worker.thread().clone()).expect("one sampler");
+        worker.thread().clone()
     }
 
     /// Record the window a phase occupied, for the report's join.
@@ -180,8 +179,8 @@ impl PerformanceSampler {
         windows.sort_by_key(|w| w.start_ns);
 
         eprintln!(
-            "\nwall time by busy-core count (ms)\n{:<34} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
-            "phase",
+            "\nWall time by busy-core count (ms)\n{:<46} {:>9} {:>9} {:>9} {:>9} {:>9} {:>9}",
+            "Phase",
             CORE_BUCKET_LABELS[0],
             CORE_BUCKET_LABELS[1],
             CORE_BUCKET_LABELS[2],
@@ -211,7 +210,7 @@ impl PerformanceSampler {
                 continue;
             }
             eprintln!(
-                "{:<34} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1}",
+                "{:<46} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1} {:>9.1}",
                 name, buckets[0], buckets[1], buckets[2], buckets[3], buckets[4], buckets[5],
             );
         }

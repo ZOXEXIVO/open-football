@@ -1,5 +1,5 @@
 use crate::league::Season;
-use crate::{InternationalCalendar, NationalTeamLevel};
+use crate::{InternationalCalendar, InternationalWindow, NationalTeamLevel};
 use chrono::NaiveDate;
 use rustc_hash::FxHashMap;
 
@@ -14,6 +14,7 @@ pub enum CompetitionScope {
 #[derive(Debug, Clone)]
 pub struct NationalCompetitionConfig {
     pub id: u32,
+    pub profile_version: u16,
     pub name: String,
     pub short_name: String,
     pub scope: CompetitionScope,
@@ -93,6 +94,8 @@ pub struct TournamentConfig {
 /// Schedule configuration with date templates
 #[derive(Debug, Clone)]
 pub struct ScheduleConfig {
+    /// Full days of recovery between national fixtures at the same level.
+    pub clear_days: u8,
     pub qualifying_dates: Vec<ScheduleDate>,
     pub tournament_group_dates: Vec<ScheduleDate>,
     pub tournament_knockout_dates: Vec<ScheduleDate>,
@@ -109,15 +112,10 @@ pub struct ScheduleDate {
 impl ScheduleConfig {
     /// The qualifying calendar from `start_year` on: each configured date
     /// names, by its month, an international window of its season, and the
-    /// dates naming one window take its matchdays in configured order. Then
-    /// the same windows a year later, and so on for as long as a campaign
-    /// needs rounds. Empty when no window is configured.
+    /// dates naming one window take its matchdays in configured order.
+    /// No qualifying game may slip into another edition's cycle.
     pub fn qualifying_calendar(&self, start_year: i32) -> impl Iterator<Item = NaiveDate> + '_ {
-        let years = if self.qualifying_dates.is_empty() {
-            0
-        } else {
-            i32::MAX
-        };
+        let years = 2;
         (0..years).flat_map(move |cycle| {
             let mut taken: FxHashMap<NaiveDate, usize> = FxHashMap::default();
             self.qualifying_dates.iter().filter_map(move |sd| {
@@ -126,6 +124,9 @@ impl ScheduleConfig {
                 let window =
                     InternationalCalendar::window_for(&Season::from_date(named), sd.month)?;
                 let slot = taken.entry(window.opens).or_default();
+                if *slot >= InternationalWindow::MATCHDAYS {
+                    return None;
+                }
                 let date = window.matchday(*slot);
                 *slot += 1;
                 Some(date)

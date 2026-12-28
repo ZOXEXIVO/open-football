@@ -29,6 +29,26 @@ A world-level view of tournament proximity and each nationality's home-league st
 - **WHEN** the current date is not a nationality-reseed day
 - **THEN** the per-player nationality-to-continent assignment pass is skipped for that tick
 
+### Requirement: Country results retain their submitted order
+Independent country jobs MAY finish in any order. Each phase SHALL process each submitted country once and return results in input order. For a fixed seed, date, phase and country sequence, changing the worker count SHALL preserve each country's random draws and the order in which new person IDs are assigned.
+
+#### Scenario: Countries take different amounts of time
+- **WHEN** the same countries run with one worker and with four workers, and only some of them create people
+- **THEN** both runs return the same ordered results, random draws and person IDs, including draws made by work within each country
+
+#### Scenario: Club work hands off to the market
+- **WHEN** a country's club and market work run separately on the same matchday
+- **THEN** its market decisions continue its random sequence from the end of club work
+- **AND** people created in the market receive IDs after the club pass in the original country order
+
+#### Scenario: A phase has no countries
+- **WHEN** the input sequence is empty
+- **THEN** the phase dispatches no country work and returns an empty result
+
+#### Scenario: An earlier country fails during processing
+- **WHEN** a country fails before completing its work and later countries need person IDs
+- **THEN** later jobs can finish allocating IDs and the failure reaches the caller without leaving it on the failed country's random sequence
+
 ### Requirement: Matches are built per continent but dispatched as one global batch
 Each continent SHALL independently and in parallel produce the list of matches it wants played for the day, without performing any engine dispatch itself. All matches produced by every continent SHALL then be combined into a single collection and dispatched to the match engine exactly once per tick, after which results are returned to each continent that contributed matches.
 

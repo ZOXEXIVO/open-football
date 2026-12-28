@@ -116,37 +116,43 @@ impl ShirtShares {
     /// The shares of the men planned for one shirt, first choice first.
     /// They sum to one.
     pub fn divide(climate: &ShareClimate, men: &[ShirtCandidate], keeper: bool) -> Vec<f32> {
+        let mut shares = vec![0.0; men.len()];
+        Self::divide_into(climate, men, keeper, &mut shares);
+        shares
+    }
+
+    /// Keep the weights in the output until the lead share is known. A
+    /// speculative arrival can supply stack storage for the whole division.
+    pub(super) fn divide_into(
+        climate: &ShareClimate,
+        men: &[ShirtCandidate],
+        keeper: bool,
+        shares: &mut [f32],
+    ) {
+        debug_assert_eq!(shares.len(), men.len());
         let Some(first) = men.first() else {
-            return Vec::new();
+            return;
         };
         if men.len() == 1 {
-            return vec![1.0];
+            shares[0] = 1.0;
+            return;
         }
-        let pulls: Vec<f32> = men[1..]
-            .iter()
-            .map(|man| Self::prospect_pull(climate, first, man))
-            .collect();
-        let strongest = pulls.iter().copied().fold(0.0_f32, f32::max);
+        let mut strongest = 0.0_f32;
+        // The second man sets the standard for dividing the balance.
+        for (man, weight) in men[1..].iter().zip(&mut shares[1..]) {
+            let pull = Self::prospect_pull(climate, first, man);
+            strongest = strongest.max(pull);
+            *weight = (-(men[1].standing - man.standing).max(0.0) / Self::BEHIND_SCALE).exp()
+                * (1.0 + Self::PROSPECT_LIFT * pull);
+        }
         let lead = (Self::first_choice(climate, Some(first.standing - men[1].standing), keeper)
             - Self::PROSPECT_YIELD * strongest.min(1.0))
         .clamp(Self::least(climate), Self::MOST);
-
-        // What the first choice leaves is divided by how near each man
-        // stands to the second, so two men level with each other are
-        // planned alike whichever the chart happens to list first.
-        let weights: Vec<f32> = men[1..]
-            .iter()
-            .zip(&pulls)
-            .map(|(man, pull)| {
-                (-(men[1].standing - man.standing).max(0.0) / Self::BEHIND_SCALE).exp()
-                    * (1.0 + Self::PROSPECT_LIFT * pull)
-            })
-            .collect();
-        let total: f32 = weights.iter().sum();
-        let mut shares = Vec::with_capacity(men.len());
-        shares.push(lead);
-        shares.extend(weights.iter().map(|w| (1.0 - lead) * w / total));
-        shares
+        let total: f32 = shares[1..].iter().sum();
+        shares[0] = lead;
+        for weight in &mut shares[1..] {
+            *weight = (1.0 - lead) * *weight / total;
+        }
     }
 }
 
@@ -296,15 +302,39 @@ impl PlanFloor {
     /// strongest commitments first, taking the football from the others of
     /// the same shirt. Returns the men whose floor could not be met.
     pub fn apply(shares: &mut [f32], floors: &[Option<PlanFloor>]) -> Vec<usize> {
-        let mut order: Vec<usize> = (0..shares.len()).filter(|i| floors[*i].is_some()).collect();
-        order.sort_by_key(|i| floors[*i].map(|f| f.kind));
-        let mut held = vec![0.0; shares.len()];
-        let mut unassigned = (1.0 - shares.iter().sum::<f32>()).max(0.0);
         let mut unmet = Vec::new();
-        for i in order {
-            let Some(floor) = floors[i] else {
-                continue;
-            };
+        Self::distribute(shares, floors, |i| unmet.push(i));
+        unmet
+    }
+
+    pub(super) fn distribute(
+        shares: &mut [f32],
+        floors: &[Option<PlanFloor>],
+        mut unmet: impl FnMut(usize),
+    ) {
+        let floors = &floors[..shares.len()];
+        let mut inline = [0.0; 16];
+        let mut extra;
+        let held = if let Some(slice) = inline.get_mut(..shares.len()) {
+            slice
+        } else {
+            extra = vec![0.0; shares.len()];
+            extra.as_mut_slice()
+        };
+        let mut unassigned = (1.0 - shares.iter().sum::<f32>()).max(0.0);
+        // Stable priority order, including ties within each commitment.
+        let order = [
+            PlanFloorKind::LoanAgreement,
+            PlanFloorKind::BoardMandate,
+            PlanFloorKind::ManagerPromise,
+            PlanFloorKind::ShopWindow,
+        ];
+        let commitments = order.into_iter().flat_map(|kind| {
+            floors.iter().enumerate().filter_map(move |(i, f)| {
+                f.filter(|floor| floor.kind == kind).map(|floor| (i, floor))
+            })
+        });
+        for (i, floor) in commitments {
             let wanted = (floor.share - shares[i]).max(0.0);
             let unused = unassigned.min(wanted);
             unassigned -= unused;
@@ -321,11 +351,10 @@ impl PlanFloor {
                 shares[i] += taken;
             }
             if shares[i] + 1e-4 < floor.share {
-                unmet.push(i);
+                unmet(i);
             }
             held[i] = shares[i].min(floor.share);
         }
-        unmet
     }
 }
 

@@ -241,7 +241,7 @@ fn transfers_never_imports_the_country_result_layer() {
 ///
 /// The three things it legitimately reached for were never the tick
 /// driver's: `SimulatorData` and `FreeAgentFlowCounters` are the world
-/// (`crate::world`) and `PerformanceProfiler` is instrumentation
+/// (`crate::world`) and `SimulationProfiler` is instrumentation
 /// (`crate::utils`). With those in their own modules, `crate::world::tick`
 /// holds nothing but the phase order — and a market that needs to know
 /// the phase order has been written upside down.

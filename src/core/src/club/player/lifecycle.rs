@@ -5,14 +5,15 @@
 //! [`Player`] itself for the announcement, which mutates retirement state
 //! and is therefore reusable by any future contracted-retirement path.
 
+mod coaching;
+
 use crate::club::person::Person;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::utils::FloatUtils;
 use crate::{
     CareerStageEventContext, CareerStageEventKind, CareerStageEvidence, HappinessEventCause,
-    HappinessEventContext, HappinessEventScope, HappinessEventSeverity, HappinessEventType,
-    MatchExperienceBackground, Player, PlayerSquadStatus, PlayerStatusType, RetirementReason,
-    TeamInfo,
+    HappinessEventContext, HappinessEventScope, HappinessEventSeverity, HappinessEventType, Player,
+    PlayerSquadStatus, PlayerStatusType, RetirementReason, TeamInfo,
 };
 use chrono::NaiveDate;
 
@@ -71,6 +72,85 @@ impl RetirementWindow {
     }
 }
 
+/// Observed first-team decisions, accumulated across changes of club and
+/// squad. A cup start can be a deputy's principal competitive responsibility.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct CompetitiveInvolvement {
+    season: u16,
+    last: Option<NaiveDate>,
+    eligible: u16,
+    starts: u16,
+    minutes: u32,
+    ties: u16,
+    cup_starts: u16,
+    pub(crate) club: u32,
+    pub(crate) without_start: u8,
+}
+
+impl CompetitiveInvolvement {
+    pub(crate) fn gap(&self) -> Option<(u32, u8)> {
+        self.last.map(|_| (self.club, self.without_start))
+    }
+    pub(crate) fn observe(
+        &mut self,
+        season: u16,
+        club: u32,
+        day: NaiveDate,
+        cup: bool,
+        eligible: bool,
+        appearance: Option<(bool, u16)>,
+    ) {
+        if self.last.is_some_and(|last| day <= last) {
+            return;
+        }
+        let without_start = if self.club == club {
+            self.without_start
+        } else {
+            0
+        };
+        if self.season != season {
+            *self = Self {
+                season,
+                ..Self::default()
+            };
+        }
+        self.club = club;
+        self.last = Some(day);
+        self.without_start = without_start;
+        if !eligible && appearance.is_none() {
+            return;
+        }
+        let (start, minutes) = appearance.unwrap_or_default();
+        self.eligible += 1;
+        self.starts += u16::from(start);
+        self.minutes += u32::from(minutes.min(90));
+        self.ties += u16::from(cup);
+        self.cup_starts += u16::from(cup && start);
+        self.without_start = if start {
+            0
+        } else {
+            self.without_start.saturating_add(1)
+        };
+    }
+
+    fn share(&self, deputy: bool) -> f32 {
+        if self.eligible == 0 {
+            // No decision to pass him over. Return the neutral role weight.
+            return 1.0
+                - ((1.0 - EVER_PRESENT_RETIREMENT_PULL)
+                    / (UNUSED_RETIREMENT_PULL - EVER_PRESENT_RETIREMENT_PULL))
+                    .sqrt();
+        }
+        let overall = (0.7 * self.minutes as f32 / 90.0 + 0.3 * f32::from(self.starts))
+            / f32::from(self.eligible);
+        if deputy && self.ties > 0 {
+            overall.max(0.55 * f32::from(self.cup_starts) / f32::from(self.ties))
+        } else {
+            overall
+        }
+    }
+}
+
 impl Player {
     /// Season-end verdict on hanging up his boots; `None` means he plays
     /// on. The pull grows through his retirement window and every career
@@ -87,14 +167,15 @@ impl Player {
         let involvement = self.season_involvement();
         let retires = age >= window.closes
             || FloatUtils::random(0.0, 1.0) < self.retirement_chance(window, involvement, date);
-        retires.then(|| self.retirement_reason(involvement))
+        retires.then(|| self.retirement_reason(involvement, date))
     }
 
     /// Monthly backstop for a man past the age any career runs to, so he
     /// doesn't linger in a squad until the season-end verdict. Five games
     /// this season or last buy one more year.
     pub fn overdue_retirement(&self, date: NaiveDate) -> Option<RetirementReason> {
-        let still_playing = self.statistics.total_games() >= 5
+        let still_playing = self.mind.career.involvement.minutes >= 450
+            || self.statistics.total_games() + self.cup_statistics.total_games() >= 5
             || self
                 .statistics_history
                 .items
@@ -102,7 +183,7 @@ impl Player {
                 .map(|h| h.statistics.total_games() >= 5)
                 .unwrap_or(true);
         let ceiling = RetirementWindow::of(self).closes + 1 + u8::from(still_playing);
-        (self.age(date) >= ceiling).then(|| self.retirement_reason(self.season_involvement()))
+        (self.age(date) >= ceiling).then(|| self.retirement_reason(self.season_involvement(), date))
     }
 
     /// Retire straight out of a squad. The spell he was playing closes
@@ -137,18 +218,29 @@ impl Player {
         self.retirement_with_prospects(date, ordinary)
     }
 
-    /// Share of a full league season he played across every spell of the
-    /// campaign, 0..1 — starts count whole, substitute appearances half.
     fn season_involvement(&self) -> f32 {
-        let season = self
-            .statistics_history
-            .current_season_stats(&self.statistics);
-        let apps = season.played as f32 + 0.5 * season.played_subs as f32;
-        (apps / MatchExperienceBackground::SEASON_MATCHES).clamp(0.0, 1.0)
+        let deputy = self.positions.is_goalkeeper()
+            || self.contract.as_ref().is_some_and(|c| {
+                matches!(
+                    c.squad_status,
+                    PlayerSquadStatus::MainBackupPlayer | PlayerSquadStatus::FirstTeamSquadRotation
+                )
+            });
+        self.mind.career.involvement.share(deputy)
     }
 
-    fn retirement_reason(&self, involvement: f32) -> RetirementReason {
-        if involvement < 0.3 {
+    fn retirement_reason(&self, involvement: f32, date: NaiveDate) -> RetirementReason {
+        if self
+            .mind
+            .career
+            .football
+            .farewell
+            .is_some_and(|end| (end - date).num_days() <= 45)
+        {
+            RetirementReason::PlannedFarewell
+        } else if self.player_attributes.is_injured && self.mind.career.involvement.eligible == 0 {
+            RetirementReason::Injury
+        } else if involvement < 0.3 && self.mind.career.involvement.eligible > 0 {
             RetirementReason::ReducedRole
         } else if self.player_attributes.world_reputation >= 7000 {
             RetirementReason::PlannedFarewell
@@ -442,14 +534,7 @@ impl CareerStageDetector {
         if player.international_retired || player.is_retired() {
             return false;
         }
-        // Only a real international career gets an announcement — the
-        // never-capped simply stop being scouted for the shirt.
-        if player.player_attributes.international_apps < 20 {
-            return false;
-        }
-        let is_goalkeeper = player.position().is_goalkeeper();
-        let line = if is_goalkeeper { 36 } else { 34 };
-        if player.age(today) < line {
+        if !player.considering_international_retirement(today) {
             return false;
         }
         player.international_retired = true;
@@ -466,8 +551,7 @@ impl CareerStageDetector {
     /// players with the temperament (professionalism / determination) and
     /// standing (leadership, captaincy, mentorship) to make future
     /// coaches. Positive event; never advances retirement. Returns `true`
-    /// if the event landed. First implementation emits the event only —
-    /// staff conversion is left to a follow-up.
+    /// if the player now wants to pursue a coaching career.
     pub fn maybe_show_coaching_interest(player: &mut Player, today: NaiveDate) -> bool {
         if player.is_retired() {
             return false;
@@ -534,6 +618,10 @@ impl CareerStageDetector {
             stage = stage.with_evidence(CareerStageEvidence::RecentRetirementConsidering);
         }
 
+        player
+            .decision_history
+            .coaching_interest
+            .get_or_insert(today);
         let magnitude = HappinessConfig::default()
             .catalog
             .magnitude(HappinessEventType::CoachingCareerInterest);
@@ -891,7 +979,18 @@ mod tests {
             .build()
             .unwrap();
         p.skills.mental.determination = 16.0;
+        use chrono::Duration;
         p.statistics.played = starts;
+        for i in 0..34 {
+            p.mind.career.involvement.observe(
+                2029,
+                1,
+                d(2029, 8, 1) + Duration::days(i * 7),
+                false,
+                true,
+                (i < i64::from(starts)).then_some((true, 90)),
+            );
+        }
         p
     }
 
@@ -978,6 +1077,49 @@ mod tests {
     }
 
     #[test]
+    fn involvement_compares_available_starts_and_minutes_including_cup_cover() {
+        use chrono::Duration;
+        let mut full = CompetitiveInvolvement::default();
+        let mut cover = CompetitiveInvolvement::default();
+        let mut unused = CompetitiveInvolvement::default();
+        let mut injured = CompetitiveInvolvement::default();
+        for n in 0..34 {
+            let club = if n < 17 { 1 } else { 2 };
+            let day = d(2029, 8, 1) + Duration::days(n * 7);
+            let cup = n % 7 == 0;
+            full.observe(2029, club, day, cup, true, Some((true, 90)));
+            full.observe(2029, club, day, cup, true, Some((true, 90)));
+            if n == 21 {
+                assert_eq!(full.share(false), 1.0)
+            }
+            cover.observe(2029, club, day, cup, true, cup.then_some((true, 90)));
+            unused.observe(2029, club, day, cup, true, None);
+            injured.observe(2029, club, day, cup, false, None);
+        }
+        assert_eq!(full.share(false), 1.0);
+        assert_eq!(full.starts, 34);
+        assert_eq!(cover.cup_starts, 5);
+        assert!(cover.share(true) > unused.share(true));
+        let date = d(2030, 5, 19);
+        let mut p = window_opening_striker(0);
+        p.mind.career.involvement = injured;
+        assert_eq!(
+            p.retirement_reason(p.season_involvement(), date),
+            RetirementReason::Age
+        );
+        p.player_attributes.is_injured = true;
+        assert_eq!(
+            p.retirement_reason(p.season_involvement(), date),
+            RetirementReason::Injury
+        );
+        p.mind.career.football.farewell = Some(date);
+        assert_eq!(
+            p.retirement_reason(p.season_involvement(), date),
+            RetirementReason::PlannedFarewell
+        );
+    }
+
+    #[test]
     fn a_season_without_football_brings_retirement_forward() {
         let date = d(2030, 5, 19);
         let starter = chance(&window_opening_striker(34), date);
@@ -1023,10 +1165,104 @@ mod tests {
     }
 
     #[test]
+    fn an_available_final_tournament_defers_an_international_withdrawal() {
+        use chrono::Duration;
+        let day = d(2031, 4, 1);
+        let mut p = window_opening_striker(34);
+        p.player_attributes.international_apps = 20;
+        p.load.minutes_last_30 = 485.0;
+        p.mind.career.international.selection_decision(day, true, 1);
+        p.mind
+            .career
+            .international
+            .tournament(day + Duration::days(60), true, false);
+        assert!(!CareerStageDetector::maybe_retire_from_international_football(&mut p, day));
+        p.mind
+            .career
+            .international
+            .eliminated(day + Duration::days(90));
+        p.player_attributes.international_apps = 10;
+        for n in 1..=3 {
+            p.mind.career.international.selection_decision(
+                day + Duration::days(90 + n * 30),
+                false,
+                4,
+            );
+        }
+        let after = day + Duration::days(181);
+        assert!(CareerStageDetector::maybe_retire_from_international_football(&mut p, after));
+        assert!(!CareerStageDetector::maybe_retire_from_international_football(&mut p, after));
+        assert!(p.international_retired && !p.retired);
+    }
+
+    #[test]
     fn considering_opens_with_the_retirement_window() {
         let mut p = window_opening_striker(0);
         assert!(!p.consider_retirement_as_free_agent(d(2029, 5, 19), 14));
         assert!(p.consider_retirement_as_free_agent(d(2030, 5, 19), 14));
+    }
+
+    #[test]
+    fn only_a_vacancy_and_an_experienced_retiring_mentor_make_a_youth_appointment() {
+        use crate::club::player::development::SkillKey;
+        use crate::club::staff::model::StaffOrigin;
+        use crate::club::team::squad_life::MentoringPeriod;
+        use crate::transfers::tests::kit::{TestClub, TestPlayer, TestTeam};
+        use crate::{StaffPosition, TeamType};
+        use chrono::Duration;
+        let today = d(2030, 5, 19);
+        let mut p = window_opening_striker(34);
+        let former = TeamInfo {
+            name: "Home".into(),
+            slug: "home".into(),
+            reputation: 100,
+            league_name: "League".into(),
+            league_slug: "league".into(),
+        };
+        p.statistics_history
+            .seed_initial_team(&former, d(2029, 7, 1), false);
+        p.skills.mental.leadership = 16.0;
+        p.attributes.professionalism = 16.0;
+        p.decision_history.coaching_interest = Some(today - Duration::days(180));
+        p.decision_history.mentoring.push(MentoringPeriod {
+            team: 10,
+            partner: 99,
+            teaching: true,
+            focus: SkillKey::Decisions,
+            assigned: today - Duration::weeks(12),
+            review: today,
+            last_check: Some(today),
+            last_meeting: Some(today),
+            meetings: 10,
+            absences: 2,
+            ended: Some(today),
+        });
+        p.relations.update(99, 5.0, today);
+        p.retire_from_squad(&former, today, RetirementReason::PlannedFarewell);
+        let youth = TestTeam::new(11)
+            .team_type(TeamType::U18)
+            .club_id(1)
+            .players(vec![TestPlayer::new(99).age(17).build()])
+            .build();
+        let mut club = TestClub::new(1)
+            .teams(vec![TestTeam::new(10).club_id(1).build(), youth])
+            .build();
+        let mut next = p.clone();
+        let id = club.consider_retiring_coach(&mut p, today).unwrap();
+        assert_eq!(club.consider_retiring_coach(&mut p, today), None);
+        next.id = 42;
+        assert_eq!(club.consider_retiring_coach(&mut next, today), None);
+        let coach = club.teams.teams[1]
+            .staffs
+            .find_by_position(StaffPosition::YouthCoach)
+            .unwrap();
+        assert_eq!(coach.id, id);
+        assert_eq!(coach.origin, StaffOrigin::FormerPlayer { player: p.id });
+        assert_eq!(coach.birth_date, p.birth_date);
+        assert!(coach.relations.get_player(99).is_some());
+        assert!(coach.staff_attributes.coaching.working_with_youngsters < 14);
+        assert!(p.retired && p.contract.is_none());
+        assert_eq!(p.statistics_history.current[0].statistics.played, 34);
     }
 
     #[test]

@@ -6,15 +6,15 @@ Defines the structural rules of continental club competitions: who qualifies fro
 ## Requirements
 
 ### Requirement: Continental qualification bands follow coefficient rank
-Each continent SHALL determine, for every country ranked by reputation strongest-first, which domestic league table positions feed each continental club competition, expressed as a contiguous band of final-table places (a skip offset plus a count of places).
+Each competition SHALL publish its edition’s access list from the frozen association coefficient order. It SHALL distinguish direct entry, qualifying rounds, cup and holder routes and fallback places. Ranking positions SHALL map to the same places in standings, board decisions and actual draws. Overlapping routes SHALL resolve without duplicated main-stage entrants.
 
 #### Scenario: Top-ranked European country gets four Champions League places
-- **WHEN** a European country is ranked in the top 4 by reputation among continental countries
-- **THEN** its top-flight league's places 1 through 4 are assigned to the Champions League qualification band
+- **WHEN** the access list grants four Champions League places to each of the top four associations
+- **THEN** eligible finishers 1–4 from one such association receive the published routes independent of reputation
 
 #### Scenario: A country outside the top 20 gets no Europa League band
-- **WHEN** a European country's reputation rank is 20 or lower
-- **THEN** no Europa League qualification band is produced for that country's league, while it may still receive a Conference League band
+- **WHEN** the legacy list grants no Europa League places outside the top 20 and the association ranks 21st
+- **THEN** its table displays no such band and retains any Conference route
 
 ### Requirement: Continental competitions are scoped to their home continent
 Only Europe SHALL run UEFA-style tiers (Champions League, Europa League, Conference League), and only South America SHALL run Copa Libertadores; other continents receive no continental qualification tiers.
@@ -24,40 +24,48 @@ Only Europe SHALL run UEFA-style tiers (Champions League, Europa League, Confere
 - **THEN** the list of continental tiers for that continent is empty
 
 ### Requirement: A country's qualifying league is its non-friendly top flight
-The league that feeds continental qualification bands for a country SHALL be that country's tier-1, non-friendly league.
+League-based entries SHALL use the completed competitive senior top flight for the designated source season. Grouped and split leagues SHALL use all applicable zones and the configured aggregate or playoff result. Separate cup and holder routes SHALL remain available under the access list.
 
 #### Scenario: A country has multiple divisions
-- **WHEN** a country's leagues are inspected for the qualifying league
-- **THEN** only the league with `tier == 1` and `friendly == false` is treated as the qualifying league; other divisions receive no qualification bands
+- **WHEN** a lower division and a friendly league coexist with one senior top flight
+- **THEN** only the top flight supplies league places
+
+#### Scenario: A split campaign
+- **WHEN** the second zone provides the annual aggregate winner and the new league season begins before the draw
+- **THEN** the recorded winner retains its entry regardless of zone ordering or the new table
 
 ### Requirement: Copa Libertadores field is capped
-Copa Libertadores qualification SHALL be trimmed so the total number of allocated places across all qualifying countries does not exceed its fixed group-stage size of 32 clubs.
+The Libertadores group stage SHALL have 32 confirmed clubs. If routes exceed capacity, the specified qualifying rounds and reallocations SHALL settle the field before the draw. No excess entry SHALL be removed by input order.
 
 #### Scenario: Ten South American nations are ranked
-- **WHEN** allocation bands are computed for ranks 0 through 9
-- **THEN** the sum of allocated places equals the group-stage cap of 32
+- **WHEN** the access list awards 32 direct places across ten associations
+- **THEN** 32 distinct confirmed clubs enter and all receive fixtures
 
 ### Requirement: Continental cup group stage and knockout structure
-A continental cup competition SHALL organize qualified clubs into groups of up to 4 teams playing a 6-matchday round robin (home and away against each other group member), after which the top 2 teams per group by points (then goal difference, then goals scored) advance to a two-legged knockout bracket.
+Every confirmed entrant SHALL receive the scheduled fixtures of the selected format. The legacy format and Libertadores SHALL support four-club double round-robin groups, six matches per club over six matchdays, ranked by points, goal difference and goals scored then published tiebreaks. The top two advance. Contemporary UEFA editions SHALL instead use the league phase below. Each completed stage SHALL create its next round once, through quarter-finals, semi-finals and one decisive final. Preserve all earlier ties and the champion.
 
 #### Scenario: A qualified club field of at least 8 clubs is drawn
-- **WHEN** at least 8 clubs are drawn into a competition
-- **THEN** clubs are split into groups of 4 and 6 group-stage matches per group are scheduled across 6 matchdays
+- **WHEN** 32 confirmed clubs enter the legacy draw
+- **THEN** eight groups each play 12 matches over six dates, then 16, eight, four and two clubs contest successive rounds and one champion is recorded
 
 #### Scenario: Fewer than 8 clubs are available for a draw
-- **WHEN** fewer than 8 clubs are supplied to a competition draw
-- **THEN** no groups or fixtures are generated and the draw is skipped
+- **WHEN** fewer than eight clubs or a field incompatible with the configured format are supplied
+- **THEN** the incomplete draw reports the missing places without discarding clubs, starting a partial stage or paying participation money
 
 ### Requirement: Two-legged knockout ties resolve by aggregate, then shootout
-A two-legged knockout tie SHALL be decided by aggregate goals across both legs (no away-goals rule applied); if aggregate is level, a supplied penalty-shootout result decides the winner; if neither resolves the tie, the winner SHALL remain undecided.
+Neither a first-leg draw nor the second-leg score alone SHALL decide a two-leg tie. After the second leg, aggregate goals by team SHALL decide without away goals. A level aggregate SHALL use the edition’s extra-time policy followed by penalties if still required. Goals in extra time SHALL count once in the aggregate. Shootout kicks SHALL remain separate and identify their teams despite reversed venues.
 
 #### Scenario: Aggregate is level and a shootout result is supplied
-- **WHEN** both legs finish with equal aggregate goals and a shootout score is recorded
-- **THEN** the side with more shootout goals is declared the winner
+- **WHEN** A hosts a goalless first leg and B hosts a goalless return and wins the shootout 5–4
+- **THEN** B advances and the aggregate remains 0–0
 
 #### Scenario: Aggregate is level and no shootout is supplied
-- **WHEN** both legs finish with equal aggregate goals and no shootout result has been recorded
-- **THEN** the tie has no winner until a shootout result is supplied
+- **WHEN** each home team wins 1–0 and the required deciding period or shootout is missing
+- **THEN** the tie remains unresolved with a visible error until a valid decisive result arrives
+
+#### Scenario: Draw on the night
+- **WHEN** A wins 2–0 and the second leg ends 1–1
+- **THEN** A advances 3–1 without extra time
 
 ### Requirement: Continental club fixtures fall on their competition's weekday
 Every continental club-competition fixture SHALL be placed on its competition's real matchday weekday. The fixture falls inside the season week that the competition's calendar names for that matchday or leg. This is the same season week grid the international windows use: week 0 begins on the first Monday on or after 29 August. The weekdays are:
@@ -97,11 +105,11 @@ No continental club fixture SHALL be dated inside an international window. At le
 - **THEN** all three fall in the same Monday-to-Sunday week
 
 ### Requirement: A club is drawn into at most one continental club competition's field
-A club's league-table position SHALL place it in the qualification band of at most one continental club competition per season; the system SHALL track, per season year, every club already drawn into one of the continent's competitions so a later draw can recognize a club it has already placed.
+The competition SHALL track each confirmed main-stage entrant by club and edition across all tiers. A qualifying route SHALL be distinguished from admission to a field. Transfer to a lower tier during qualifying SHALL require the earlier route to have ended and the edition to authorise that path.
 
 #### Scenario: A season's draws are inspected together
-- **WHEN** the set of clubs drawn this season is requested after several of the continent's competitions have completed their draws
-- **THEN** it contains every club drawn into any of those competitions for that season year, deduplicated
+- **WHEN** the main-stage draws have completed
+- **THEN** every participating club appears once across all fields and each reported entrant has fixtures
 
 ### Requirement: A continental tie states what it is worth to each side
 For every continental club fixture, the competition SHALL compute an importance score between 0.0 and 1.0 for each
@@ -136,3 +144,18 @@ competition's bench size and eligibility rules, and the club's own first team.
 #### Scenario: A league match three days later
 - **WHEN** a club's continental tie is followed by a league match in three days
 - **THEN** the tie's selection is told so
+
+### Requirement: Contemporary European league phases produce complete brackets
+The Champions League, Europa League and Conference League SHALL each admit 36 clubs to one table. Each club SHALL face eight distinct opponents in the first two competitions and six in the third, half at home. Respect the configured pots, association restrictions, competition nights and recovery windows. Top eight advance directly to the round of 16. Positions 9–24 play two-legged playoffs for the remaining eight places. Positions 25–36 exit. Use two legs through the semi-finals, then a single neutral final. Assess importance against reachable league-phase boundaries.
+
+#### Scenario: Three draws
+- **WHEN** the contemporary UEFA formats are selected
+- **THEN** the league phases have 144, 144 and 108 fixtures respectively and each club plays once on each of its matchdays
+
+#### Scenario: Eighth versus ninth
+- **WHEN** two clubs at the cutoff end eighth and ninth after tiebreaks
+- **THEN** eighth goes directly through and ninth must win a playoff, with no losing entrant silently admitted elsewhere
+
+#### Scenario: Final scheduled
+- **WHEN** the semi-finals finish and the date is checked against domestic and international commitments
+- **THEN** the two winners meet once at a neutral venue and later ticks create no duplicate fixtures

@@ -32,12 +32,8 @@ A club SHALL use the ability floor of its open request and rank eligible free ag
 - **THEN** the club ranks the candidate within the range first and keeps the other eligible
 
 ### Requirement: No free-agent signing lands surplus on arrival
-Every free-agent route SHALL assess fit for the squad the player would join. Request matching, staged depth negotiations,
-emergency fills, market clearing and pre-contracts for senior roles SHALL assess the first-team position group and decline
-a player who would arrive surplus. A signing can displace a weaker incumbent, and a squad too thin to field a side can
-still take who it can get. For a named U18 or U19
-vacancy the club SHALL assess the youth team's need, registration room and the player's eligibility on the joining date.
-The club's wage and registration rules apply to both routes.
+
+Before making a binding commitment, the club SHALL assess the forecast squad at the joining date for every free-agent route. Request matching, staged depth negotiations, emergency fills, market clearing and pre-contracts for senior roles SHALL assess the actual vacancy and decline a player forecast to arrive surplus. A signing can displace a weaker incumbent and a squad too thin to field a side may still take available cover. For a named U18 or U19 vacancy the club SHALL assess the youth team's need, registration room and the player's eligibility at arrival. Both routes SHALL respect the club's budget, registration policy and existing commitments. A subsequent change of assessment SHALL NOT void a signed deal.
 
 #### Scenario: A fourth keeper below the third is refused
 - **WHEN** a club already carries three senior goalkeepers and a free agent considered for its first team ranks below all three
@@ -52,18 +48,12 @@ The club's wage and registration rules apply to both routes.
 - **THEN** a club where he would arrive surplus is not a candidate, however well his quality band fits it
 
 #### Scenario: A deal in flight is dropped once the position fills
-- **WHEN** a staged free-agent pursuit or a pre-contract for a senior role reaches completion, and the buyer has filled the position
-  since it was agreed
-- **THEN** the signing does not complete, because he would now arrive surplus
+- **WHEN** a staged free-agent pursuit or proposed pre-contract reaches its final review and the position has filled before signature
+- **THEN** the club declines to make the commitment if the player would now arrive surplus
 
 ### Requirement: A free agent is offered the role his arrival would give him
-The role a club offers a free agent SHALL reflect the squad he would join. For a first-team signing the club SHALL use the
-monthly squad-status ranking for his position group, including the player and applying the club's level cap. A named U18
-or U19 signing SHALL carry a prospect role with the agreed youth team. The offered role SHALL govern wage weighting,
-the player's acceptance assessment and any role promise in the contract.
 
-A club MAY offer a more modest senior role than its projection. The projection is the highest senior role it may offer.
-A senior backup or lower offer carries no squad-status promise.
+The offered role SHALL reflect the projected squad on the joining date. For a first-team signing the club SHALL apply its monthly status criteria and level cap to the candidate and his position group, accounting for actual competition for the intended side and duty. A named U18 or U19 arrival SHALL carry a prospect role with the agreed youth team. The offer SHALL govern acceptance and any sporting promise. The club MAY offer a more modest role than the projection. A senior backup or lower offer carries no squad-status promise.
 
 #### Scenario: A third keeper is offered a backup's role
 - **WHEN** a free agent would rank behind the buying club's two best goalkeepers
@@ -77,13 +67,17 @@ A senior backup or lower offer carries no squad-status promise.
 
 #### Scenario: A pre-contract uses the same projection
 - **WHEN** a club agrees a pre-contract for a first-team role with a player whose contract at another domestic club is expiring
-- **THEN** the promised role reflects his projected rank in the buyer's first-team position group
+- **THEN** the promised role reflects his projected rank for the intended duty at arrival within the buyer's first-team position group
 
 #### Scenario: A U19 recruit turns 20 before a pre-contract takes effect
 
 - **WHEN** a player is 19 today and a domestic club has an open U19 role
 - **THEN** the club can offer that role for a joining date through the day before his 20th birthday, subject to the other signing conditions
 - **AND** a joining date on or after his 20th birthday makes him ineligible for that offer
+
+#### Scenario: A nominal gap at full-back
+- **WHEN** a free right-back would rank above the club's left-backs but has no evidence he can perform their job and two established right-backs are ahead of him
+- **THEN** the left-sided vacancy cannot justify promising him a regular starting role
 
 ### Requirement: A free agent's acceptance respects his level floor
 
@@ -318,3 +312,17 @@ The free-agent search SHALL use a short position-specific training assessment wh
 - **WHEN** a player without a public rating completes the assessment after entering the free-agent pool
 - **THEN** the same estimated level is available for recruitment and registration
 - **AND** ordinary visibility, sporting, financial and registration requirements still apply
+
+### Requirement: A binding pre-contract survives a change in sporting plans
+
+A signed future deal SHALL reserve the agreed role's capacity, budget and projected registration space from its effective date across all recruiting routes. A reservation SHALL NOT itself grant playing rights. At arrival the club SHALL honour the signed deal once and replace its reservation with the actual commitment. A new manager, weaker scouting report, filled position or unavailable place on a competition list SHALL NOT cancel the deal. A failed submission SHALL record the specific restriction and next opportunity for registration. Early termination SHALL require mutual agreement or a valid ground under the agreement or applicable rules.
+
+#### Scenario: The club recruits another left-back
+- **WHEN** a player signs a pre-contract in January for a July start at left-back and a new manager prefers another signing in June
+- **THEN** the July arrival still takes effect and processing it twice creates one spell
+- **AND** a subsequent proposal cannot spend the same promised minutes or registration space
+
+#### Scenario: There is no place on the list
+- **WHEN** the competition reduces its permitted squad size after signature and the club cannot register the incoming player at the first submission
+- **THEN** the player joins as agreed and remains unavailable for that competition until admitted
+- **AND** the club can plan a later submission or negotiate an agreed exit without treating an omission as a cancellation

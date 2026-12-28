@@ -329,6 +329,7 @@ impl Report {
         annual: bool,
     ) {
         let id = p.id;
+        self.survey.roster(p, s.age, s.free);
         let previous = self.current.insert(id, s);
         if let Some(old) = previous {
             if old.club != s.club
@@ -368,6 +369,13 @@ impl Report {
                 for spell in &p.statistics_history.completed_loans[old.spells..] {
                     self.event(spell.ended, id, "loan_close", format!("{spell:?}"));
                     if let Some(a) = spell.assessment {
+                        let group = if a.practice.is_some() {
+                            "supported"
+                        } else {
+                            "no_work_record"
+                        };
+                        self.survey
+                            .sample("completed_loan_minutes", group, a.games.minutes.into());
                         self.rate(
                             "loan_audition",
                             if a.practice.is_some() {
@@ -419,11 +427,9 @@ impl Report {
                 if number==1{"opening"}else if p.is_generated(){"generated"}else{"observed"},p.position(),p.statistics.average_rating,p.statistics.goals,p.mind.career.plan.map(|r|r.arc),p.mind.career.anchors.dream.map(|r|(r.kind,r.state())),self.exposure.get(&id)));
             if !s.free {
                 let band = s.band();
-                self.rate(
-                    "underused",
-                    &band,
-                    s.eligible >= 8 && s.minutes < u32::from(s.eligible) * 10,
-                );
+                if s.eligible >= 8 {
+                    self.rate("underused", &band, s.minutes < u32::from(s.eligible) * 10);
+                }
                 self.rate("request", &band, s.requested);
                 self.rate("listed", &band, s.listed);
             }

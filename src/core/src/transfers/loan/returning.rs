@@ -5,6 +5,7 @@ use crate::club::player::model::placement::HomeRole;
 use crate::club::player::model::registration::LoanSpellId;
 use crate::club::staff::perception::AbilityEstimator;
 use crate::club::team::tactics::coverage::ShirtAssignments;
+use crate::competitions::CompetitionId;
 use crate::continent::competitions::CompetitionTier;
 use crate::league::League;
 use crate::r#match::squad::selection::model::{
@@ -49,9 +50,18 @@ impl Fixture {
                 fixtures.push(Self {
                     date,
                     rules: FixtureEligibility {
+                        competition: Some(if cup {
+                            CompetitionId::DomesticCup(league.id)
+                        } else {
+                            CompetitionId::DomesticLeague(league.id)
+                        }),
                         team_id: team.id,
                         team_slug: team.slug.clone(),
                         club_id: Some(club.id),
+                        domestic: club
+                            .domestic_squad
+                            .clone()
+                            .filter(|_| !cup && club.teams.main_team_id() == Some(team.id)),
                         opponent_club_id: country.team(other).map(|t| t.club_id),
                         cup_slug: cup.then(|| league.slug.clone()),
                         cup_edition: edition,
@@ -128,6 +138,8 @@ impl Fixture {
                         club_id: Some(club.id),
                         opponent_club_id: Some(other),
                         family: CompetitionFamily::Continental,
+                        competition: Some(CompetitionId::Continental(tier.league_id())),
+                        domestic: None,
                         continental: club
                             .continental_squads
                             .for_match(tier.slug(), tie.date)

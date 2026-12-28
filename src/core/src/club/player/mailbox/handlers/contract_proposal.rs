@@ -173,7 +173,8 @@ impl ProcessContractHandler {
         now: NaiveDate,
         result: &mut PlayerResult,
     ) {
-        if player.pending_pre_contract().is_some() {
+        if player.pending_pre_contract().is_some() || !player.permits_contract(now, proposal.years)
+        {
             result.contract.contract_rejected = true;
             Self::log_rejection(player, &proposal, now);
             return;
@@ -217,7 +218,7 @@ impl ProcessContractHandler {
         } else {
             Self::player_minimum_years(player, now)
         };
-        if home && proposal.years > 1 && proposal.release_clause.is_none() {
+        if home && proposal.years > 1 && !player.credible_release(&proposal, now) {
             Self::reject(
                 player,
                 &proposal,
@@ -229,7 +230,8 @@ impl ProcessContractHandler {
             );
             return;
         }
-        if let Some(reason) = Self::initial_rejection(player, &proposal, min_acceptable_years) {
+        if let Some(reason) = Self::initial_rejection(player, &proposal, min_acceptable_years, now)
+        {
             Self::reject(
                 player,
                 &proposal,
@@ -280,6 +282,7 @@ impl ProcessContractHandler {
         player: &Player,
         proposal: &PlayerContractProposal,
         min_acceptable_years: u8,
+        now: NaiveDate,
     ) -> Option<RejectionReason> {
         if proposal.years < min_acceptable_years {
             return Some(RejectionReason::ShortContract);
@@ -309,7 +312,7 @@ impl ProcessContractHandler {
             let verdict = player
                 .mind
                 .deliberate_renewal(proposal.renewing_club, player.is_on_loan());
-            let leaves_him_a_way_out = proposal.release_clause.is_some()
+            let leaves_him_a_way_out = player.credible_release(proposal, now)
                 || proposal.years <= min_acceptable_years.max(SHORT_DEAL_YEARS);
             let answered = if leaves_him_a_way_out {
                 verdict.without(GoalKind::StepUpToABiggerClub)
@@ -374,9 +377,7 @@ impl ProcessContractHandler {
         let current_salary = contract.salary.max(1);
         let sweetener_total = proposal.signing_bonus + proposal.loyalty_bonus;
         let sweetener_ratio = sweetener_total as f32 / current_salary as f32;
-        let has_clause = proposal.release_clause.is_some()
-            || proposal.relegation_release.is_some()
-            || proposal.non_promotion_release.is_some();
+        let has_clause = player.credible_release(&proposal, now);
         let pkg_value = Self::package_value(&proposal, player);
         let pkg_ratio = pkg_value as f32 / current_salary as f32;
         let valuation = Self::renewal_valuation(player, &proposal, now, contract);
@@ -391,7 +392,8 @@ impl ProcessContractHandler {
         } else {
             0.95
         };
-        let market_floor = (valuation.expected_wage as f32 * tolerance) as u32;
+        let project_discount = player.happiness().project_credibility * 0.05;
+        let market_floor = (valuation.expected_wage as f32 * (tolerance - project_discount)) as u32;
         let badly_underpaid = pkg_value < market_floor;
 
         // Absolute walk-away floor. Below `min_acceptable` the player refuses
@@ -762,7 +764,7 @@ impl ProcessContractHandler {
         const CLAUSE_DEMAND_PULL: f32 = 0.40;
         const BINDING_YEARS: u8 = 3;
         let wants_an_exit = player.big_stage_inclination >= CLAUSE_DEMAND_PULL
-            && proposal.release_clause.is_none()
+            && !player.credible_release(&proposal, now)
             && proposal.years >= BINDING_YEARS;
 
         if meets_floor && behaviour_pass && !wants_an_exit {
@@ -1164,6 +1166,46 @@ mod tests {
         }
     }
 
+    fn bid(player: &mut Player, fee: u32) {
+        use crate::club::player::mailbox::ExitInterest;
+        let day = d(2026, 5, 30);
+        player.record_registration(7, 1, day);
+        player.note_bid(ExitInterest {
+            club: 99,
+            association: 1,
+            standing: 0.95,
+            fee,
+            observed: day,
+            available: d(2026, 7, 1),
+        });
+    }
+
+    #[test]
+    fn release_must_reach_a_real_buyer_in_time_and_for_the_named_destination() {
+        use crate::club::player::mailbox::ReleaseScope;
+        let mut target = dream(DreamKind::PlayForHisClub, false);
+        target.target_club = 99;
+        let mut player = on_a_deal(target);
+        let date = d(2026, 5, 30);
+        let mut proposal = make_proposal(WAGE * 2, 4);
+        proposal.release_clause = Some(25_000_000);
+        assert!(!player.credible_release(&proposal, date));
+        bid(&mut player, 25_000_000);
+        assert!(player.credible_release(&proposal, date));
+        proposal.release_clause = Some(200_000_000);
+        assert!(!player.credible_release(&proposal, date));
+        proposal.release_clause = Some(25_000_000);
+        proposal.release_scope = ReleaseScope::Foreign;
+        assert!(!player.credible_release(&proposal, date));
+        proposal.release_scope = ReleaseScope::Domestic;
+        assert!(player.credible_release(&proposal, date));
+        player.playing_record.exit_interest[0].club = 100;
+        assert!(!player.credible_release(&proposal, date));
+        player.playing_record.exit_interest[0].club = 99;
+        player.playing_record.exit_interest[0].available = d(2031, 1, 1);
+        assert!(!player.credible_release(&proposal, date));
+    }
+
     /// Pays what he is worth, and more, so only the mind can say no.
     fn sign(p: &mut Player, mut proposal: PlayerContractProposal) -> bool {
         proposal.valuation_expected_wage = Some(WAGE);
@@ -1258,6 +1300,7 @@ mod tests {
     fn a_qualifying_backup_can_still_object_to_missing_games() {
         let mut backup = on_a_deal(dream(DreamKind::ReachTheTop, false));
         backup.mind.career.anchors.set_runway_for_test(1.0);
+        bid(&mut backup, 50_000_000);
         backup.happiness.appearances_tracked = 10;
         backup.happiness.starter_ratio = 0.0;
         let mut offer = make_proposal(WAGE * 2, 5);
@@ -1358,7 +1401,10 @@ mod tests {
             "a long deal with no way out cuts across it"
         );
         let mut with_a_clause = offer.clone();
-        with_a_clause.release_clause = Some(50_000_000);
+        bid(&mut climber, 25_000_000);
+        with_a_clause.release_clause = Some(200_000_000);
+        assert!(!sign(&mut climber.clone(), with_a_clause.clone()));
+        with_a_clause.release_clause = Some(25_000_000);
         assert!(
             sign(&mut climber.clone(), with_a_clause),
             "a clause answers it"

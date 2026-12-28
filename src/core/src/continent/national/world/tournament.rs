@@ -10,12 +10,8 @@
 use chrono::NaiveDate;
 use log::info;
 
+use super::continental::WorldNationalCompetitions;
 use super::lookups::WorldCountryLookup;
-use super::stats::{
-    InternationalAppearances, InternationalMatchContext, WorldCountrySchedule, WorldElo,
-    WorldInternationalStats,
-};
-use crate::NationalTeamLevel;
 use crate::competitions::global::GlobalCompetitionFixture;
 use crate::continent::Continent;
 use crate::r#match::{MatchResult, MatchResultRaw};
@@ -43,53 +39,28 @@ impl GlobalTournamentMatch {
         let away_country_id = fixture.away_country_id;
 
         let match_id = format!(
-            "int-{}-{}-{}",
+            "{}-{}-{}-{}",
+            fixture.level.match_id_prefix(),
             date.format("%Y%m%d"),
             home_country_id,
             away_country_id
         );
 
-        let appearances = InternationalAppearances::collect(
+        WorldNationalCompetitions::apply_match_effects(
+            continents,
             raw,
-            home_country_id,
-            away_country_id,
-            home_score,
-            away_score,
-        );
-
-        WorldInternationalStats::apply(
-            continents,
-            home_country_id,
-            away_country_id,
-            &appearances,
-            &InternationalMatchContext::new(date, NationalTeamLevel::Senior, competition_full_name)
-                .fixture(&match_id),
-        );
-        WorldElo::apply(
-            continents,
-            home_country_id,
-            away_country_id,
-            home_score,
-            away_score,
-        );
-
-        let home_name = WorldCountryLookup::name(continents, home_country_id);
-        let away_name = WorldCountryLookup::name(continents, away_country_id);
-
-        WorldCountrySchedule::record(
-            continents,
             date,
+            fixture.level,
             home_country_id,
             away_country_id,
-            &home_name,
-            &away_name,
             home_score,
             away_score,
             competition_full_name,
             &match_id,
-            NationalTeamLevel::Senior,
         );
 
+        let home_name = WorldCountryLookup::name(continents, home_country_id);
+        let away_name = WorldCountryLookup::name(continents, away_country_id);
         info!(
             "Global competition ({}): {} {} - {} {}",
             competition_label, home_name, home_score, away_score, away_name

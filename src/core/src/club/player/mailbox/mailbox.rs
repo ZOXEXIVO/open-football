@@ -1,3 +1,4 @@
+use super::ReleaseScope;
 use crate::handlers::ProcessContractHandler;
 use crate::{Player, PlayerMailboxResult, PlayerResult, PlayerSquadStatus, Team, TeamType};
 use chrono::NaiveDate;
@@ -47,6 +48,7 @@ pub struct PlayerContractProposal {
     /// Negotiated release clause. Players take short deals with a release
     /// more readily than long deals without one.
     pub release_clause: Option<u32>,
+    pub release_scope: ReleaseScope,
 
     // ── Extended package (all optional; None = not offered). ──
     /// Squad role the club is promising. None = keep current.
@@ -118,6 +120,7 @@ impl PlayerContractProposal {
             signing_bonus,
             loyalty_bonus,
             release_clause,
+            release_scope: ReleaseScope::Any,
             squad_status_promise: None,
             appearance_fee: None,
             unused_sub_fee: None,

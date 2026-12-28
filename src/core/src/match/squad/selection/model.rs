@@ -3,7 +3,9 @@ use crate::club::player::calculators::PlayerValueCalculator;
 use crate::club::player::events::discipline::CompetitionFamily;
 use crate::club::staff::perception::{CoachProfile, DevelopmentFormEvidence, SeniorRole};
 use crate::club::{ClubPhilosophy, PlayerPositionType, Staff};
+use crate::competitions::CompetitionId;
 use crate::continent::competitions::ContinentalSquad;
+use crate::country::rules::registration::DomesticSheet;
 use crate::{MatchTacticType, Player, Team, TrainingFocus};
 use chrono::NaiveDate;
 
@@ -218,6 +220,8 @@ impl EnvironmentSelectionProfile {
 /// asked of the player, who owns the record it is read against.
 #[derive(Debug, Clone, Default)]
 pub struct FixtureEligibility {
+    pub competition: Option<CompetitionId>,
+    pub domestic: Option<DomesticSheet>,
     pub continental: Option<ContinentalSquad>,
     /// The club on the other side.
     pub opponent_club_id: Option<u32>,
@@ -234,9 +238,53 @@ pub struct FixtureEligibility {
 }
 
 impl FixtureEligibility {
-    pub(crate) fn registered(&self, player: &Player) -> bool {
-        self.family != CompetitionFamily::Continental
-            || self.continental.as_ref().is_none_or(|s| s.admits(player))
+    fn suspended(&self, player: &Player) -> bool {
+        if player.is_suspended_in(self.family) {
+            return true;
+        }
+        let edition = match self.family {
+            CompetitionFamily::Domestic => self.domestic.as_ref().map(|list| list.edition),
+            CompetitionFamily::Continental => self.continental.as_ref().map(|list| list.identity()),
+        };
+        let Some(competition) = self.competition.or_else(|| edition.map(|e| e.competition)) else {
+            return false;
+        };
+        let authority = edition.map(|e| e.association).or_else(|| {
+            (self.family == CompetitionFamily::Domestic)
+                .then(|| player.playing_record.current().map(|s| s.association))
+                .flatten()
+        });
+        player.disciplinary_record.sanctions.iter().any(|ban| {
+            ban.applies(
+                competition,
+                authority.unwrap_or(ban.issued.edition.association),
+            )
+        })
+    }
+
+    pub(crate) fn registered(&self, player: &Player, date: NaiveDate) -> bool {
+        if self.club_id.is_some_and(|id| {
+            player
+                .pending_pre_contract()
+                .is_some_and(|a| a.to_club_id == id)
+                || player
+                    .future_purchase
+                    .is_some_and(|c| c.buyer == id && player.contract_loan.is_none())
+                || player.playing_record.current().is_some_and(|s| {
+                    s.club != id || s.registration != player.registration || date < s.from
+                })
+        }) {
+            return false;
+        }
+        match self.family {
+            CompetitionFamily::Continental => {
+                self.continental.as_ref().is_none_or(|s| s.admits(player))
+            }
+            CompetitionFamily::Domestic => self
+                .domestic
+                .as_ref()
+                .is_none_or(|s| self.club_id.is_some_and(|id| s.admits(player, id, date))),
+        }
     }
 }
 
@@ -623,10 +671,10 @@ impl EligibilityEvaluator {
         if player.statuses.is_on_international_duty() {
             return blocked(EligibilityReason::InternationalDuty);
         }
-        if !is_friendly && player.is_suspended_in(fixture.family) {
+        if !is_friendly && fixture.suspended(player) {
             return blocked(EligibilityReason::SuspendedInCompetition);
         }
-        if !is_friendly && !fixture.registered(player) {
+        if !is_friendly && !fixture.registered(player, date) {
             return blocked(EligibilityReason::Unregistered);
         }
         if fixture.club_id.is_some()
@@ -637,20 +685,26 @@ impl EligibilityEvaluator {
         {
             return blocked(EligibilityReason::LoanExpired);
         }
-        if fixture.cup_slug.as_deref().is_some_and(|cup| {
-            player.cup_tied_for(
-                cup,
-                fixture.cup_edition,
-                fixture.club_id,
-                &fixture.team_slug,
-                date,
-            )
-        }) {
+        if fixture
+            .continental
+            .as_ref()
+            .is_none_or(|list| !list.waives_prior_appearance())
+            && fixture.cup_slug.as_deref().is_some_and(|cup| {
+                player.cup_tied_for(
+                    cup,
+                    fixture.cup_edition,
+                    fixture.club_id,
+                    &fixture.team_slug,
+                    date,
+                )
+            })
+        {
             return blocked(EligibilityReason::CupTied);
         }
-        if fixture
-            .opponent_club_id
-            .is_some_and(|club| player.barred_against(club))
+        if fixture.family == CompetitionFamily::Domestic
+            && fixture
+                .opponent_club_id
+                .is_some_and(|club| player.barred_against(club))
         {
             return blocked(EligibilityReason::LoanClause);
         }
@@ -660,7 +714,7 @@ impl EligibilityEvaluator {
         {
             return blocked(EligibilityReason::WithAnotherSide);
         }
-        if player.move_is_agreed() {
+        if player.immediate_departure() {
             return EligibilityDecision::Withheld {
                 reason: EligibilityReason::MoveAgreed,
             };

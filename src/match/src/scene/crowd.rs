@@ -2756,6 +2756,7 @@ mod tests {
     /// as a decision rather than as a surprise.
     #[test]
     fn the_whole_crowd_fits_in_its_budget() {
+        use crate::render::View;
         use crate::scene::field::Field;
         use crate::scene::pitch::Pitch;
 
@@ -2814,18 +2815,12 @@ mod tests {
             }
         }
 
-        // ⚠ **The touchline bank must not reach the gantry.** The broadcast
-        // rest shot parks at `HALF_WIDTH + SETBACK` — 82 m from the centre
-        // spot — and a rake that runs out past it puts the lens inside the
-        // terracing. This is the constraint that sets `Pitch::TREAD` and caps
-        // `Pitch::SIDE_SETBACK`, and the one a future "make the stands taller
-        // again" would break first.
-        //
-        // It sits at 73.8 m as this stands, so there are four metres of the
-        // budget left: rows, riser and setback all spend out of the same one.
+        // The last row must finish short of the broadcast camera. Use the
+        // actual opening shot so moving the gantry also moves this limit.
+        let gantry = View::default().eye().z.abs();
         assert!(
-            deepest < 78.0,
-            "the touchline bank finishes {deepest} m out, against a gantry at 82"
+            deepest < gantry,
+            "the touchline bank finishes {deepest} m out, against a gantry at {gantry}"
         );
 
         // 2,641,720 vertices as this stands: twenty thousand people at about a

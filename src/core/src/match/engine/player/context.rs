@@ -839,8 +839,8 @@ impl RosterJoin {
             .filter(|p| p.position_type.is_defender() && !p.position_type.is_defensive_midfielder())
             .map(|p| p.position.x)
             .filter(|&x| match side {
-                PlayerSide::Left => x <= limit,
-                PlayerSide::Right => length - x <= limit,
+                PlayerSide::Left => (0.0..=limit).contains(&x),
+                PlayerSide::Right => (0.0..=limit).contains(&(length - x)),
             })
             .fold((0.0f32, 0u32), |(s, c), x| (s + x, c + 1));
         let average_x = if count > 0 {
@@ -925,6 +925,8 @@ pub struct BallMetadata {
     /// in flight. Read by the keeper's `PreparingForSave` /
     /// `Catching` states to commit to an intercept line.
     pub cached_shot_target: Option<ShotTarget>,
+    /// Physics tick of the strike, shared with the save adjudication.
+    pub last_shot_struck_tick: u64,
 
     /// How the current possession started. Persists from a restart
     /// (corner / goal-kick / throw-in / free-kick) until the ball is
@@ -1077,6 +1079,8 @@ pub struct BallMetadata {
     pub set_piece_kicker: Option<u32>,
     /// …and the tick he was handed it.
     pub set_piece_handed_tick: u64,
+    /// The player taking the corner, through the flight to first contact.
+    pub corner_taker: Option<u32>,
     /// The routine a corner was set up for (`Ball::pending_corner_routine`).
     pub corner_routine: Option<CornerRoutine>,
 
@@ -1148,6 +1152,7 @@ impl BallMetadata {
         }
 
         self.cached_shot_target = field.ball.cached_shot_target;
+        self.last_shot_struck_tick = field.ball.last_shot_struck_tick;
         self.pass_origin_restart = field.ball.pass_origin_restart;
         self.last_rebound_tick = field.ball.last_rebound_tick;
         self.cutback_to = field
@@ -1191,6 +1196,7 @@ impl BallMetadata {
             .map(|r| r.taker_id);
         self.set_piece_kicker = field.ball.set_piece_kicker;
         self.set_piece_handed_tick = field.ball.phase_origin.map_or(0, |phase| phase.opened_tick);
+        self.corner_taker = field.ball.corner_shape.map(|shape| shape.taker_id);
         self.corner_routine = field.ball.pending_corner_routine;
         let run_up = field.ball.goal_kick_run_up;
         self.restart_mark = run_up
@@ -1231,6 +1237,7 @@ impl From<&MatchField> for BallMetadata {
             recent_buf: [0; 5],
             recent_len: 0,
             cached_shot_target: None,
+            last_shot_struck_tick: 0,
             pass_origin_restart: PassOriginRestart::OpenPlay,
             last_rebound_tick: 0,
             cutback_to: None,
@@ -1257,6 +1264,7 @@ impl From<&MatchField> for BallMetadata {
             restart_carrier: None,
             set_piece_kicker: None,
             set_piece_handed_tick: 0,
+            corner_taker: None,
             corner_routine: None,
             restart_mark: None,
             restart_set: false,

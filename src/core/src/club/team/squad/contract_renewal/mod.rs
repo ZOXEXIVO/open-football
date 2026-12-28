@@ -457,12 +457,24 @@ impl ContractRenewalManager {
             let pa = PotentialEstimator::observable_ceiling(player, date).max(ca);
             let declining = pa > 0 && (ca as f32 / pa as f32) < 0.60;
 
-            let should_extend = in_final_year && is_contributor && !unsettled && !declining;
+            let should_extend = in_final_year
+                && is_contributor
+                && !unsettled
+                && !declining
+                && player.pending_pre_contract().is_none()
+                && player.future_purchase.is_none();
+            let option_limit = player.extension_limit(date);
 
             if let Some(c) = player.contract.as_mut() {
                 let _ = c.try_apply_match_highest_earner(top_excl);
                 if should_extend {
-                    let _ = c.exercise_optional_extension();
+                    let mut extended = c.clone();
+                    if extended
+                        .exercise_optional_extension()
+                        .is_some_and(|end| option_limit.is_some_and(|max| end <= max))
+                    {
+                        *c = extended;
+                    }
                 } else if days_to_expiry <= 60 {
                     // Drop unused options once expiry is near so the
                     // clause doesn't linger in stale-data audits.
@@ -900,7 +912,15 @@ impl ContractRenewalManager {
             negotiation_skill,
             player,
             date,
-        );
+        )
+        .min(if player.registration_age(date) < 18 {
+            3
+        } else {
+            5
+        });
+        if !player.permits_contract(date, years) {
+            return None;
+        }
 
         let profile =
             PlayerProfile::classify(player, age, ability, &candidate.effective_status, date);

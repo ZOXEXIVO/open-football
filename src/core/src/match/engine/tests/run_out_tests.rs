@@ -475,6 +475,69 @@ impl RunOutMatch {
     }
 }
 
+#[test]
+fn the_keeper_collects_wide_of_both_flags_and_kicks_from_his_goal_area() {
+    for left in [true, false] {
+        for exit_y in [6.0, HEIGHT as f32 - 6.0] {
+            let mut m = RunOutMatch::new();
+            let attacking = if left {
+                PlayerSide::Right
+            } else {
+                PlayerSide::Left
+            };
+            let shooter = m
+                .field
+                .players
+                .iter()
+                .find(|p| p.side == Some(attacking))
+                .unwrap();
+            let exit_x = if left { -1.0 } else { WIDTH as f32 + 1.0 };
+            m.field.ball.position = Vector3::new(exit_x, exit_y, 0.1);
+            m.field.ball.velocity = Vector3::new(attacking.forward_dir_x() * 1.6, 0.0, 0.0);
+            m.field.ball.current_owner = None;
+            m.field
+                .ball
+                .record_touch(shooter.id, shooter.team_id, m.context.current_tick(), true);
+            m.tick();
+            let restart = m.field.ball.awaiting_restart.expect("wide ball");
+            assert_eq!(restart.origin, PassOriginRestart::GoalKick);
+            if RunOff::armed() {
+                assert!((restart.spot.y - exit_y).abs() < 5.0);
+            }
+            let inside = |point: Vector3<f32>| {
+                let depth = if left {
+                    point.x
+                } else {
+                    WIDTH as f32 - point.x
+                };
+                (0.0..=44.0).contains(&depth)
+                    && (point.y - HEIGHT as f32 * 0.5).abs() <= GOAL_WIDTH + 44.0
+                    && point.z.abs() < 0.05
+            };
+            assert!(inside(restart.take_from.unwrap_or(restart.spot)));
+            let mut stationary = false;
+            for _ in 0..8000 {
+                m.tick();
+                let ball = &m.field.ball;
+                stationary |= inside(ball.position) && ball.velocity.norm() < 0.001;
+                if ball.last_release_player_id == Some(restart.taker_id) {
+                    break;
+                }
+            }
+            assert!(stationary, "the ball comes to rest in the goal area");
+            let ball = &m.field.ball;
+            assert_eq!(ball.last_release_player_id, Some(restart.taker_id));
+            assert!(
+                inside(ball.last_release_position),
+                "{:?}",
+                ball.last_release_position
+            );
+            assert!(ball.velocity.norm() > 0.0);
+            assert!(ball.awaiting_restart.is_none());
+        }
+    }
+}
+
 /// **A goal kick is not taken from inside the goal.**
 ///
 /// `goal_kick_spot` puts the ball where it went out, one stride inside the

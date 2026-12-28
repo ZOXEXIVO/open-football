@@ -44,13 +44,15 @@ impl ClubBoard {
             return;
         }
 
-        // Playing-style mismatch (legacy helper retained).
-        let style_drag = match board_ctx.main_tactic {
-            Some(t) => self.vision.playing_style.drag_against(t),
-            None => 0,
-        };
-
+        let assessment = self
+            .style
+            .drag(board_ctx.manager_id, self.vision.playing_style);
+        let alignment = self.relationship.style_alignment;
+        let style_drag = assessment.unwrap_or_default();
         let scores = self.apply_component_scores(board_ctx, &targets, phase, style_drag);
+        if assessment.is_none() {
+            self.relationship.style_alignment = alignment;
+        }
 
         // Position-vs-expectation delta retained for backing / meetings.
         let performance_delta = self.performance_delta(board_ctx, &targets);
@@ -92,7 +94,7 @@ impl ClubBoard {
         style_drag: i32,
     ) -> BoardComponentScores {
         // ── Component scores ──
-        let scores = BoardComponentScores::evaluate(
+        let mut scores = BoardComponentScores::evaluate(
             board_ctx,
             targets,
             &self.vision,
@@ -100,6 +102,7 @@ impl ClubBoard {
             phase,
             style_drag,
         );
+        scores.strategy = (scores.strategy + self.project.manager_score()).clamp(-40.0, 40.0);
         self.latest_scores = scores;
 
         // ── Pressure inputs (supporters / media / finances / regulatory) ──
@@ -293,19 +296,39 @@ impl ClubBoard {
         );
         self.pressure.set_dressing_room(ctx.key_player_unrest_count);
 
-        if ctx.matches_played >= 5 && ctx.distance_to_relegation <= 0 {
-            self.pressure.apply_event(SupporterEvent::InRelegationZone);
-        }
-        if ctx.matches_played >= 5 && ctx.recent_wins == 0 && ctx.recent_losses >= 3 {
-            self.pressure.apply_event(SupporterEvent::LongWinlessRun);
-        }
-        if ctx.league_position > 0 && ctx.distance_to_europe_or_playoff <= 0 {
-            self.pressure.apply_event(SupporterEvent::InPromotionRace);
-        }
-        if ctx.academy_graduates_this_season > 0 {
-            self.pressure
-                .apply_event(SupporterEvent::YouthProspectBreakthrough);
-        }
+        let established = ctx.matches_played >= 5;
+        self.pressure.story(
+            SupporterEvent::MissedObjective,
+            established
+                && ctx.league_size > 0
+                && self.season_targets.as_ref().is_some_and(|targets| {
+                    ctx.league_position
+                        .saturating_sub(targets.expected_position)
+                        >= ctx.league_size.div_ceil(2)
+                }),
+        );
+        self.pressure.story(
+            SupporterEvent::InRelegationZone,
+            established
+                && ctx.distance_to_relegation <= 0
+                && ctx.races.safety.is_none_or(|line| line.pressure() >= 0.4),
+        );
+        self.pressure.story(
+            SupporterEvent::LongWinlessRun,
+            established && ctx.recent_wins == 0 && ctx.recent_losses >= 3,
+        );
+        self.pressure.story(
+            SupporterEvent::InPromotionRace,
+            established
+                && ctx
+                    .races
+                    .qualification
+                    .is_some_and(|line| !line.out_of_reach() && line.pressure() < 0.6),
+        );
+        self.pressure.story(
+            SupporterEvent::YouthProspectBreakthrough,
+            ctx.academy_graduates_this_season > 0,
+        );
         if ctx.supporter_mood < 0.35 {
             self.pressure.supporter_pressure = self.pressure.supporter_pressure.max(40);
         }

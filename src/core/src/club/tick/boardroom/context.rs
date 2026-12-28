@@ -123,10 +123,9 @@ impl Club {
             .and_then(|t| t.tactics.as_ref())
             .map(|tac| tac.tactic_type);
         let (wage_budget_usage, transfer_budget_usage) = self.finance_mandate_usage();
-        let (squad_avg_age, u21_minutes_share, injury_crisis_score, key_player_unrest_count) =
-            main_team
-                .map(|t| Self::squad_health(t, date))
-                .unwrap_or((0, 0.0, 0.0, 0));
+        let (squad_avg_age, injury_crisis_score, key_player_unrest_count) = main_team
+            .map(|t| Self::squad_health(t, date))
+            .unwrap_or((0, 0.0, 0));
         let (manager_contract_months_left, manager_annual_salary) =
             Self::manager_contract_info(main_team, date);
 
@@ -157,15 +156,25 @@ impl Club {
             league_tier: 1,
             points_per_match: season.points_per_match,
             goal_difference: season.goal_difference,
-            distance_to_relegation: 0,
-            distance_to_europe_or_playoff: 0,
-            attendance_ratio: 1.0,
+            races: Default::default(),
+            date,
+            manager_id: main_team
+                .and_then(|t| t.staffs.find_by_position(StaffPosition::Manager))
+                .map(|staff| staff.id),
+            newly_promoted: self
+                .board
+                .promoted_on
+                .is_some_and(|promotion| promotion <= date),
+            distance_to_relegation: i16::MAX,
+            distance_to_europe_or_playoff: i16::MAX,
+            demand: self.board.gates.summary(date),
+            attendance_ratio: 0.0,
             supporter_mood: 0.5,
             transfer_budget_usage,
             debt_ratio: 0.0,
             profit_loss_12m: 0,
-            academy_graduates_this_season: 0,
-            u21_minutes_share,
+            academy_graduates_this_season: self.board.style.academy_progress(),
+            u21_minutes_share: self.board.style.youth_share(),
             injury_crisis_score,
             manager_contract_months_left,
             manager_annual_salary,
@@ -211,26 +220,18 @@ impl Club {
         (wage_budget_usage, transfer_budget_usage)
     }
 
-    /// Squad age profile, youth share, injury crisis, and key-player unrest
-    /// from the main squad. `u21_minutes_share` is approximated by the U21
-    /// headcount share (a true minutes figure isn't tracked at this layer
-    /// yet).
-    fn squad_health(team: &Team, date: NaiveDate) -> (u8, f32, f32, u8) {
+    fn squad_health(team: &Team, date: NaiveDate) -> (u8, f32, u8) {
         let players = team.players.players();
         let n = players.len();
         if n == 0 {
-            return (0, 0.0, 0.0, 0);
+            return (0, 0.0, 0);
         }
         let mut age_sum = 0u32;
-        let mut u21 = 0u32;
         let mut injured = 0u32;
         let mut unrest = 0u32;
         for p in &players {
             let age = DateUtils::age(p.birth_date, date);
             age_sum += age as u32;
-            if age <= 21 {
-                u21 += 1;
-            }
             if p.player_attributes.is_injured {
                 injured += 1;
             }
@@ -240,7 +241,6 @@ impl Club {
         }
         (
             (age_sum / n as u32) as u8,
-            u21 as f32 / n as f32,
             injured as f32 / n as f32,
             unrest.min(u8::MAX as u32) as u8,
         )

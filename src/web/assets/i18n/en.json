@@ -1,4 +1,9 @@
 {
+  "league_phase": "League phase",
+  "goals_for": "Goals for",
+  "goals_against": "Goals against",
+  "aggregate": "Aggregate",
+  "penalties": "Penalties",
   "skill_movement_since": "Arrows show changes since {date} of at least 0.10 points or a change in the displayed rating.",
   "skill_increased": "Increased",
   "skill_decreased": "Decreased",

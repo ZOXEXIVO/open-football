@@ -45,7 +45,8 @@ use crate::worker::transport::Frame;
 use crate::worker::wire::{LeagueMatchWire, SquadFixtureWire, SquadWire};
 use core::MatchRuntime;
 use core::r#match::{
-    Match, MatchDispatcher, MatchResult, MatchResultRaw, RecordingArtifacts, Score, SquadFixture,
+    FixtureContext, Match, MatchDispatcher, MatchResult, MatchResultRaw, RecordingArtifacts,
+    SquadFixture,
 };
 use log::{debug, info, warn};
 use std::collections::{HashMap, VecDeque};
@@ -267,9 +268,7 @@ impl DistributedDispatcher {
         for t in tasks {
             if let Ok(items) = t.await {
                 for (i, r) in items {
-                    if i < results.len() {
-                        results[i] = Some(r);
-                    }
+                    Self::accept_once(&mut results, i, r);
                 }
             }
         }
@@ -303,15 +302,7 @@ impl DistributedDispatcher {
         results
             .into_iter()
             .enumerate()
-            .map(|(i, r)| {
-                r.unwrap_or_else(|| {
-                    warn!(
-                        "dispatcher: missing result for input index {} after safety net",
-                        i
-                    );
-                    Self::placeholder_match_result()
-                })
-            })
+            .map(|(i, row)| row.unwrap_or_else(|| matches[i].clone().play()))
             .collect()
     }
 
@@ -439,7 +430,9 @@ impl DistributedDispatcher {
         let latency = timer.elapsed_ms();
 
         match recv {
-            Ok((Response::PlayBatch { items }, mut replays)) if items.len() == count => {
+            Ok((Response::PlayBatch { items }, mut replays))
+                if Self::league_batch(&items, &matches) =>
+            {
                 info!(
                     "remote {}: completed league chunk matches={} in {} ms",
                     worker.address, count, latency
@@ -511,20 +504,16 @@ impl DistributedDispatcher {
 
         // Squad results carry the caller's fixture idx, not the input
         // position, so completeness is tracked by position separately.
-        let mut done = vec![false; total];
-        let mut out: Vec<(usize, MatchResultRaw)> = Vec::with_capacity(total);
+        let mut results: Vec<_> = (0..total).map(|_| None).collect();
         for t in tasks {
             if let Ok(items) = t.await {
                 for (pos, pair) in items {
-                    if pos < done.len() && !done[pos] {
-                        done[pos] = true;
-                        out.push(pair);
-                    }
+                    Self::accept_once(&mut results, pos, pair);
                 }
             }
         }
 
-        let missing: Vec<usize> = (0..total).filter(|&p| !done[p]).collect();
+        let missing: Vec<usize> = (0..total).filter(|&p| results[p].is_none()).collect();
         if !missing.is_empty() {
             warn!(
                 "dispatch squads: {} matches unprocessed after worker failures — running locally",
@@ -535,10 +524,18 @@ impl DistributedDispatcher {
                 spawn_blocking(move || MatchRuntime::engine_pool().play_squads_local(chunk))
                     .await
                     .unwrap_or_default();
-            out.extend(local);
+            for (pos, pair) in missing.into_iter().zip(local) {
+                Self::accept_once(&mut results, pos, pair);
+            }
         }
 
-        out
+        results.into_iter().flatten().collect()
+    }
+
+    fn accept_once<T>(slots: &mut [Option<T>], index: usize, item: T) {
+        if let Some(slot @ None) = slots.get_mut(index) {
+            *slot = Some(item);
+        }
     }
 
     async fn run_squad_slot(
@@ -625,7 +622,9 @@ impl DistributedDispatcher {
         let latency = timer.elapsed_ms();
 
         match recv {
-            Ok((Response::PlayBatch { items }, mut replays)) if items.len() == count => {
+            Ok((Response::PlayBatch { items }, mut replays))
+                if Self::squad_batch(&items, &matches) =>
+            {
                 info!(
                     "remote {}: completed squad chunk matches={} in {} ms",
                     worker.address, count, latency
@@ -707,17 +706,57 @@ impl DistributedDispatcher {
         result.recording_artifacts = Some(artifacts);
     }
 
-    fn placeholder_match_result() -> MatchResult {
-        MatchResult {
-            id: String::new(),
-            league_id: 0,
-            league_slug: String::new(),
-            home_team_id: 0,
-            away_team_id: 0,
-            score: Score::new(0, 0),
-            details: None,
-            friendly: false,
-        }
+    /// Never settle a correctly sized batch whose items are out of order or
+    /// belong to a different edition. A rejected chunk follows the same retry
+    /// path as a lost connection, keeping its coordinator seed.
+    fn matches_fixture(
+        raw: &MatchResultRaw,
+        fixture: FixtureContext,
+        home: u32,
+        away: u32,
+    ) -> bool {
+        raw.fixture == Some(fixture)
+            && (
+                raw.left_team_players.team_id,
+                raw.right_team_players.team_id,
+            ) == (home, away)
+            && raw
+                .score
+                .as_ref()
+                .is_some_and(|s| (s.home_team.team_id, s.away_team.team_id) == (home, away))
+            && (!fixture.knockout || raw.advancing_team().is_some())
+    }
+
+    fn league_batch(items: &[MatchOutcome], matches: &[Match]) -> bool {
+        items.len() == matches.len()
+            && items.iter().zip(matches).all(|(item, game)| {
+                let MatchOutcome::League { result } = item else {
+                    return false;
+                };
+                let home = game.home_squad.team_id;
+                let away = game.away_squad.team_id;
+                result.id == game.id()
+                    && result.league_id == game.league_id()
+                    && (result.home_team_id, result.away_team_id) == (home, away)
+                    && result
+                        .details
+                        .as_ref()
+                        .is_some_and(|raw| Self::matches_fixture(raw, game.fixture, home, away))
+            })
+    }
+
+    fn squad_batch(items: &[MatchOutcome], matches: &[SquadFixture]) -> bool {
+        items.len() == matches.len()
+            && items
+                .iter()
+                .zip(matches)
+                .all(|(item, (pos, home, away, fixture))| {
+                    let MatchOutcome::Squad { idx, result } = item else {
+                        return false;
+                    };
+                    pos == idx
+                        && Self::matches_fixture(result, *fixture, home.team_id, away.team_id)
+                })
     }
 }
 
@@ -730,6 +769,20 @@ mod tests {
     use tokio::net::{TcpListener, TcpStream};
     use tokio::runtime::Runtime;
     use tokio::sync::Mutex;
+
+    #[test]
+    fn late_reply_after_local_retry_has_one_settlement() {
+        let mut slots = [None, None];
+        DistributedDispatcher::accept_once(&mut slots, 1, "other fixture");
+        DistributedDispatcher::accept_once(&mut slots, 2, "wrong slot");
+        assert!(slots[0].is_none());
+        DistributedDispatcher::accept_once(&mut slots, 0, "local retry");
+        DistributedDispatcher::accept_once(&mut slots, 0, "late worker");
+        assert_eq!(
+            slots.into_iter().flatten().collect::<Vec<_>>(),
+            ["local retry", "other fixture"]
+        );
+    }
 
     #[test]
     fn pull_chunk_drains_up_to_chunk_size() {

@@ -1,6 +1,7 @@
 mod awards;
 mod competitions;
 mod economics;
+mod finals;
 mod rankings;
 mod regulations;
 mod types;
@@ -12,7 +13,7 @@ use crate::SimulationResult;
 use crate::country::result::transfers::TransferTail;
 use crate::country::{CountryResult, LoanReturnChecks};
 use crate::r#match::MatchResult;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 
 pub struct ContinentResult {
@@ -54,23 +55,21 @@ impl ContinentResult {
     ) -> Vec<TransferTail> {
         let current_date = data.date.date();
 
-        let stage = PerformanceProfiler::stage_scope("drain_national_results", 1);
+        let stage = SimulationProfiler::stage_scope("Store national team results", 1);
         for match_result in self.national_match_results.drain(..) {
             data.match_store.push(match_result, current_date);
         }
         drop(stage);
 
         // Phase 3: Continental Competition Processing
-        let stage = PerformanceProfiler::stage_scope("drain_competition_draws", 1);
-        if self.is_competition_draw_period(current_date) {
-            self.conduct_competition_draws(data, current_date);
-        }
+        let stage = SimulationProfiler::stage_scope("Draw competition fixtures", 1);
+        self.conduct_competition_draws(data, current_date);
         drop(stage);
 
-        let competition_results = PerformanceProfiler::stage("drain_continental_cups", 1, || {
+        let competition_results = SimulationProfiler::stage("Simulate continental cups", 1, || {
             self.simulate_continental_competitions(data, current_date)
         });
-        let stage = PerformanceProfiler::stage_scope("drain_competition_results", 1);
+        let stage = SimulationProfiler::stage_scope("Apply competition results", 1);
         if let Some(comp_results) = competition_results {
             self.process_competition_results(comp_results, data, result);
         }
@@ -91,7 +90,7 @@ impl ContinentResult {
         self.countries
             .into_iter()
             .filter_map(|country_result| {
-                PerformanceProfiler::stage("drain_country", 1, || {
+                SimulationProfiler::stage("Apply country results", 1, || {
                     country_result.process(data, result, loan_checks)
                 })
             })

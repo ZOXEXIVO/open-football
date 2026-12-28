@@ -6,7 +6,7 @@ use crate::club::player::mind::observation::CareerComparison;
 use crate::transfers::deal::offer::TransferOffer;
 use crate::transfers::deal::{NegotiationPhase, NegotiationStatus, TransferNegotiation};
 use crate::transfers::gate::stance::OfferViewBuilder;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use std::cmp::Ordering;
 use std::mem::take;
 
@@ -589,7 +589,7 @@ impl GlobalFreeAgentPool {
         if groups.is_empty() {
             return signed;
         }
-        let outstanding = PerformanceProfiler::stage("pool_open_quotes", 3, || {
+        let outstanding = SimulationProfiler::stage("Open free agent quotes", 3, || {
             FreeAgentQuote::open_quotes(data, date, Some(&by_player))
         });
         let mut remaining = groups.as_mut_slice();
@@ -597,7 +597,7 @@ impl GlobalFreeAgentPool {
             let count = Self::independent_groups(remaining);
             let (batch, later) = remaining.split_at_mut(count);
             let review = |group: &mut Vec<GlobalFreeAgentSigning>| {
-                let _scope = PerformanceProfiler::stage_scope("pool_review", 3);
+                let _scope = SimulationProfiler::stage_scope("Review free agent offers", 3);
                 let rivals = outstanding
                     .get(&group[0].player_id)
                     .map_or(&[][..], Vec::as_slice);
@@ -668,7 +668,7 @@ impl GlobalFreeAgentPool {
         mut first: Option<SigningDecision>,
         signed: &mut Vec<u32>,
     ) {
-        let _scope = PerformanceProfiler::stage_scope("pool_settlement", 3);
+        let _scope = SimulationProfiler::stage_scope("Settle free agent offers", 3);
         let mut changed = FxHashSet::default();
         let single = review.ranked.len() == 1;
         let mut registered = false;

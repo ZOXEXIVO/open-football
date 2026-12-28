@@ -7,7 +7,7 @@ use crate::league::{League, LeagueCollection};
 use crate::shared::CountryLookupIndex;
 use crate::transfers::CompletedTransfer;
 use crate::transfers::pipeline::approach::ApproachPass;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::{Club, ClubResult, PlayerResult};
 use rayon::iter::{IndexedParallelIterator, IntoParallelIterator, ParallelIterator};
 use rayon::prelude::{IntoParallelRefIterator, IntoParallelRefMutIterator};
@@ -21,7 +21,7 @@ pub struct CountryClubFanout;
 impl CountryClubFanout {
     pub fn reconcile(country: &mut Country) -> CountryLookupIndex {
         let mut lookup = take(&mut country.lookup);
-        PerformanceProfiler::stage("country_lookup_reconcile", 3, || lookup.reconcile(country));
+        SimulationProfiler::stage("Reconcile country lookups", 3, || lookup.reconcile(country));
         lookup
     }
 
@@ -60,7 +60,7 @@ impl CountryClubFanout {
         let market_strength = country.economic_factors.sponsorship_market_strength;
         let leagues_ref = &country.leagues;
         let cup_league_ref = country.domestic_cup.as_ref().map(|cup| &cup.league);
-        let stage = PerformanceProfiler::stage_scope("country_club_results", 2)
+        let stage = SimulationProfiler::stage_scope("Apply club results", 2)
             .labelled(|| country.name.clone());
 
         let staged_parts = country
@@ -96,7 +96,7 @@ impl CountryClubFanout {
         deferred: &mut DeferredGlobalOps,
         lookup: &CountryLookupIndex,
     ) {
-        let merge = PerformanceProfiler::stage_scope("country_club_staged_merge", 3);
+        let merge = SimulationProfiler::stage_scope("Merge club updates", 3);
         let mut contract_interactions: Vec<DeferredContractInteraction> = Vec::new();
         let mut academy_transfers = Vec::new();
         for effects in staged_parts {

@@ -8,8 +8,8 @@ use axum::response::IntoResponse;
 use core::FootballSimulator;
 use core::MatchRuntime;
 use core::SimulationResult;
-use core::utils::PerformanceProfiler;
-use log::{debug, error};
+use core::utils::SimulationProfiler;
+use log::{Level, debug, error, log_enabled};
 use serde::{Deserialize, Serialize};
 use std::future::Future;
 use std::sync::Arc;
@@ -89,7 +89,7 @@ impl ProcessingRun {
         for day in 1..=self.days {
             // Edits come before the cancellation check, so a cancelled run
             // still applies the ones waiting for it.
-            PerformanceProfiler::phase("edits", 0, || {
+            SimulationProfiler::phase("Apply pending edits", 0, || {
                 session.catch_up(|| baking.finish(&self.handle))
             });
             if session.cancelled() {
@@ -99,7 +99,7 @@ impl ProcessingRun {
             let result = self
                 .handle
                 .block_on(FootballSimulator::simulate(session.world()));
-            PerformanceProfiler::phase("replays", 0, || {
+            SimulationProfiler::phase("Queue replay writes", 0, || {
                 if result.has_match_results() && MatchRuntime::recordings_mode() {
                     baking.hand_over(&self.handle, Self::write_match_results(result));
                 }
@@ -107,19 +107,21 @@ impl ProcessingRun {
 
             // Closing the session publishes the final world by move.
             if day.is_multiple_of(7) && day < self.days {
-                PerformanceProfiler::phase("replay_wait", 0, || baking.finish(&self.handle));
-                PerformanceProfiler::phase("publish", 0, || session.publish());
+                SimulationProfiler::phase("Wait for replay writes", 0, || {
+                    baking.finish(&self.handle)
+                });
+                SimulationProfiler::phase("Publish world updates", 0, || session.publish());
             }
         }
 
-        PerformanceProfiler::phase("edits", 0, || {
+        SimulationProfiler::phase("Apply pending edits", 0, || {
             session.catch_up(|| baking.finish(&self.handle))
         });
-        PerformanceProfiler::phase("replay_wait", 0, || baking.finish(&self.handle));
+        SimulationProfiler::phase("Wait for replay writes", 0, || baking.finish(&self.handle));
     }
 
     async fn write_match_results(result: SimulationResult) {
-        let now = Instant::now();
+        let started = log_enabled!(Level::Debug).then(Instant::now);
 
         let max_concurrent = MatchRuntime::store_max_threads();
         let semaphore = Arc::new(Semaphore::new(max_concurrent));
@@ -140,8 +142,12 @@ impl ProcessingRun {
 
         tasks.join_all().await;
 
-        let elapsed = now.elapsed();
-        debug!("match results stored in {} ms", elapsed.as_millis());
+        if let Some(started) = started {
+            debug!(
+                "match results stored in {} ms",
+                started.elapsed().as_millis()
+            );
+        }
     }
 }
 

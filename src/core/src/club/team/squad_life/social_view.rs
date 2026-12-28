@@ -27,6 +27,7 @@ impl SquadSocialViewBuilder {
     pub fn refresh(players: &mut [Player]) {
         let snapshot: Vec<(u32, u32, Vec<Language>)> = players
             .iter()
+            .filter(|p| !p.statuses.is_on_international_duty())
             .map(|p| (p.id, p.country_id, Self::chat_ready_languages(p)))
             .collect();
 

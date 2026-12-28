@@ -8,6 +8,7 @@ use crate::r#match::engine::result::HighlightSelector;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::result::PlayerMatchEndStats;
 use crate::r#match::engine::teamplay::standard::MatchStandard;
+use std::mem;
 
 impl<const W: usize, const H: usize> FootballEngine<W, H> {
     pub(crate) fn build_result(
@@ -18,6 +19,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let mut result = MatchResultRaw::with_match_time(context.total_match_time);
 
         context.fill_details();
+        context.participation.finish(context.total_match_time);
+        result.participation = mem::take(&mut context.participation);
         Self::fill_result_totals(&field, &mut context, &mut result);
 
         // The near misses worth keeping, and — the same answer, said to the

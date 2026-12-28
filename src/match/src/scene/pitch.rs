@@ -144,8 +144,8 @@ impl Stands {
     /// broadcast gantry hangs over it and a stand there is a wall across the
     /// shot — but the rig walks all the way round the ground now, so leaving it
     /// out is a hole in the stadium from three quarters of the arc. It is built
-    /// like the others and [`Bank::cull`] takes out whichever one the lens is
-    /// inside, which is what standing in a stand actually looks like.
+    /// like the others and [`Bank::encloses`] identifies the stand to hide
+    /// when the lens looks through it.
     ///
     /// Then both ends, rotated a quarter turn so their rows recede down the x
     /// axis instead of the z one — one each way, which is what puts them behind
@@ -910,19 +910,9 @@ impl Pitch {
     /// official and the photographers are all on a touchline and none of them
     /// is behind a goal.
     ///
-    /// **The side figure is also what uncovers the near touchline**, and that
-    /// is the reason it moved — 2.1 m put the front row 5.5 m off the paint.
-    /// The gantry is only 18 m up (`TvCamera::HEIGHT`), so a bank too short
-    /// for [`Bank::cull`] to take out is still tall enough to stand between
-    /// the lens and the play: its crest cuts across the picture and the strip
-    /// of pitch behind it is not in shot at all. Moving the bank back carries
-    /// its crest toward the lens without raising it, so the sightline that
-    /// grazes that crest comes down on the turf sooner, and about 2.4 m of
-    /// pitch comes back for every metre spent here.
-    ///
-    /// The ceiling is [`Self::TREAD`]'s: the back row of a great ground's
-    /// touchline bank has to finish short of the broadcast gantry, and every
-    /// metre here is a metre off that clearance.
+    /// Keep the front row far enough back for the broadcast camera to
+    /// see the near touchline over the low stands. [`Bank::encloses`]
+    /// hides taller stands when the lens would look through them.
     pub(crate) const SIDE_SETBACK: f32 = 4.0;
     pub(crate) const END_SETBACK: f32 = 2.4;
 
@@ -931,14 +921,8 @@ impl Pitch {
     /// 0.95 m, which is a real row of seats — the number is set by where a
     /// person's knees go, and every ground in the world lands between 0.80 and
     /// 0.95. It was 1.25 while the banks were low and depth was free; it is
-    /// not free now. A bank's depth is what stands between the back row and
-    /// the broadcast gantry, which is parked at `HALF_WIDTH + SETBACK` — 82 m
-    /// from the centre spot — and a rake that runs past it puts the lens
-    /// inside the terracing.
-    ///
-    /// At 0.95 the tallest touchline bank finishes at 74 m and clears it —
-    /// 72 before [`Self::SIDE_SETBACK`] took two metres of that clearance to
-    /// get the near bank off the pitch.
+    /// not free now. The tallest touchline bank finishes roughly 74 m
+    /// from the centre spot. Its last row must clear the broadcast gantry.
     pub(crate) const TREAD: f32 = 0.95;
 
     /// **How thick a step's slab is**, as a multiple of the riser.

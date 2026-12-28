@@ -23,6 +23,14 @@ fn editor_loan_registers_once_at_home_and_abroad() {
         let player = data.player_mut(500).unwrap();
         player.statistics.played = 4;
         player.contract = Some(PlayerClubContract::new(77_600, date));
+        assert_eq!(
+            TransferExecutor::editor_loan(&mut data, 500, 200, 1),
+            Err(LoanEditError::InvalidLoan)
+        );
+        let player = data.player_mut(500).unwrap();
+        assert_eq!(player.contract.as_ref().unwrap().expiration, date);
+        let renewed = Fx::d(2027, 12, 31);
+        player.contract = Some(PlayerClubContract::new(77_600, renewed));
         TransferExecutor::editor_loan(&mut data, 500, 200, 1).unwrap();
         let borrower = data.club(200).unwrap();
         let player = borrower.teams.main().unwrap().players.find(500).unwrap();
@@ -45,7 +53,7 @@ fn editor_loan_registers_once_at_home_and_abroad() {
         );
         let parent = player.contract.as_ref().unwrap();
         assert_eq!(parent.loan_to_club_id, Some(200));
-        assert!(parent.expiration >= loan.expiration);
+        assert_eq!(parent.expiration, renewed);
         assert!(!data.club(100).unwrap().teams.contains_player(500));
         let market = &data.country(owner_country).unwrap().transfer_market;
         assert!(market.loan_changes[&100][&500].is_some());
@@ -193,6 +201,9 @@ impl CrossCalendarFixture {
             .unwrap();
         data.continents[0].countries.push(argentina);
         data.reconcile_indexes();
+        // Cover all five requested borrower seasons independently of the loan.
+        data.player_mut(500).unwrap().contract =
+            Some(PlayerClubContract::new(100_000, Fx::d(2031, 6, 30)));
         (data, transfer)
     }
 }

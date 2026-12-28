@@ -1,15 +1,13 @@
 use super::*;
 use crate::players::body::Deflection;
+use crate::recording::fixtures::{
+    MISS, OVERHEAD as JUMP, PUNCH, RETREAT as RUN, SCOOP as LOW, SHOT,
+};
 use crate::recording::replay::ChunkPayload;
 use glam::Mat4;
 use serde_json::{Value, from_str, to_string};
 
-const JUMP: &str = include_str!("../../../recording/fixtures/overhead.json");
-const PUNCH: &str = include_str!("../../../recording/fixtures/punch.json");
-const SHOT: &str = include_str!("../../../recording/fixtures/shot.json");
-const LOW: &str = include_str!("../../../recording/fixtures/scoop.json");
-const MISS: &str = include_str!("../../../recording/fixtures/miss.json");
-const RUN: &str = include_str!("../../../recording/fixtures/retreat.json");
+mod saves;
 
 fn game(source: &str, legacy: bool) -> Rehearsal {
     let mut tracks = ReplayTracks::default();
@@ -750,7 +748,13 @@ fn cadence(source: &str, fps: f64, speed: f32) -> Vec<Picture> {
             .filter(|b| {
                 matches!(
                     b.limb(),
-                    Limb::Pelvis | Limb::Torso | Limb::Hip | Limb::Knee
+                    Limb::Pelvis
+                        | Limb::Torso
+                        | Limb::Hip
+                        | Limb::Knee
+                        | Limb::Shoulder
+                        | Limb::Elbow
+                        | Limb::Wrist
                 )
             })
             .map(|b| b.rotation)
@@ -804,6 +808,10 @@ fn the_same_action_is_drawn_at_all_playback_rates() {
         ("block", &body_block(0.18)),
         ("chest", &mirror(&body_block(1.24))),
         ("escaped", &escaped()),
+        ("diving catch", &saves::diving_catch()),
+        ("smother", &saves::smother()),
+        ("reflex", &saves::standing("Parry", 0.32, 0.72)),
+        ("low tip", &saves::low_dive("Tip")),
     ] {
         let reference = cadence(source, 60., 1.);
         let mut worst = [0_f32; 4];
@@ -1004,7 +1012,16 @@ fn a_standing_stop_stays_on_its_feet() {
 #[test]
 fn the_kit_scale_preserves_hand_contact() {
     let width = Complexion::build(200);
-    for source in [LOW, RUN, JUMP, SHOT, PUNCH] {
+    for source in [
+        LOW,
+        RUN,
+        JUMP,
+        SHOT,
+        PUNCH,
+        &saves::diving_catch(),
+        &saves::smother(),
+        &saves::low_dive("Tip"),
+    ] {
         let mut r = game(source, false);
         r.squad.players[0].root.scale = Vec3::new(width, Complexion::height(200), width);
         let at = impact(source);

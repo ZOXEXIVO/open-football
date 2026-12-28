@@ -4,8 +4,8 @@
 //! data: consumed by passing/shooting/first-touch/fatigue/injury logic via
 //! `EnvModifiers`, which only returns deterministic deltas.
 
-use crate::r#match::FixtureContext;
 use crate::r#match::engine::flow::context::rng::MatchRng;
+use crate::r#match::{FixtureContext, MatchRules, MatchTie};
 use chrono::Datelike;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +46,8 @@ pub struct MatchEnvironment {
     /// title decider/cup final 0.9+).
     pub match_importance: f32,
     pub first_leg_lead: i16,
+    pub tie: Option<MatchTie>,
+    pub rules: Option<MatchRules>,
     /// Derby intensity 0..1 — extra cards/pressure on top of importance.
     pub derby_intensity: f32,
 }
@@ -59,6 +61,8 @@ impl Default for MatchEnvironment {
             home_advantage: 0.50,
             match_importance: 0.45,
             first_leg_lead: 0,
+            tie: None,
+            rules: None,
             derby_intensity: 0.0,
         }
     }
@@ -192,13 +196,24 @@ impl MatchEnvironment {
             pitch,
             crowd_intensity: fixture.gate
                 * (Self::CROWD_FROM_GATE + (1.0 - Self::CROWD_FROM_GATE) * fixture.importance),
-            home_advantage: 0.35 + 0.30 * fixture.gate,
+            home_advantage: if fixture.neutral {
+                0.0
+            } else {
+                0.35 + 0.30 * fixture.gate
+            },
+            tie: fixture.tie,
+            rules: fixture.rules,
             match_importance: fixture.importance,
             first_leg_lead: fixture.first_leg_lead.unwrap_or(0),
             derby_intensity: fixture.rivalry,
         };
         environment.clamp_inputs();
         environment
+    }
+
+    pub fn tie_policy(&self, knockout: bool) -> Option<MatchTie> {
+        self.tie
+            .or_else(|| knockout.then_some(MatchTie::Single { extra_time: true }))
     }
 
     pub fn modifiers(&self) -> EnvModifiers {
@@ -451,5 +466,25 @@ mod tests {
         assert_eq!(env.home_advantage, 0.0);
         assert_eq!(env.match_importance, 1.0);
         assert_eq!(env.derby_intensity, 0.0);
+    }
+}
+
+#[cfg(test)]
+mod venue_tests {
+    use super::*;
+    use crate::r#match::CompetitionKind;
+    use chrono::NaiveDate;
+
+    #[test]
+    fn only_a_host_gets_the_home_modifier() {
+        let date = NaiveDate::from_ymd_opt(2026, 6, 11).unwrap();
+        for order in ["7-22", "22-7"] {
+            let mut fixture =
+                FixtureContext::new(order, date, CompetitionKind::International, false);
+            fixture.neutral = true;
+            assert_eq!(MatchEnvironment::for_fixture(&fixture).home_advantage, 0.0);
+            fixture.neutral = false;
+            assert!(MatchEnvironment::for_fixture(&fixture).home_advantage > 0.0);
+        }
     }
 }

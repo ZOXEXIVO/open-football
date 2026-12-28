@@ -53,7 +53,7 @@ use crate::transfers::value::scouting::ScoutingFees;
 use crate::transfers::view::player::CountryPlayerLookup;
 use crate::transfers::view::world::WorldPool;
 use crate::utils::IntegerUtils;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::{
     Club, Country, Person, Player, PlayerFieldPositionGroup, PlayerPositionType, PlayerStatusType,
     PositionCoverage, ReputationLevel, Team,
@@ -170,7 +170,8 @@ impl SnapshotPass {
         // Snapshot pass (PARALLEL): pure per-player reads (valuation,
         // breakout score) — clubs fan out, ordered flatten keeps the
         // snapshot sequence identical to the serial walk.
-        let snapshot_stage = PerformanceProfiler::stage_scope("recs_snapshots", 4);
+        let snapshot_stage =
+            SimulationProfiler::stage_scope("Snapshot players for recommendations", 4);
         let all_snapshots: Vec<PlayerSnapshot> = {
             let country: &Country = country;
             country
@@ -1774,7 +1775,7 @@ impl AdviceCommit {
         // order, so the commit is an indexed zip rather than a club scan per
         // action — and each club's cap check only ever reads its own plan,
         // so the clubs commit in parallel.
-        let apply_stage = PerformanceProfiler::stage_scope("recs_apply", 4);
+        let apply_stage = SimulationProfiler::stage_scope("Apply recommendations", 4);
         country
             .clubs
             .par_iter_mut()
@@ -1864,9 +1865,10 @@ impl StaffAdvicePass {
     ) {
         // One country walk so per-candidate plausibility re-checks below
         // resolve summaries via hash probe instead of a country scan.
-        let player_lookup = PerformanceProfiler::stage("recs_player_lookup", 4, || {
-            CountryPlayerLookup::build(country)
-        });
+        let player_lookup =
+            SimulationProfiler::stage("Index players for recommendations", 4, || {
+                CountryPlayerLookup::build(country)
+            });
 
         let window_mgr = TransferWindowManager::for_country(country.id, &country.code, date);
         let tick = AdviceTick {
@@ -1887,7 +1889,7 @@ impl StaffAdvicePass {
         // draws move to the executing worker's thread-seeded stream — the
         // same order-of-execution dependence the tick already has at
         // country granularity.
-        let scan_stage = PerformanceProfiler::stage_scope("recs_club_scan", 4);
+        let scan_stage = SimulationProfiler::stage_scope("Scan clubs for recommendations", 4);
         let actions: Vec<Vec<(RecommendationAction, FileReading)>> = {
             let country: &Country = country;
             let snapshots = all_snapshots.as_slice();

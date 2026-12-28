@@ -36,7 +36,7 @@ use crate::recording::loader::Recording;
 use crate::recording::playback::Playback;
 use crate::recording::replay::ReplayTracks;
 use crate::scene::field::Field;
-use crate::scene::net::Netting;
+use crate::scene::net::{GoalCrossing, Netting};
 use crate::sound::mixer::{Meeting, Mixer};
 use glam::{Vec2, Vec3};
 /// The browser's audio engine, once it has been persuaded to hand one over.
@@ -142,6 +142,7 @@ pub struct Soundtrack {
     /// edge of the strict volume, cleared on the edge of the slack one. See
     /// [`Netting::clear_of_a_goal`].
     netted: bool,
+    crossing: GoalCrossing,
     /// What the ball was doing on the previous frame, so the fallback knows
     /// how hard it was sent.
     carried: Vec3,
@@ -615,16 +616,20 @@ impl Soundtrack {
     /// [`Cue`] gives: what decides it is football, and football can be
     /// checked without a browser to make a noise in.
     fn netting(&mut self, ball: &BallState) -> Option<f32> {
+        if !ball.on_pitch {
+            self.netted = false;
+            self.crossing = GoalCrossing::default();
+            return None;
+        }
+        let missed = self.crossing.missed(ball.position);
         if !self.netted {
-            if ball.on_pitch && Netting::inside_a_goal(ball.position) {
+            if !missed && Netting::inside_a_goal(ball.position) {
                 self.netted = true;
                 return Some(Self::across(ball.position.x));
             }
             return None;
         }
-        // A ball the recording has stopped carrying is a clip boundary, and
-        // whatever is on the other side of it is not this goal.
-        if !ball.on_pitch || Netting::clear_of_a_goal(ball.position) {
+        if Netting::clear_of_a_goal(ball.position) {
             self.netted = false;
         }
         None
@@ -697,6 +702,7 @@ impl Soundtrack {
         // had its rustle, whether or not this playhead is the one that heard
         // it, and re-arming on a ball a centimetre outside the strict volume
         // is how a scrub across a goal rings the net a second time.
+        self.crossing = GoalCrossing::default();
         self.netted = ball.on_pitch && !Netting::clear_of_a_goal(ball.position);
         self.carried = ball.velocity;
         self.took = ball.velocity;
@@ -1345,6 +1351,22 @@ mod possession {
             "the netting stopping the ball was played as a kick"
         );
         assert_eq!(soundtrack.holder, None, "a dead ball is nobody's");
+    }
+
+    #[test]
+    fn a_miss_dropping_behind_the_bar_is_silent() {
+        let ball = |depth: f32, height| BallState {
+            position: Vec3::new(Field::HALF_LENGTH + depth, height, 0.),
+            on_pitch: true,
+            ..Default::default()
+        };
+        let mut sound = Soundtrack::default();
+        for sample in [ball(-0.2, 2.8), ball(0.4, 2.66), ball(1.6, 2.33)] {
+            assert!(sound.netting(&sample).is_none());
+        }
+        assert!(!sound.netted);
+        assert!(sound.netting(&ball(-0.3, 1.)).is_none());
+        assert!(sound.netting(&ball(0.4, 1.)).is_some());
     }
 
     /// ⚠ **A ball goes into a goal ONCE.** `Netting::inside_a_goal` is the

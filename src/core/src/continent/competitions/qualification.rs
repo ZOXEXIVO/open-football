@@ -1,7 +1,6 @@
 use crate::Country;
 use crate::continent::{CompetitionTier, Continent};
-use crate::league::{League, TableLine};
-use std::cmp::Reverse;
+use crate::league::{League, LeagueTableRow, TableLine};
 
 /// A run of final-table places that feeds one continental competition:
 /// positions `skip + 1 ..= skip + take`.
@@ -41,24 +40,95 @@ impl ContinentalQualification {
         }
     }
 
-    /// Countries ordered by reputation, strongest first — the coefficient
-    /// ranking every allocation below is keyed on.
-    pub fn ranked_countries(continent: &Continent) -> Vec<&Country> {
-        let mut countries: Vec<&Country> = continent
+    /// Explicit simulation seed for an association with no completed seasons.
+    /// Unlisted associations follow in country-code order.
+    pub fn starting_order(continent: &Continent) -> Vec<u32> {
+        let seed: &[&str] = if continent.is_south_america() {
+            &["br", "ar", "co", "cl", "uy", "ec", "py", "pe", "bo", "ve"]
+        } else {
+            &[
+                "gb", "es", "it", "de", "fr", "nl", "pt", "be", "cz", "tr", "no", "gr", "at", "sc",
+                "ch", "dk", "pl", "il", "hr", "rs",
+            ]
+        };
+        let mut countries: Vec<_> = continent
             .countries
             .iter()
-            .filter(|country| country.has_domestic_leagues())
+            .filter(|c| Self::qualifying_league(c).is_some())
             .collect();
-        countries.sort_by_key(|c| Reverse(c.reputation));
-        countries
+        countries.sort_by_key(|c| {
+            (
+                seed.iter().position(|&s| s == c.code).unwrap_or(seed.len()),
+                &c.code,
+                c.id,
+            )
+        });
+        countries.into_iter().map(|c| c.id).collect()
+    }
+
+    pub fn ranked_countries(continent: &Continent) -> Vec<&Country> {
+        let ranking = &continent.continental_rankings;
+        let order = if !ranking.allocation_order.is_empty() {
+            ranking.allocation_order.clone()
+        } else if !ranking.country_rankings.is_empty() {
+            ranking.country_rankings.iter().map(|&(id, _)| id).collect()
+        } else if !ranking.initial_order.is_empty() {
+            ranking.initial_order.clone()
+        } else {
+            Self::starting_order(continent)
+        };
+        order
+            .iter()
+            .filter_map(|&id| continent.countries.iter().find(|c| c.id == id))
+            .collect()
     }
 
     pub fn qualifying_league(country: &Country) -> Option<&League> {
-        country
-            .leagues
-            .leagues
-            .iter()
-            .find(|l| l.settings.tier == 1 && !l.friendly)
+        Self::top_flights(country).min_by_key(|l| l.id)
+    }
+
+    pub fn top_flights(country: &Country) -> impl Iterator<Item = &League> {
+        country.leagues.leagues.iter().filter(|l| {
+            l.settings.tier == 1
+                && !l.friendly
+                && !l.is_cup
+                && l.settings
+                    .league_group
+                    .as_ref()
+                    .is_none_or(|g| g.level == 0)
+        })
+    }
+
+    /// Annual tables are already combined across the two split stages at
+    /// domestic closure. Merge parallel zones only after all have certified.
+    pub fn frozen_rows(country: &Country, source_year: u16) -> Option<Vec<LeagueTableRow>> {
+        let mut rows = Vec::new();
+        let mut champion = None;
+        let primary = Self::qualifying_league(country)?;
+        for league in Self::top_flights(country) {
+            let table = if let Some(result) = &league.last_settlement {
+                if result.opening_year != source_year {
+                    return None;
+                }
+                if !league.settings.split_season && league.playoff_crowned(&country.playoffs) {
+                    champion = result.champion;
+                }
+                &result.table
+            } else {
+                league.final_table.as_ref()?
+            };
+            if table.is_empty() || table.iter().all(|r| r.played == 0) {
+                return None;
+            }
+            rows.extend_from_slice(table);
+        }
+        if Self::top_flights(country).count() > 1 {
+            rows.sort_by(|a, b| primary.table.tie_break.compare(a, b));
+        }
+        if let Some(index) = rows.iter().position(|r| Some(r.team_id) == champion) {
+            rows[..=index].rotate_right(1);
+        }
+        Some(rows)
     }
 
     /// `(skip, take)` for a country at `rank` in the coefficient ranking.
@@ -104,16 +174,15 @@ impl ContinentalQualification {
         Self::ranked_countries(continent)
             .iter()
             .enumerate()
-            .filter_map(|(rank, country)| {
-                let league = Self::qualifying_league(country)?;
-                let lines = Self::tiers(continent)
+            .flat_map(|(rank, country)| {
+                let lines: Vec<_> = Self::tiers(continent)
                     .iter()
                     .filter_map(|tier| {
                         Self::band(tier, rank)
                             .map(|(skip, take)| TableLine::below(skip + take, tier.table_weight()))
                     })
                     .collect();
-                Some((league.id, lines))
+                Self::top_flights(country).map(move |league| (league.id, lines.clone()))
             })
             .collect()
     }
@@ -130,7 +199,7 @@ impl ContinentalQualification {
         else {
             return Vec::new();
         };
-        if Self::qualifying_league(country).map(|l| l.id) != Some(league.id) {
+        if !Self::top_flights(country).any(|l| l.id == league.id) {
             return Vec::new();
         }
 

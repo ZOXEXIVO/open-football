@@ -55,6 +55,10 @@ The viewer SHALL make the sound of the ball being received distinguishably quiet
 ### Requirement: A ball entering the goal produces exactly one net sound per goal
 The viewer SHALL play a net sound once when the ball enters a goal, and SHALL NOT play a second net sound while the same ball remains inside or grazing the goal boundary before a subsequent restart.
 
+#### Scenario: A miss passes behind the goal
+- **WHEN** a shot crosses the line above the bar or outside a post and then passes through the space behind the goal
+- **THEN** the net stays silent
+
 #### Scenario: A ball settling into the net does not ring twice
 - **WHEN** a scored ball rolls to rest against the goal boundary, crossing slightly in and out of the strictest goal boundary as it settles
 - **THEN** only one net sound is played for that goal

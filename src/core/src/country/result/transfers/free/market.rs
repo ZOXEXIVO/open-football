@@ -415,6 +415,7 @@ impl FreeAgentMarketPass {
                     let live_offers = FreeAgentQuote::domestic(country, player, date, map);
                     let search = JobSearch::read(player, date, &live_offers);
                     candidates.push(FreeAgentCandidate {
+                        approved_destinations: &[],
                         live_offers: Cow::Owned(live_offers),
                         search,
                         experience: RecruitmentExperience::read(player, date),
@@ -518,6 +519,7 @@ impl FreeAgentMarketPass {
         candidates.reserve(global_pool.len());
         for fa in global_pool {
             candidates.push(FreeAgentCandidate {
+                approved_destinations: &fa.approved_destinations,
                 search: fa.search,
                 live_offers: Cow::Borrowed(&fa.live_offers),
                 experience: fa.experience.clone(),
@@ -936,7 +938,9 @@ impl FreeAgentMarketPass {
         market: &FreeAgentMarket<'_>,
         state: &mut MatchState<'_>,
     ) -> CandidateOutcome {
-        if !Self::request_roll(buyer, brief, best, market, state) {
+        if !best.may_join(country, country.clubs[buyer.index].id)
+            || !Self::request_roll(buyer, brief, best, market, state)
+        {
             return CandidateOutcome::Next;
         }
         let pricing = FreeAgentOfferPricing::compute(

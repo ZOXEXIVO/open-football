@@ -4,15 +4,86 @@
 //! status-of-the-pecking-order signal).
 
 use super::TeamBehaviour;
+use crate::Person;
 use crate::club::team::behaviour::{PlayerRelationshipChangeResult, TeamBehaviourResult};
 use crate::{ChangeType, Player, PlayerCollection, PlayerSquadStatus, PlayerStatusType};
+use chrono::NaiveDate;
 use std::cmp::Ordering;
+
+/// A player may serve different parts of the room in several capacities.
+/// Neither the captaincy nor a high leadership rating establishes a link.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InformalRole {
+    Organiser,
+    TrustedVeteran,
+    AcademyRepresentative,
+    EstablishedStarter,
+    Mentor,
+    EmergingLeader,
+}
+
+impl Player {
+    pub fn informal_roles(&self, day: NaiveDate) -> Vec<InformalRole> {
+        let mut roles = Vec::new();
+        if self.statuses.is_on_international_duty() || self.player_attributes.is_injured {
+            return roles;
+        }
+        let games = self.statistics.played + self.cup_statistics.played;
+        let service = self.playing_record.current();
+        let age = self.age(day);
+        let shared = self
+            .relations
+            .player_relations_iter()
+            .filter(|(_, r)| r.level >= 20.0 || r.trust >= 65.0)
+            .count();
+        let active = games >= 4
+            || self
+                .training_history
+                .session_reports()
+                .rev()
+                .take_while(|r| (day - r.date).num_days() <= 28)
+                .count()
+                >= 4;
+        if self
+            .active_pair()
+            .is_some_and(|p| p.teaching && p.meetings >= 2)
+        {
+            roles.push(InformalRole::Mentor);
+        }
+        if active && self.skills.mental.decisions >= 14.0 && self.skills.mental.teamwork >= 12.0 {
+            roles.push(InformalRole::Organiser);
+        }
+        if active
+            && age >= 29
+            && (shared >= 2 || service.is_some_and(|s| (day - s.from).num_days() >= 730))
+        {
+            roles.push(InformalRole::TrustedVeteran);
+        }
+        if active
+            && service.is_some_and(|s| {
+                !s.loan && self.age(s.from) <= 18 && (day - s.from).num_days() >= 365
+            })
+        {
+            roles.push(InformalRole::AcademyRepresentative);
+        }
+        if games >= 10 && self.happiness.starter_ratio >= 0.6 {
+            roles.push(InformalRole::EstablishedStarter);
+        }
+        if active && age <= 25 && shared >= 2 && self.skills.mental.leadership >= 12.0 {
+            roles.push(InformalRole::EmergingLeader);
+        }
+        roles
+    }
+}
 
 impl TeamBehaviour {
     /// Mediation quality bar: the peacemaker needs genuine dressing-room
     /// authority and a professional's touch, whoever wears the armband.
     fn qualifies_as_mediator(p: &Player) -> bool {
-        p.skills.mental.leadership >= 12.0 && p.attributes.professionalism >= 13.0
+        !p.statuses.is_on_international_duty()
+            && !p.player_attributes.is_injured
+            && p.skills.mental.leadership >= 12.0
+            && p.attributes.professionalism >= 13.0
     }
 
     /// The player who acts as "the captain" for a behaviour pass: the
@@ -66,30 +137,19 @@ impl TeamBehaviour {
         players: &PlayerCollection,
         official_captain: Option<u32>,
         official_vice: Option<u32>,
+        day: NaiveDate,
         result: &mut TeamBehaviourResult,
     ) {
-        let captain = Self::acting_captain(
+        let formal = Self::acting_captain(
             players,
             official_captain,
             official_vice,
             Self::qualifies_as_mediator,
         );
-
-        let Some(captain) = captain else { return };
-        let captain_id = captain.id;
-
-        // Mediation strength: 0..1, scales the per-pair healing nudge.
-        let leadership = captain.skills.mental.leadership;
-        let prof = captain.attributes.professionalism;
-        let temperament = captain.attributes.temperament;
-        let strength =
-            ((leadership / 20.0) * 0.5 + (prof / 20.0) * 0.3 + (temperament / 20.0) * 0.2)
-                .clamp(0.0, 1.0);
-
-        if strength < 0.4 {
-            return;
-        }
-
+        let informal: Vec<_> = players
+            .iter()
+            .filter(|p| p.attributes.professionalism >= 12.0 && !p.informal_roles(day).is_empty())
+            .collect();
         // Find broken pairs (relationship level <= -25) and emit a
         // small symmetric positive nudge. Cap to a few pairs per week
         // so a single captain doesn't carpet-bomb the whole squad.
@@ -97,48 +157,44 @@ impl TeamBehaviour {
         let mut emitted = 0;
         'outer: for i in 0..players.players.len() {
             let a = &players.players[i];
-            if a.id == captain_id {
+            if a.statuses.is_on_international_duty() {
                 continue;
             }
             for b in &players.players[i + 1..] {
                 if emitted >= MAX_MEDIATIONS {
                     break 'outer;
                 }
-                if b.id == captain_id {
+                if b.statuses.is_on_international_duty() {
                     continue;
                 }
                 let level_ab = a.relations.get_player(b.id).map(|r| r.level).unwrap_or(0.0);
                 if level_ab > -25.0 {
                     continue;
                 }
-                // Mediation effectiveness depends on how each party
-                // feels about the captain. If either of them dislikes
-                // the captain (relation level <= -20), the intervention
-                // lands with half the force; if both already respect
-                // the captain (level >= 30) it lands a quarter harder.
-                let a_to_cap = a
-                    .relations
-                    .get_player(captain_id)
-                    .map(|r| r.level)
-                    .unwrap_or(0.0);
-                let b_to_cap = b
-                    .relations
-                    .get_player(captain_id)
-                    .map(|r| r.level)
-                    .unwrap_or(0.0);
-                let captain_relation_mult = if a_to_cap <= -20.0 || b_to_cap <= -20.0 {
-                    0.5
-                } else if a_to_cap >= 30.0 && b_to_cap >= 30.0 {
-                    1.25
-                } else {
-                    1.0
+                // An informal mediator needs the confidence of both parties.
+                let trust = |p: &Player, helper: &Player| {
+                    p.relations
+                        .get_player(helper.id)
+                        .map_or(0.0, |r| r.level.max(r.trust - 50.0))
                 };
-                // Healing nudge sized by mediation strength and how
-                // bad the relationship is (worse → more visible
-                // intervention, but still small per week).
                 let intensity = ((-level_ab - 25.0) / 75.0).clamp(0.0, 1.0);
-                let nudge =
-                    ((strength * 0.4 + intensity * 0.2) * captain_relation_mult).clamp(0.0, 0.6);
+                let nudge = formal
+                    .into_iter()
+                    .chain(informal.iter().copied())
+                    .filter(|p| p.id != a.id && p.id != b.id)
+                    .map(|p| {
+                        let confidence = trust(a, p).min(trust(b, p));
+                        if confidence < 15.0 && formal.is_none_or(|f| f.id != p.id) {
+                            return 0.0;
+                        }
+                        let strength = (p.skills.mental.leadership * 0.5
+                            + p.attributes.professionalism * 0.3
+                            + p.attributes.temperament * 0.2)
+                            / 20.0;
+                        let weight = (1.0 + confidence / 90.0).clamp(0.5, 1.5);
+                        ((strength * 0.4 + intensity * 0.2) * weight).clamp(0.0, 0.6)
+                    })
+                    .fold(0.0_f32, f32::max);
                 if nudge < 0.05 {
                     continue;
                 }
@@ -310,7 +366,11 @@ impl TeamBehaviour {
 
         for leader in leaders {
             for player in &players.players {
-                if leader.id == player.id {
+                if leader.id == player.id
+                    || leader.statuses.is_on_international_duty()
+                    || player.statuses.is_on_international_duty()
+                    || player.relations.get_player(leader.id).is_none()
+                {
                     continue;
                 }
 
@@ -420,6 +480,46 @@ mod tests {
             p.happiness.morale = morale;
             p
         }
+    }
+
+    #[test]
+    fn a_trusted_informal_leader_helps_both_parties_without_taking_the_armband() {
+        use super::TeamBehaviourResult;
+        let today = NaiveDate::from_ymd_opt(2026, 1, 1).unwrap();
+        let mut captain = Fixture::player(1, 13.0, 60.0);
+        captain.attributes.professionalism = 14.0;
+        let mut helper = Fixture::player(2, 15.0, 60.0);
+        helper.attributes.professionalism = 17.0;
+        helper.statistics.played = 14;
+        helper.happiness.starter_ratio = 0.9;
+        let mut left = Fixture::player(3, 5.0, 45.0);
+        let right = Fixture::player(4, 5.0, 45.0);
+        left.relations.update(4, -30.0, today);
+        let mut players = PlayerCollection::new(vec![captain, helper, left, right]);
+        let mediate = |players: &PlayerCollection| {
+            let mut result = TeamBehaviourResult::new();
+            TeamBehaviour::process_captain_mediation(players, Some(1), None, today, &mut result);
+            result
+                .players
+                .relationship_result
+                .iter()
+                .find(|r| r.from_player_id == 3 && r.to_player_id == 4)
+                .unwrap()
+                .relationship_change
+        };
+        let baseline = mediate(&players);
+        players
+            .find_mut(3)
+            .unwrap()
+            .relations
+            .update(2, 50.0, today);
+        assert_eq!(mediate(&players), baseline);
+        players
+            .find_mut(4)
+            .unwrap()
+            .relations
+            .update(2, 50.0, today);
+        assert!(mediate(&players) > baseline);
     }
 
     /// The mood that spreads through the squad must be the *official*

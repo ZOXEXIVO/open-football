@@ -658,6 +658,18 @@ mod tests {
             });
         assert!(!cover(&club, &[]).viable_route);
         Sale::sign(&mut club, Sale::player(94, MidfielderRight, 160, 25), day);
+        assert!(
+            !cover(&club, &[]).viable_route,
+            "a listed position alone is not cover"
+        );
+        let winger = club
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(wide)
+            .unwrap();
+        TestDisplay::at_level_in(winger, day - Duration::days(3), 155, ForwardLeft);
         assert!(cover(&club, &[]).viable_route);
         assert!(!cover(&club, &[94]).viable_route);
     }
@@ -848,6 +860,20 @@ mod tests {
         } else {
             ForwardLeft
         };
+        let incumbent = id_at(&club, other);
+        let forward = club
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(incumbent)
+            .unwrap();
+        TestDisplay::at_level_in(
+            forward,
+            Sale::day() - Duration::days(3),
+            152,
+            departed.shirt,
+        );
         Sale::sign(
             &mut club,
             Sale::player(50, other, 152, 26),

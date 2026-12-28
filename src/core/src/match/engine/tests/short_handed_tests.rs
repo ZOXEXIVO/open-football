@@ -6,12 +6,18 @@
 
 use super::substitution_break_tests::kickoff;
 use crate::PlayerPositionType;
+use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::flow::arena::formation_variant::{
     FormationLine, FormationVariant, VacatedSlot,
 };
+use crate::r#match::engine::player::events::players::{
+    FoulSeverity, FoulSource, PlayerEventDispatcher,
+};
+use crate::r#match::engine::result::{CardKind, ExitReason};
 use crate::r#match::{
     CoachCard, MatchCoach, MatchField, Outlook, PlayerSide, ReadCounters, Situation, SquadFit,
 };
+use crate::r#match::{GameTickContext, ResultMatchPositionData};
 
 fn holder(field: &MatchField, team_id: u32, position: PlayerPositionType) -> Option<u32> {
     field
@@ -177,4 +183,73 @@ fn a_coach_a_man_down_protects_from_the_first_minute() {
     assert!(chasing.stance() > 0.0);
     assert_eq!(chasing.spare_line(), FormationLine::Midfield);
     assert_eq!(coach_at(1, 85.0).spare_line(), FormationLine::Attack);
+}
+
+#[test]
+fn dismissal_at_25_freezes_the_player_and_rebuilds_either_back_line() {
+    for (team, x) in [(1, 150.0), (2, 690.0)] {
+        let (mut field, mut context) = kickoff();
+        let id = holder(&field, team, PlayerPositionType::DefenderCenterLeft).unwrap();
+        let off = 25 * 60_000;
+        context.total_match_time = off;
+        for player in &mut field.players {
+            if player.team_id == team {
+                player.position.x = x;
+            }
+        }
+        // A duplicate delayed decision must not dismiss the same player twice.
+        for _ in 0..2 {
+            PlayerEventDispatcher::apply_card_decision(
+                id,
+                FoulSeverity::Violent,
+                FoulSource::Tackle,
+                0.0,
+                1.0,
+                &mut field,
+                &mut context,
+            );
+        }
+        let replacement = holder(&field, team, PlayerPositionType::DefenderCenterLeft).unwrap();
+        assert_ne!(replacement, id);
+        let tick = GameTickContext::new(&field, &context.players);
+        assert!(tick.roster.get(id).is_none());
+        assert_eq!(
+            tick.roster.get(replacement).unwrap().position_type,
+            PlayerPositionType::DefenderCenterLeft
+        );
+        assert_eq!(
+            tick.roster.back_line_x(team, field.side_of(team), 840),
+            Some(x)
+        );
+        assert_eq!(
+            context
+                .players
+                .entries
+                .iter()
+                .filter(|e| e.team_id == team)
+                .count(),
+            10
+        );
+        assert_eq!(context.chemistry.get(id, replacement), None);
+        context.total_match_time = 120 * 60_000;
+        let result = FootballEngine::<840, 545>::build_result(
+            field,
+            context,
+            ResultMatchPositionData::empty(),
+        );
+        assert_eq!(result.physical_snapshots[&id].minutes_played, 25.0);
+        assert_eq!(result.player_stats[&id].minutes_played, 25);
+        assert_eq!(result.player_stats[&id].red_cards, 1);
+        assert_eq!(result.participation.cards.len(), 1);
+        assert_eq!(result.participation.cards[0].kind, CardKind::DirectRed);
+        assert_eq!(result.participation.duration_ms(team, id), Some(off));
+        assert!(
+            result
+                .participation
+                .stints
+                .iter()
+                .any(|s| s.player_id == id && s.exit == ExitReason::Dismissal)
+        );
+        assert!(result.substitutions.is_empty());
+    }
 }

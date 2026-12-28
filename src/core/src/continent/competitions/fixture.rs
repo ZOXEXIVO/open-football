@@ -7,13 +7,15 @@ use super::{
 };
 use crate::club::finance::RevenueModel;
 use crate::club::team::{FixtureRun, NearestFixtures};
+use crate::competitions::{AssociationId, CompetitionId, EditionId, FixtureId, RoundId, TeamLevel};
 use crate::continent::ContinentalRegulations;
 use crate::league::simulation::context::MatchdaySide;
 use crate::league::simulation::matchday::{MatchdayCommitments, MatchdayPool};
 use crate::league::{KnockoutStakes, KnockoutTieReading, TableLine, TableStakes, TableStanding};
-use crate::r#match::{CompetitionKind, FixtureContext, Match, SelectionCompetition};
+use crate::r#match::{CompetitionKind, FixtureContext, Match, MatchTie, SelectionCompetition};
 use crate::{Club, Team};
 use chrono::NaiveDate;
+use log::error;
 use rustc_hash::FxHashMap;
 
 impl CompetitionTier {
@@ -82,7 +84,9 @@ impl CompetitionStage {
     fn is_decided_on_the_night(&self) -> bool {
         matches!(
             self,
-            CompetitionStage::RoundOf16
+            CompetitionStage::Qualifying
+                | CompetitionStage::RoundOf32
+                | CompetitionStage::RoundOf16
                 | CompetitionStage::QuarterFinals
                 | CompetitionStage::SemiFinals
                 | CompetitionStage::Final
@@ -128,7 +132,7 @@ impl ContinentalFixture<'_> {
         )
     }
 
-    fn group_stakes(&self) -> (f32, f32) {
+    pub(super) fn group_stakes(&self) -> (f32, f32) {
         let tie = self.tie;
         let Some(group) = self.groups.iter().find(|group| {
             group.rows.iter().any(|r| r.team_id == tie.home_team)
@@ -144,10 +148,23 @@ impl ContinentalFixture<'_> {
                 points: i32::from(row.points),
             })
             .collect();
-        let lines = [TableLine::below(
-            Self::QUALIFYING_PLACES,
-            TableLine::PROMOTION,
-        )];
+        let league = group.rows.len() == 36;
+        let lines = if league {
+            vec![
+                TableLine::below(8, TableLine::PROMOTION),
+                TableLine::below(24, TableLine::PROMOTION),
+            ]
+        } else {
+            vec![TableLine::below(
+                Self::QUALIFYING_PLACES,
+                TableLine::PROMOTION,
+            )]
+        };
+        let games = if league && self.tier != CompetitionTier::ConferenceLeague {
+            8
+        } else {
+            Self::GROUP_MATCHES
+        };
         let of = |club_id: u32| {
             let played = group
                 .rows
@@ -159,7 +176,7 @@ impl ContinentalFixture<'_> {
                 &standings,
                 club_id,
                 played,
-                Self::GROUP_MATCHES.saturating_sub(played),
+                games.saturating_sub(played),
                 &lines,
             )
         };
@@ -184,6 +201,8 @@ impl ContinentalFixture<'_> {
         clubs: &FxHashMap<u32, &Club>,
         date: NaiveDate,
         commitments: &MatchdayCommitments,
+        start_year: u16,
+        matches: &[ContinentalMatch],
     ) -> Option<Match> {
         let tie = self.tie;
         let home_club = clubs.get(&tie.home_team)?;
@@ -194,6 +213,7 @@ impl ContinentalFixture<'_> {
         let is_derby = home_club.is_rival(away_club.id) || away_club.is_rival(home_club.id);
         let (home_stakes, away_stakes) = self.stakes(home_team, away_team);
         let side = |team, club, opponent, home: bool, stakes: f32| MatchdaySide {
+            competition_id: Some(CompetitionId::Continental(self.tier.league_id())),
             team,
             club: Some(club),
             opponent,
@@ -221,6 +241,10 @@ impl ContinentalFixture<'_> {
         let home_squad = MatchdayPool::competitive_squad(&home_side, commitments);
         let away_squad = MatchdayPool::competitive_squad(&away_side, commitments);
 
+        let identity = self.identity(start_year, matches, home_team, away_team);
+        self.validate_squad(home_club, home_squad.main_squad.len(), identity, date)?;
+        self.validate_squad(away_club, away_squad.main_squad.len(), identity, date)?;
+
         let match_id = format!(
             "{}_{}_{}_{}",
             self.tier.match_prefix(),
@@ -243,8 +267,13 @@ impl ContinentalFixture<'_> {
         ))
         .with_rivalry(if is_derby { 1.0 } else { 0.0 });
         fixture.continental_round = Some(tie.stage);
+        fixture.managers = [home_team, away_team].map(|team| {
+            let id = team.staffs.head_coach().id;
+            (id != 0).then_some(id)
+        });
+        fixture.identity = Some(identity);
         fixture.cup_edition = home_side.cup_slug.and_then(|(_, edition)| edition);
-        fixture.first_leg_lead = self.first_leg_lead();
+        let fixture = self.apply_leg(fixture, home_team, away_team)?;
         Some(Match::make(
             match_id,
             self.tier.league_id(),
@@ -253,6 +282,112 @@ impl ContinentalFixture<'_> {
             away_squad,
             fixture,
         ))
+    }
+
+    fn apply_leg(
+        &self,
+        mut fixture: FixtureContext,
+        home_team: &Team,
+        away_team: &Team,
+    ) -> Option<FixtureContext> {
+        let tie = self.tie;
+        fixture.first_leg_lead = self.first_leg_lead();
+        if tie.stage == CompetitionStage::Final {
+            fixture.neutral = true;
+            fixture = fixture.with_tie(MatchTie::Single { extra_time: true });
+        } else if tie.stage == CompetitionStage::Qualifying {
+            fixture = fixture.with_tie(MatchTie::Single { extra_time: true });
+        } else if tie.stage.is_decided_on_the_night() {
+            let series = self.knockout.iter().find(|series| {
+                (series.home_team, series.away_team) == (tie.home_team, tie.away_team)
+                    || (series.home_team, series.away_team) == (tie.away_team, tie.home_team)
+            })?;
+            let leg = if series.home_team == tie.home_team {
+                MatchTie::FirstLeg
+            } else {
+                MatchTie::ReturnLeg {
+                    first_home: away_team.id,
+                    first_away: home_team.id,
+                    goals: series.leg1_score?,
+                    extra_time: true,
+                }
+            };
+            fixture = fixture.with_tie(leg);
+        }
+        Some(fixture)
+    }
+
+    fn validate_squad(
+        &self,
+        club: &Club,
+        named: usize,
+        identity: FixtureId,
+        date: NaiveDate,
+    ) -> Option<()> {
+        let list = club.continental_squads.for_match(self.tier.slug(), date);
+        if list.is_some_and(|s| !s.valid()) || named < 7 {
+            error!(
+                "Cannot play {identity:?} on {date}: club {} has {named} eligible starters, goalkeeper minimum met: {:?}",
+                club.id,
+                list.map(|s| s.valid())
+            );
+            return None;
+        }
+        Some(())
+    }
+
+    fn identity(
+        &self,
+        start_year: u16,
+        matches: &[ContinentalMatch],
+        home: &Team,
+        away: &Team,
+    ) -> FixtureId {
+        let tie = self.tie;
+        let round = if matches!(
+            tie.stage,
+            CompetitionStage::GroupStage | CompetitionStage::Qualifying
+        ) {
+            let earlier = matches
+                .iter()
+                .filter(|m| {
+                    m.stage == tie.stage
+                        && m.date < tie.date
+                        && (m.home_team == tie.home_team || m.away_team == tie.home_team)
+                })
+                .count();
+            let matchday = 1 + earlier as u8;
+            if tie.stage == CompetitionStage::Qualifying {
+                RoundId::Qualifying {
+                    zone: AssociationId::Confederation(self.tier.continent()),
+                    matchday,
+                }
+            } else if self.groups.len() == 1 && self.groups[0].rows.len() == 36 {
+                RoundId::League {
+                    split: None,
+                    matchday,
+                }
+            } else {
+                RoundId::Group(matchday)
+            }
+        } else {
+            RoundId::Knockout(tie.stage.round())
+        };
+        FixtureId {
+            edition: EditionId {
+                competition: CompetitionId::Continental(self.tier.league_id()),
+                association: AssociationId::Confederation(self.tier.continent()),
+                level: TeamLevel::Senior,
+                start_year,
+                profile_version: 1 + u16::from(
+                    start_year >= 2024 && self.tier != CompetitionTier::CopaLibertadores,
+                ),
+            },
+            round,
+            leg: 1 + u8::from(self.first_leg_lead().is_some()),
+            home: home.into(),
+            away: away.into(),
+        }
     }
 }
 

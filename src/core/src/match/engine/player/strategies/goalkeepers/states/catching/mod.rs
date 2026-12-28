@@ -10,8 +10,7 @@ use crate::r#match::engine::ball::ball::ownership::reception_diag::GATHER_SOURCE
 use crate::r#match::goalkeepers::states::GoalkeeperPunchingState;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperBallClaim, KeeperDelivery, KeeperFeetDecision,
-    KeeperPenaltyStance, KeeperRead, KeeperSetPosition, KeeperShotDive, KeeperShotReaction,
-    KeeperSmother, ReadLevel,
+    KeeperPenaltyStance, KeeperRead, KeeperShotDive, KeeperShotReaction, KeeperSmother, ReadLevel,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 #[cfg(feature = "match-logs")]
@@ -20,7 +19,7 @@ use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
     ClaimOutcome, ConditionContext, StateChangeResult, StateProcessingContext,
-    StateProcessingHandler, SteeringBehavior,
+    StateProcessingHandler,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::KeeperActionDiag;
@@ -149,10 +148,8 @@ impl StateProcessingHandler for GoalkeeperCatchingState {
         // the ball is still in the air, so the dive travels to the corner
         // instead of being drawn after the ball has already stopped. See
         // [`KeeperShotDive`].
-        if KeeperShotDive::should_launch(ctx) {
-            return Some(StateChangeResult::with_goalkeeper_state(
-                GoalkeeperState::Diving,
-            ));
+        if let Some(launch) = KeeperShotDive::launch(ctx) {
+            return Some(launch);
         }
 
         // Shot is live: stay in Catching and keep sprinting toward the
@@ -187,58 +184,7 @@ impl StateProcessingHandler for GoalkeeperCatchingState {
         let speed_boost =
             (1.6 + prof.shot_stopping * 0.5 + prof.dive_reach * 0.5) * prof.explosive_mult;
 
-        // Shot in flight → commit to the intercept line, don't chase
-        // the current ball position (it's moving at 5.6 u/tick and
-        // outrunning the keeper's pursuit steering).
-        if let Some(target) = &ctx.tick_context.ball.cached_shot_target {
-            let goal_pos = ctx.ball().direction_to_own_goal();
-            // Off the line, not on it — see `KeeperSetPosition`. This is
-            // the site that decides where a CAUGHT ball ends up, because
-            // the physics save snaps the ball onto the keeper.
-            let intercept = KeeperSetPosition::set_point(
-                goal_pos,
-                // Where he THINKS it is going, not where it is going. See
-                // [`KeeperShotReaction::crossing_y`] — steering at the true
-                // crossing point from the tick of the strike is a tracking
-                // servo, and a servo never has to dive. Brought into HIS
-                // OWN PLANE, which is where the catch is adjudicated; see
-                // [`KeeperSetPosition::set_point`].
-                KeeperShotDive::crossing_at(
-                    ctx.player.position.x,
-                    target.struck_from,
-                    goal_pos.x,
-                    KeeperShotReaction::crossing_y(ctx, &prof, goal_pos, target),
-                )
-                .y,
-                (ctx.tick_context.positions.ball.position - goal_pos).magnitude(),
-                ctx.context.field_size.width as f32,
-                prof.positioning,
-                // He does not back-pedal at a struck ball — see
-                // [`KeeperSetPosition::set_point`].
-                (ctx.player.position.x - goal_pos.x).abs(),
-            );
-            // ...AT A SET KEEPER'S PACE. `speed_boost` on top of the
-            // `Active` band is 8-13 m/s sideways, which is how this keeper
-            // came to track every shot in the game to the exact point it
-            // crossed the line and gather it standing up: the answer to
-            // "can he get there on his feet?" was always yes, so he never
-            // had to dive. A man still running when the ball arrives has
-            // not made a save. See [`KeeperShotReaction`].
-            return Some(KeeperShotReaction::on_foot(
-                ctx,
-                &prof,
-                SteeringBehavior::Arrive {
-                    target: intercept,
-                    slowing_distance: 2.0,
-                }
-                .calculate(ctx.player)
-                .velocity
-                    * speed_boost,
-            ));
-        }
-
-        // Not a shot: he takes it where he stands.
-        Some(Vector3::zeros())
+        Some(KeeperShotReaction::step(ctx, &prof, speed_boost, 2.0).unwrap_or_default())
     }
 
     fn process_conditions(&self, ctx: ConditionContext) {

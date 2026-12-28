@@ -6,26 +6,12 @@ Determines the matchday squad for a fixture — eligibility, the starting XI, th
 ## Requirements
 
 ### Requirement: Matchday squad selection — eligibility
-For a given fixture, the system SHALL determine each player's eligibility to be selected from hard eligibility blocks
-that exclude him and soft eligibility limits (e.g. returning from injury) that penalize rather than exclude him.
 
-The following conditions SHALL block selection.
+For each fixture the club SHALL check the player's current spell, required registration or valid exemption, matchday limits, medical availability, international duty and applicable suspensions before selecting the XI or substitutes. Injury, absence on duty and any unsatisfied hard condition SHALL exclude the player. A recovery limit short of a medical block SHALL influence the coach's judgement without barring selection. Prior appearances and a loan against the parent SHALL block selection only when the competition, edition, phase and permitted loan terms require it.
 
-- Injury
-- International duty
-- A suspension that applies in this fixture's competition
-- A prior appearance for another club in this season's edition of the same cup competition
-- Absence from the active continental squad for this club and competition edition, unless a permitted youth or emergency registration applies
-- A fixture against the club that owns the borrowed player
-- An accepted bid or transfer agreement for an immediate move
+The club SHALL normally withhold a player after an accepted bid or agreement for immediate departure. Only this precaution may be waived if the side cannot otherwise field eleven with a goalkeeper. Listing, a request to leave, unhappiness, an accepted future bid or a signed future transfer SHALL leave the player selectable for his currently registered side on sporting merit until the move takes effect. An agreement alone SHALL confer no playing rights on the future employer.
 
-An accepted bid or agreement explicitly for delivery after a loan SHALL leave the player eligible for the current registered side until the transfer takes effect, including a return to his parent while registration is pending. Other eligibility rules SHALL apply throughout. An agreement alone SHALL confer no playing rights on the future employer.
-
-The agreed-move block SHALL give way only when the side could not otherwise name eleven players with a goalkeeper
-among them. Every block SHALL be read from the party that owns the fact, and SHALL apply alike in league, domestic cup
-and continental fixtures.
-
-A player's transfer-market status short of an agreed move (listed, requested, unhappy) SHALL NOT make him ineligible.
+The same facts SHALL govern call-ups, pins, emergency fills, starting and bench eligibility, opportunity tracking and omission reasons. Ineligibility SHALL NOT count as a tactical snub or create a second registration grievance.
 
 #### Scenario: Injured player cannot be selected
 - **WHEN** a player is currently injured
@@ -35,13 +21,20 @@ A player's transfer-market status short of an agreed move (listed, requested, un
 - **WHEN** a player is in a recovery/return-to-fitness period but not hard-blocked
 - **THEN** that player remains selectable with a penalty applied to their selection score rather than being excluded outright
 
+#### Scenario: A domestic omission includes the bench
+- **WHEN** a domestic league requires a submitted list and a pinned senior keeper outside it has no valid exemption
+- **THEN** he cannot be called up, start or sit on the bench even if no registered keeper is available
+- **AND** he can play in a cup that admits him independently and gains no tactical omission for the league fixture
+
 #### Scenario: Cup-tied player excluded from a specific competition
-- **WHEN** a player is cup-tied to a different club for the competition of the current fixture
-- **THEN** that player is excluded from selection for that fixture even if eligible for other competitions
+- **WHEN** a player appeared for another club in the same edition of a cup whose rules bar a second club
+- **THEN** he is excluded for that cup and may play in a separate competition or a phase that permits his prior appearance
+- **AND** merely sitting unused on the bench does not trigger an appearance-based restriction
 
 #### Scenario: A loanee does not face his parent club
-- **WHEN** a club's fixture is against the club that owns one of its borrowed players
-- **THEN** that player is not named in the eleven or on the bench, and he is selectable again for the next fixture
+- **WHEN** the current league bars a borrowed player from facing his parent
+- **THEN** he is absent from both the XI and the bench for that fixture
+- **AND** he remains selectable against the parent in a UEFA tie where the rules permit it and he is registered
 
 #### Scenario: A sending-off in Europe does not cost a league match
 - **WHEN** a player is sent off in a continental tie and his club's next fixture is a league match
@@ -52,12 +45,17 @@ A player's transfer-market status short of an agreed move (listed, requested, un
 - **THEN** he is not named in the eleven or on the bench
 
 #### Scenario: An agreed move at a club that cannot name eleven
-- **WHEN** the same club has only ten other eligible outfield players
-- **THEN** he is selectable for that fixture
+- **WHEN** the player preparing for immediate departure is fit and eligible and the club has only ten other eligible players including a goalkeeper
+- **THEN** he may complete the eleven and no registration rule or suspension is waived
 
 #### Scenario: A listed player stays selectable
 - **WHEN** a player is transfer-listed and no bid for him has been accepted
 - **THEN** he is eligible exactly as an unlisted player is
+
+#### Scenario: A signed pre-contract in spring
+- **WHEN** a player signs to leave in July but remains his current club's best eligible choice in April
+- **THEN** he may still start in April on merit and the coach may also plan minutes for his successor
+- **AND** the July buyer cannot select him in April
 
 #### Scenario: An accepted future bid during a live loan
 
@@ -65,9 +63,8 @@ A player's transfer-market status short of an agreed move (listed, requested, un
 - **THEN** he is as selectable as an otherwise identical loanee at both stages and his eligible matches still count towards the borrower's commitments
 
 #### Scenario: A future buyer and a current owner are different opponents
-
 - **WHEN** the borrower faces the future buyer and later the parent before the loan ends
-- **THEN** the pending sale adds no block against the buyer and the ordinary parent restriction still applies
+- **THEN** the pending sale adds no block against the buyer and only an applicable parent restriction can bar him on account of the loan
 
 #### Scenario: Registration must wait
 
@@ -379,9 +376,9 @@ When a club's first team has a competitive fixture, a player at that club with F
 
 ### Requirement: Continental competition squads have their own registration
 
-Each club in the Champions League, Europa League, Conference League or Copa Libertadores SHALL submit a competition squad before its first tie and review it on entering the knockout phase. The list SHALL remain fixed between reviews and be renewed for each edition. It SHALL be independent of domestic registration and the matchday XI. Up to 25 senior places SHALL be allocated from observable evidence, taking account of goalkeeper and positional cover. Club-trained players aged 21 or younger with at least two years at the club MAY be registered separately.
+Each club in the Champions League, Europa League, Conference League or Copa Libertadores SHALL submit its squad before its first applicable deadline and review it at the edition's permitted amendment points, including any knockout review. The list SHALL be renewed for each edition and remain independent of domestic registration and the matchday XI. Coaches SHALL use observable evidence for goalkeeper and positional cover within the applicable limits and training rules. Youth lists or exemptions SHALL require the relevant qualifications and timely submission where required.
 
-Registration SHALL follow the player's current spell at the club across internal squad moves and SHALL confer no rights after departure. The same list SHALL apply to the XI, substitutes, call-ups and eligibility-based opportunity tracking. When required to field eleven with a keeper, temporary replacements SHALL be limited to the uncovered places for the day. Neither a forced start nor temporary registration SHALL override other hard eligibility rules. Each ordinary review SHALL record one decision per considered player. An unplayed fixture or a matchday omission SHALL NOT amount to a registration rejection.
+Registration SHALL follow the player's spell across internal squad moves and end on departure. The same list SHALL apply to the XI, substitutes, call-ups and eligibility-based opportunity tracking. An emergency replacement SHALL require an authorised ground, approval, scope and duration under the competition rules. Neither a forced start nor temporary registration SHALL override other hard eligibility rules. Each ordinary review SHALL record one decision per considered player. An unplayed fixture or a matchday omission SHALL NOT amount to a registration rejection.
 
 #### Scenario: Separate continental lists
 
@@ -389,14 +386,14 @@ Registration SHALL follow the player's current spell at the club across internal
 - **THEN** that list is specific to the club, competition and edition and leaves the domestic team and every other competition unchanged
 
 #### Scenario: A large first team and an academy
-
-- **WHEN** a manager must choose among more than 25 senior candidates and a club-trained under-21 player is available
-- **THEN** the list has at most 25 senior places with keeper and outfield cover, the qualifying youngster can play without taking a senior place and hidden ability cannot change the list
+- **WHEN** the edition permits 25 senior places, the club satisfies the training quotas and an academy player qualifies for a separate youth list
+- **THEN** the club selects at most 25 seniors with goalkeeper and outfield cover and can submit the youngster separately
+- **AND** changing only hidden ability cannot change the list
 
 #### Scenario: A transfer between reviews
-
-- **WHEN** a registered player leaves and returns on a different contract spell or a new senior signing arrives during the group phase
-- **THEN** the stale registration cannot admit him and the manager can consider him at the next review, while an internal squad change keeps existing rights
+- **WHEN** a registered player returns on a different spell or a new senior signing or loanee joins between ordinary submissions
+- **THEN** the manager may consider him at the next permitted opportunity and neither the old list nor a loan automatically admits him
+- **AND** an internal change of squad during the existing spell retains any valid registration
 
 #### Scenario: A player missing from the list
 
@@ -404,9 +401,9 @@ Registration SHALL follow the player's current spell at the club across internal
 - **THEN** he is ineligible for both the XI and the bench, and the fixture is not an eligible loan opportunity or a tactical omission for him
 
 #### Scenario: A continental goalkeeper emergency
-
-- **WHEN** there is no registered goalkeeper who can play or the registered pool cannot field eleven
-- **THEN** the club may register only the eligible emergency cover needed to field eleven with a goalkeeper for that fixture and all other hard blocks remain in force
+- **WHEN** a shortage meets the competition's emergency goalkeeper rule and the club receives approval for a named replacement
+- **THEN** only that authorised cover is admitted for the approved period and all other hard blocks remain in force
+- **AND** having fewer than eleven eligible players without an applicable exception grants no additional places
 
 #### Scenario: The squad list and the team sheet differ
 

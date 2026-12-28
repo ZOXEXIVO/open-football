@@ -298,7 +298,9 @@ impl Player {
                     * HappinessScaling::criticism_dampener(self.attributes.professionalism)
             }
             // Continental qualification — pure ambition lift.
-            QualifiedForEurope => HappinessScaling::ambition_amplifier(a),
+            QualifiedForEurope | QualifiedForLibertadores => {
+                HappinessScaling::ambition_amplifier(a)
+            }
             _ => 1.0,
         }
     }

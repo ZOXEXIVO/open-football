@@ -4,6 +4,7 @@
 
 use crate::{Player, PlayerFieldPositionGroup, PlayerPositionType, TeamType};
 use chrono::NaiveDate;
+use rustc_hash::FxHashMap;
 
 /// Which national-team level a squad / competition / call-up belongs to.
 /// Senior is the established full international side; Under21 is the
@@ -302,8 +303,9 @@ impl CallUpContext {
 #[derive(Debug, Clone)]
 pub struct NationalSelectionPolicy {
     pub level: NationalTeamLevel,
-    /// Inclusive maximum age (`date.year() - birth_year`). `None` = no cap.
+    /// Maximum age on selection day when there is no edition-specific cohort.
     pub max_age: Option<i32>,
+    pub birth_cutoffs: FxHashMap<u32, NaiveDate>,
     /// Club team types whose players are scouted for this level. Senior
     /// scouts the main team only; U21 reaches into reserve / youth setups.
     pub include_team_types: Vec<TeamType>,
@@ -321,6 +323,7 @@ impl NationalSelectionPolicy {
         NationalSelectionPolicy {
             level: NationalTeamLevel::Senior,
             max_age: None,
+            birth_cutoffs: FxHashMap::default(),
             include_team_types: vec![TeamType::Main],
             target_squad_size: SQUAD_SIZE,
             min_real_players: MIN_REAL_PLAYERS,
@@ -334,6 +337,7 @@ impl NationalSelectionPolicy {
         NationalSelectionPolicy {
             level: NationalTeamLevel::Under21,
             max_age: Some(21),
+            birth_cutoffs: FxHashMap::default(),
             include_team_types: vec![
                 TeamType::Main,
                 TeamType::Reserve,

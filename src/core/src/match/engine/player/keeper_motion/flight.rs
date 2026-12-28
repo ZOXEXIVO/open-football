@@ -3,9 +3,7 @@
 use super::{KeeperIntent, KeeperMotion, LowInterception};
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::GRAVITY_PER_TICK;
-use crate::r#match::goalkeepers::states::shared::{
-    KeeperAerialClaim, KeeperShotDive, KeeperShotReaction,
-};
+use crate::r#match::goalkeepers::states::shared::{KeeperAerialClaim, ShotInterception};
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
@@ -60,7 +58,14 @@ impl KeeperAction {
             let rise = (end - land).min(320);
             return (end.saturating_sub(now) as f32 / rise.max(1) as f32).min(1.0);
         }
-        let length = self.meeting.saturating_sub(self.push).clamp(60, 220);
+        // The ball can arrive before the pushing leg has straightened.
+        // A short deadline cannot give the keeper instant full reach.
+        let minimum = if self.kind == KeeperActionKind::Dive {
+            140
+        } else {
+            60
+        };
+        let length = self.meeting.saturating_sub(self.push).clamp(minimum, 220);
         (now.saturating_sub(self.push) as f32 / length as f32).min(1.0)
     }
 
@@ -76,7 +81,6 @@ impl KeeperAction {
     }
 
     fn interception(ctx: &StateProcessingContext) -> Option<(KeeperActionKind, Vector3<f32>, f32)> {
-        let ball = &ctx.tick_context.positions.ball;
         let p = ctx.player;
         match p.state {
             PlayerState::Goalkeeper(GoalkeeperState::Jumping | GoalkeeperState::Catching)
@@ -92,39 +96,16 @@ impl KeeperAction {
                 };
                 Some((kind, target, claim.ticks))
             }
-            PlayerState::Goalkeeper(GoalkeeperState::Diving) => {
-                let shot = ctx.tick_context.ball.cached_shot_target.as_ref()?;
-                let ticks = if ball.velocity.x.abs() > 0.05 {
-                    (p.position.x - ball.position.x) / ball.velocity.x
+            PlayerState::Goalkeeper(
+                state @ (GoalkeeperState::Diving | GoalkeeperState::Jumping),
+            ) => {
+                let meeting = ShotInterception::read(ctx, &GoalkeeperSkillProfile::from_ctx(ctx))?;
+                let kind = if state == GoalkeeperState::Jumping {
+                    KeeperActionKind::Jump
                 } else {
-                    KeeperShotReaction::ticks_left(ctx)
-                }
-                .clamp(1.0, 100.0);
-                let mut target = KeeperShotDive::crossing_at(
-                    p.position.x,
-                    shot.struck_from,
-                    ctx.ball().direction_to_own_goal().x,
-                    KeeperShotDive::aim_y(ctx, shot),
-                );
-                if let Some(aim) = p.dive_aim {
-                    // A penalty guess is a lateral destination for the
-                    // hips, independent of the ball's path to the line.
-                    target.y = aim;
-                } else {
-                    // Update the original read once, at commitment. A slower
-                    // reaction alone cannot make him an expert at tracking.
-                    let read = GoalkeeperSkillProfile::from_ctx(ctx)
-                        .positioning
-                        .clamp(0.0, 1.0);
-                    let seen = KeeperShotReaction::since_strike(ctx);
-                    let weight = read * KeeperShotReaction::confidence(seen / (seen + ticks), read);
-                    let observed = ball.position.y + ball.velocity.y * ticks;
-                    target.y += (observed - target.y) * weight;
-                }
-                target.z = (ball.position.z + ball.velocity.z * ticks
-                    - 0.5 * GRAVITY_PER_TICK * ticks * ticks)
-                    .max(0.11);
-                Some((KeeperActionKind::Dive, target, ticks))
+                    KeeperActionKind::Dive
+                };
+                Some((kind, meeting.point, meeting.ticks.clamp(1.0, 100.0)))
             }
             _ => None,
         }
@@ -168,12 +149,10 @@ impl KeeperAction {
             KeeperActionKind::Stand | KeeperActionKind::Smother => 0,
             KeeperActionKind::Jump => duration.saturating_sub(to_peak + 3).max(1),
             KeeperActionKind::Dive => {
-                let cap = player.skills.goalkeeper_max_speed(
-                    player.player_attributes.condition,
-                    GoalkeeperSpeedContext::Dive,
-                );
-                let travel = ((delta.norm() - Self::dive_lead(player)).max(0.) / cap.max(0.01))
-                    .ceil() as u64;
+                let cap = Self::dive_speed(player);
+                let gap = delta.norm();
+                let travel =
+                    ((gap - Self::dive_lead(player, gap)).max(0.) / cap.max(0.01)).ceil() as u64;
                 duration.saturating_sub(to_peak.max(travel)).clamp(1, 7)
             }
         }
@@ -194,18 +173,28 @@ impl KeeperAction {
         }
     }
 
-    // Centre the shoulder on the line of the shot, leaving the forearm
-    // free to adjust to the ball's height and curl.
     pub(super) const LOW_APEX: f32 = 0.035;
-    const DIVE_LEAD: f32 = 3.0;
 
-    fn dive_lead(player: &MatchPlayer) -> f32 {
-        // Only a shot aimed at the hands needs the shoulder offset.
+    // Leave room between hips and gloves. On a close reach he folds
+    // the elbows, on a full dive the shoulders and arms cover up to 85 cm.
+    fn dive_lead(player: &MatchPlayer, gap: f32) -> f32 {
         if player.dive_aim.is_some() {
             0.0
         } else {
-            Self::DIVE_LEAD
+            (0.44 * gap).min(6.8)
         }
+    }
+
+    fn dive_speed(player: &MatchPlayer) -> f32 {
+        let cap = player.skills.goalkeeper_max_speed(
+            player.player_attributes.condition,
+            GoalkeeperSpeedContext::Dive,
+        );
+        // A set keeper has one lateral push. The running speed limit
+        // alone allowed over 9 m/s from rest for the entire flight.
+        let physical = &player.skills.physical;
+        let drive = ((physical.agility + physical.acceleration - 2.) / 38.).clamp(0., 1.);
+        cap.min(0.32 + 0.16 * drive)
     }
 
     pub(super) fn takeoff(&self, player: &MatchPlayer, now: u64) -> Vector3<f32> {
@@ -214,17 +203,21 @@ impl KeeperAction {
         let reach = match self.kind {
             KeeperActionKind::Jump => 1.0,
             KeeperActionKind::Smother => 6.0,
-            KeeperActionKind::Dive => Self::dive_lead(player),
+            KeeperActionKind::Dive => Self::dive_lead(player, delta.dot(&self.axis).max(0.)),
             KeeperActionKind::Stand => return player.velocity,
         };
-        let band = if self.goes_down() {
-            GoalkeeperSpeedContext::Dive
+        let cap = if self.kind == KeeperActionKind::Dive {
+            Self::dive_speed(player)
         } else {
-            GoalkeeperSpeedContext::Explosive
+            let band = if self.goes_down() {
+                GoalkeeperSpeedContext::Dive
+            } else {
+                GoalkeeperSpeedContext::Explosive
+            };
+            player
+                .skills
+                .goalkeeper_max_speed(player.player_attributes.condition, band)
         };
-        let cap = player
-            .skills
-            .goalkeeper_max_speed(player.player_attributes.condition, band);
         let wanted = self.axis * ((delta.dot(&self.axis) - reach).max(0.0) / ticks);
         let impulse = (wanted - player.velocity).cap_magnitude(cap);
         (player.velocity + impulse).cap_magnitude(cap)

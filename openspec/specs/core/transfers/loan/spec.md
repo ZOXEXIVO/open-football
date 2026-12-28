@@ -1119,7 +1119,7 @@ The owner SHALL resolve protection of a recent signing and authority for a devel
 
 ### Requirement: Agreed loans register automatically throughout the year
 
-The borrower SHALL register a valid loan as soon as the parties complete the agreement. Neither country's transfer window, a squad submission date, a full list nor a foreign-player quota SHALL prevent or delay registration. The borrower SHALL have access to the player for the duration of the spell. Match eligibility, the coach's selection, agreed payments and the terms of a separate permanent transfer retain their normal rules.
+The parties SHALL be able to agree loans throughout the year. On the agreed start date or, if later, once all mandatory clearances are effective, the borrower SHALL record the valid spell exactly once. A closed transfer window, a squad submission date, a full list or a foreign-player quota SHALL NOT by itself block the agreement or its recording on the club roster. Each competition's separate registration and match rules SHALL determine when the player may appear. Only fixtures the player could lawfully play SHALL support projections of starts and minutes, opportunity tracking or assessment of promises.
 
 #### Scenario: An offer reaches the player after the search closes
 
@@ -1128,16 +1128,14 @@ The borrower SHALL register a valid loan as soon as the parties complete the agr
 - **AND** the expired search cannot authorise a fresh bid or a different duty
 
 #### Scenario: A full list after a continental submission
-
-- **WHEN** a foreign player joins on loan between rounds after the borrower has filled both its senior list and its foreign quota
-- **THEN** the borrower can select him without displacing another registered player or recording a squad omission
-- **AND** the automatic place ends with the spell and a permanent purchase still needs its own registration
+- **WHEN** a foreign player joins on loan after the borrower has filled both its senior list and its foreign quota in a continental competition
+- **THEN** the borrower records the spell and can use him in competitions where he is eligible
+- **AND** he has no automatic continental place and those unavailable matches cannot support a promise of playing time
 
 #### Scenario: No transfer window is open
-
 - **WHEN** the owner authorises a development loan or a borrower has a scout appointment between windows
 - **THEN** staff can publish the loan and complete the visit on schedule
-- **AND** an agreement can be registered exactly once with the approved fee and wage share
+- **AND** a valid agreement takes effect once on the approved terms even if the league does not admit him until a later submission
 
 ### Requirement: Approved searches can reach a new foreign market through borrower demand
 
@@ -1181,3 +1179,20 @@ Before declining an approved placement for inadequate playing time or cost, the 
 - **WHEN** a player registers but the borrower repeatedly omits him while eligible
 - **THEN** the clubs compare actual first-team starts and minutes with the agreed duty and act under the existing spell review and return rules
 - **AND** a successful registration alone cannot satisfy the original request for games
+
+### Requirement: A loan requires parent contract coverage by consent
+
+Before completing any loan or extending the spell, the parent SHALL hold an effective agreement covering the full proposed spell. A loan SHALL NOT create, extend or replace the player's parent contract. Where the proposed end exceeds that contract the parties SHALL agree a shorter spell, establish valid coverage through a separate renewal or valid exercise of an existing option, or decline the loan. The system SHALL recheck coverage at settlement.
+
+#### Scenario: Coverage beyond a June return
+- **WHEN** the loan ends in June and the player's parent agreement expires in December
+- **THEN** the loan can complete with the December expiry unchanged and no additional year added
+
+#### Scenario: A renewal was discussed but declined
+- **WHEN** a loan would run through June, the parent agreement expires in March and the player declines renewal with no applicable option
+- **THEN** the June loan cannot complete and the March expiry remains intact
+- **AND** a shorter valid spell needs the consent of all three parties
+
+#### Scenario: The player renews separately
+- **WHEN** the parties have signed a valid renewal through next December before the June loan is settled
+- **THEN** the loan can proceed on that coverage and returning early does not alter the renewal

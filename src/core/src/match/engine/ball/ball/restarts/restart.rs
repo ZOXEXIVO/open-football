@@ -693,7 +693,7 @@ impl Ball {
             && await_state.origin == PassOriginRestart::GoalKick
         {
             await_state.carrying = false;
-            await_state.spot = Vector3::new(self.position.x, self.position.y, 0.0);
+            await_state.spot = self.goal_area_point(self.position);
         }
         let routine = await_state.routine_ticks(context.restart_hurry(taker.team_id));
         let routine_done = await_state
@@ -1077,6 +1077,10 @@ impl Ball {
             }
         }
         context.tally.note_restart(await_state.origin);
+        if await_state.origin == PassOriginRestart::GoalKick {
+            self.position = self.goal_area_point(await_state.spot);
+            self.velocity = Vector3::zeros();
+        }
 
         self.awaiting_restart = None;
         // A goal kick reached off a run-up is kicked long — recorded for
@@ -1094,6 +1098,7 @@ impl Ball {
         self.claim_cooldown = 45;
         self.flags.in_flight_state = 20;
         self.pass_origin_restart = await_state.origin;
+        self.direct_restart = Some((await_state.origin, await_state.taker_id));
         self.set_piece_kicker = await_state
             .origin
             .keeps_opponents_off()

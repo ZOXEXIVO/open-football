@@ -9,9 +9,11 @@
 //! together. It is served by missing a fixture of that family and bars
 //! the player from no other.
 
+mod sanction;
 use crate::HappinessEventType;
 use crate::club::player::behaviour_config::HappinessConfig;
 use crate::club::player::player::Player;
+pub use sanction::{Appeal, DisciplinaryFixture, DisciplinaryRecord, Sanction, TeamDiscipline};
 use serde::{Deserialize, Serialize};
 
 /// Yellow-card accumulation threshold that triggers a 1-match
@@ -160,14 +162,6 @@ impl Player {
             self.happiness
                 .add_event(HappinessEventType::SuspensionServed, mag);
         }
-    }
-
-    /// Last season's bans expire with it.
-    pub fn clear_suspensions(&mut self) {
-        let discipline = &mut self.player_attributes.discipline;
-        discipline.domestic.suspension_matches = 0;
-        discipline.continental.suspension_matches = 0;
-        self.refresh_ban();
     }
 
     /// Reset the season yellow-card running tallies. Called at season

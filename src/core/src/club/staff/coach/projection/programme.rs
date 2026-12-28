@@ -58,9 +58,19 @@ impl LoanAccess {
     }
 
     pub fn eligible(self, programme: &LoanProgramme, game: &Opportunity, index: usize) -> bool {
-        (self.parent_team.is_none() || self.parent_team != game.opponent)
-            && !(index == 0 && self.misses_opener)
-            && (self.fit - programme.today).num_days() <= i64::from(game.day)
+        self.eligibility(programme)(game, index)
+    }
+
+    pub(super) fn eligibility(
+        self,
+        programme: &LoanProgramme,
+    ) -> impl Fn(&Opportunity, usize) -> bool {
+        let fit = (self.fit - programme.today).num_days();
+        move |game, index| {
+            (self.parent_team.is_none() || self.parent_team != game.opponent)
+                && !(index == 0 && self.misses_opener)
+                && fit <= i64::from(game.day)
+        }
     }
 
     pub fn supported(self, today: NaiveDate, day: u16) -> bool {

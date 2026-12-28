@@ -92,6 +92,64 @@ impl Pointer {
     }
 }
 #[test]
+fn the_transport_yields_to_play_and_returns_on_input() {
+    let (mut p, at) = Pointer::pitch();
+    let mut config = ViewerConfig::of_players(vec![]);
+    let opacity = |p: &Pointer, config: &ViewerConfig| p.controls.opacity(config, &p.recording);
+    p.recording.playback.playing = true;
+    p.run([Pointer::cursor(at)]);
+    for _ in 0..79 {
+        p.run([]);
+    }
+    assert!((0.3..0.7).contains(&opacity(&p, &config)));
+    for _ in 0..10 {
+        p.run([]);
+    }
+    assert_eq!(opacity(&p, &config), 0.);
+    config.debug = true;
+    assert_eq!(opacity(&p, &config), 1.);
+    config.debug = false;
+    p.run([Pointer::cursor(Vec2::new(120., 440.))]);
+    assert_eq!(opacity(&p, &config), 1.);
+    for _ in 0..90 {
+        p.run([]);
+    }
+    assert_eq!(opacity(&p, &config), 1.);
+    p.run([InputEvent::Leave]);
+    for _ in 0..90 {
+        p.run([]);
+    }
+    assert_eq!(opacity(&p, &config), 0.);
+    p.recording.playback.playing = false;
+    assert_eq!(opacity(&p, &config), 1.);
+}
+
+#[test]
+fn touch_and_slow_motion_keep_the_transport_available() {
+    let (mut p, _) = Pointer::pitch();
+    let config = ViewerConfig::of_players(vec![]);
+    p.recording.playback.playing = true;
+    p.recording.playback.speed = 0.5;
+    for _ in 0..90 {
+        p.run([]);
+    }
+    assert_eq!(p.controls.opacity(&config, &p.recording), 1.);
+    p.recording.playback.speed = 1.;
+    p.run(
+        [FingerPhase::Started, FingerPhase::Ended].map(|phase| InputEvent::Touch {
+            id: 1,
+            x: 120.,
+            y: 120.,
+            phase,
+        }),
+    );
+    for _ in 0..90 {
+        p.run([]);
+    }
+    assert_eq!(p.controls.opacity(&config, &p.recording), 1.);
+}
+
+#[test]
 fn a_pointer_resting_on_a_control_hovers_it_and_leaving_lets_go() {
     let mut pointer = Pointer::new();
     assert_eq!(

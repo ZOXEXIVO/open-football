@@ -10,7 +10,7 @@ use crate::league::LeagueResult;
 use crate::league::result::DeferredGlobalOps;
 use crate::league::result::data_access::LeagueProcessAccess;
 use crate::r#match::MatchResult;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use crate::world::SimulatorData;
 use crate::{ClubResult, SimulationResult};
 
@@ -96,7 +96,7 @@ impl CountryResult {
         // `Country::last_snapshotted_season_year`), so a year that
         // failed the `new_season_started` check is recovered the next
         // time any league does flip the gate.
-        let stage = PerformanceProfiler::stage_scope("drain_season_turn", 2);
+        let stage = SimulationProfiler::stage_scope("Start new season", 2);
         if any_new_season {
             // Career-history snapshot was hoisted out of this serial
             // drain into a parallel season-start pass in the simulator
@@ -109,18 +109,14 @@ impl CountryResult {
             // Retirement already runs inside process_end_of_period above,
             // via Self::process_player_retirements when the season ends.
 
-            // Apply per-country squad-registration rules — foreign-player
-            // limits drop the weakest non-domestic surplus, and the
-            // omitted players receive the SquadRegistrationOmitted
-            // happiness event. Runs once on the season-start tick so
-            // the registration is stable for the rest of the campaign.
+            // The local turnover admits a new list for the upcoming campaign.
             data.enforce_squad_registration(self.country_id, current_date);
         }
 
         drop(stage);
 
         // Regular loan return check for non-season-end days
-        let stage = PerformanceProfiler::stage_scope("drain_loans", 2);
+        let stage = SimulationProfiler::stage_scope("Process loan returns", 2);
         if !any_new_season {
             if loan_checks.includes(country_id) {
                 Self::process_loan_returns(data, country_id, current_date);
@@ -146,7 +142,7 @@ impl CountryResult {
         // mutate `data.free_agents`, execute deferred transfers,
         // kickoff foreign negotiations.
         self.deferred_transfer_ops.map(|ops| {
-            PerformanceProfiler::stage("drain_transfer_ops", 2, || {
+            SimulationProfiler::stage("Apply deferred transfers", 2, || {
                 TransferTick::apply_deferred_transfer_ops(data, ops, current_date)
             })
         })

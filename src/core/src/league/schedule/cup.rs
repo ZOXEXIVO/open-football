@@ -11,16 +11,63 @@
 //! `tie_winner` just reads `outcome()`.
 
 use crate::InternationalCalendar;
+use crate::competitions::rules::CupDraw;
 use crate::league::{ScheduleItem, ScheduleTour};
-use crate::r#match::MatchResultOutcome;
+use crate::r#match::MatchTie;
 use chrono::{Datelike, Duration, NaiveDate, Weekday};
-use rustc_hash::FxHashSet;
+use rand::rngs::SmallRng;
+use rand::seq::SliceRandom;
+use rand::{RngExt, SeedableRng};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Seeded single-leg knockout bracket arithmetic: round shape, pairings
 /// and byes, and the penalty-aware progress of the field.
 pub struct CupBracket;
 
 impl CupBracket {
+    /// The field is in original seeding order. Opening and regional draws
+    /// use a canonical entrant set, independent of reputation or input order.
+    pub fn draw(
+        policy: CupDraw,
+        seed: u64,
+        field: &[u32],
+        regions: &FxHashMap<u32, u32>,
+    ) -> (Vec<(u32, u32)>, Vec<u32>) {
+        let mut balls = field.to_vec();
+        let mut random = SmallRng::seed_from_u64(seed);
+        let (ties, byes) = Self::round_shape(balls.len());
+        let mut pairs = Vec::with_capacity(ties);
+        if policy == CupDraw::Seeded {
+            let mut challengers = balls.split_off(byes + ties);
+            challengers.shuffle(&mut random);
+            pairs.extend(balls.drain(byes..).zip(challengers));
+        } else {
+            balls.sort_unstable();
+            balls.shuffle(&mut random);
+            for _ in 0..ties {
+                let a = balls.pop().expect("two entrants per tie");
+                // Draw inside the home region while a local opponent
+                // remains. Unpaired regional survivors enter the common pot.
+                let b = if policy == CupDraw::Regional {
+                    balls
+                        .iter()
+                        .rposition(|id| regions.get(id) == regions.get(&a))
+                } else {
+                    None
+                };
+                let b = balls.swap_remove(b.unwrap_or(balls.len() - 1));
+                pairs.push((a, b));
+            }
+        }
+        let mut venue = SmallRng::seed_from_u64(seed ^ 0x5645_4e55_4500);
+        for pair in &mut pairs {
+            if venue.random::<bool>() {
+                *pair = (pair.1, pair.0);
+            }
+        }
+        (pairs, balls)
+    }
+
     /// Largest power of two `<= n`. Returns 0 for `n == 0`.
     fn largest_pow2_le(n: usize) -> usize {
         if n == 0 {
@@ -93,13 +140,13 @@ impl CupBracket {
     /// `None` if the tie has not been played.
     pub fn tie_winner(item: &ScheduleItem) -> Option<u32> {
         let score = item.result.as_ref()?;
-        Some(match score.outcome() {
-            MatchResultOutcome::HomeWin => item.home_team_id,
-            MatchResultOutcome::AwayWin => item.away_team_id,
-            // A knockout tie can't truly end level (penalties decide); the
-            // home side is an arbitrary but deterministic guard.
-            MatchResultOutcome::Draw => item.home_team_id,
-        })
+        let sides = (item.home_team_id, item.away_team_id);
+        if ![sides, (sides.1, sides.0)]
+            .contains(&(score.home_team.team_id, score.away_team.team_id))
+        {
+            return None;
+        }
+        MatchTie::Single { extra_time: true }.winner(score)
     }
 
     /// Teams still alive after `tours`, given the full set that entered round
@@ -114,8 +161,13 @@ impl CupBracket {
                 FxHashSet::with_capacity_and_hasher(tour.items.len() * 2, Default::default());
             let mut winners: Vec<u32> = Vec::with_capacity(tour.items.len());
             for item in &tour.items {
-                played.insert(item.home_team_id);
-                played.insert(item.away_team_id);
+                if !entering.contains(&item.home_team_id)
+                    || !entering.contains(&item.away_team_id)
+                    || !played.insert(item.home_team_id)
+                    || !played.insert(item.away_team_id)
+                {
+                    return None;
+                }
                 winners.push(Self::tie_winner(item)?);
             }
             let byes = entering.into_iter().filter(|t| !played.contains(t));
@@ -208,6 +260,50 @@ mod tests {
 
     fn tour(num: u8, items: Vec<ScheduleItem>) -> ScheduleTour {
         ScheduleTour { num, items }
+    }
+
+    #[test]
+    fn open_draws_replay_with_five_byes_and_independent_hosts() {
+        let field = (1..=11).collect::<Vec<_>>();
+        let reversed = field.iter().copied().rev().collect::<Vec<_>>();
+        let regions = FxHashMap::default();
+        let draw = CupBracket::draw(CupDraw::Open, 27, &field, &regions);
+        assert_eq!(
+            draw,
+            CupBracket::draw(CupDraw::Open, 27, &reversed, &regions)
+        );
+        assert_eq!((draw.0.len(), draw.1.len()), (3, 5));
+        let mut entrants = draw.1;
+        for (a, b) in draw.0 {
+            entrants.extend([a, b]);
+        }
+        entrants.sort();
+        assert_eq!(entrants, field);
+        assert!((0..256).any(|s| {
+            CupBracket::draw(CupDraw::Open, s, &field, &regions)
+                .0
+                .iter()
+                .any(|&(a, b)| [a, b].contains(&1) && [a, b].contains(&2))
+        }));
+        let (pairs, byes) = CupBracket::draw(CupDraw::Seeded, 27, &field, &regions);
+        assert_eq!(byes, [1, 2, 3, 4, 5]);
+        assert!(pairs.iter().all(|&(a, b)| (a > 8) != (b > 8)));
+        assert!((0..12).any(|s| {
+            CupBracket::draw(CupDraw::Seeded, s, &field, &regions)
+                .0
+                .iter()
+                .any(|&(a, b)| a > b)
+        }));
+    }
+
+    #[test]
+    fn regional_draw_keeps_local_pairs_and_a_level_score_stays_open() {
+        let regions = (1..=8).map(|id| (id, id % 2)).collect();
+        let (ties, byes) =
+            CupBracket::draw(CupDraw::Regional, 42, &[1, 2, 3, 4, 5, 6, 7, 8], &regions);
+        assert!(ties.iter().all(|(a, b)| regions[a] == regions[b]));
+        assert!(byes.is_empty());
+        assert_eq!(CupBracket::tie_winner(&played(8, 7, 1, 1, 0, 0)), None);
     }
 
     #[test]

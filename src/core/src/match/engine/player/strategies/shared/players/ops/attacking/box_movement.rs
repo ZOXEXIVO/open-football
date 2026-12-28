@@ -422,9 +422,7 @@ impl BoxMovement {
         if (aim.x - half) * side.forward_dir_x() <= 0.0 {
             return aim;
         }
-        let opponents = ctx.players().opponents();
-        if let Some(line) = OffsideLine::for_run(opponents.all().map(|o| o.position.x), side, half)
-        {
+        if let Some(line) = ctx.player().passing().offside_line(side) {
             // Leave a step for the final stride and steering tolerance.
             let shoulder = line - 5.0 * side.forward_dir_x();
             aim.x = OffsideLine::onside_x(

@@ -1,3 +1,4 @@
+use super::annual::AnnualPerformance;
 use crate::continent::ContinentResult;
 use crate::utils::DateUtils;
 use crate::world::SimulatorData;
@@ -5,8 +6,8 @@ use crate::{
     AwardReputationInput, AwardReputationKind, HappinessEventType, RecognitionEventContext,
     RecognitionEventKind,
 };
+use chrono::Datelike;
 use rayon::prelude::*;
-use std::cmp::Ordering;
 
 /// World player-of-year. Runs once on year-end. Pools each continent's
 /// ranking, picks the global top 3 (nominees) and the global #1
@@ -17,7 +18,8 @@ pub(crate) struct WorldPlayerOfYearTick;
 impl WorldPlayerOfYearTick {
     pub(crate) fn run(data: &mut SimulatorData) {
         let today = data.date.date();
-        if !DateUtils::is_year_end(today) {
+        let key = (today.year() as u16, None);
+        if !DateUtils::is_year_end(today) || data.annual_awards.contains_key(&key) {
             return;
         }
 
@@ -26,13 +28,20 @@ impl WorldPlayerOfYearTick {
             .par_iter()
             .flat_map_iter(|c| ContinentResult::rank_continent(c, today))
             .collect();
-        combined.sort_by(|a, b| {
-            b.1.partial_cmp(&a.1)
-                .unwrap_or(Ordering::Equal)
-                .then(a.0.cmp(&b.0))
-        });
-
+        combined.extend(
+            data.free_agents
+                .iter()
+                .filter_map(|p| AnnualPerformance::candidate(p, today)),
+        );
+        combined.extend(
+            data.external_registrations
+                .players
+                .values()
+                .filter_map(|p| AnnualPerformance::candidate(&p.player, today)),
+        );
+        let combined = AnnualPerformance::ranked(combined);
         let top_three: Vec<u32> = combined.iter().take(3).map(|(id, _)| *id).collect();
+        data.annual_awards.insert(key, top_three.clone());
         let winner = combined.first().map(|(id, _)| *id);
 
         let runner_up_id = combined.get(1).map(|(id, _)| *id);

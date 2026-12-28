@@ -13,9 +13,24 @@
 mod function_structure;
 
 use function_structure::FunctionStructureCheck;
+use std::env;
 use std::path::Path;
 
 fn main() {
+    // Cargo reports PROFILE=release for all release-derived profiles.
+    // Both Cargo layouts put build script output below <profile>/build.
+    // The package name and hash can occupy one or two directories.
+    println!("cargo:rustc-check-cfg=cfg(profile_match)");
+    let out = env::var_os("OUT_DIR").unwrap();
+    let profile = Path::new(&out)
+        .ancestors()
+        .find(|path| path.file_name().is_some_and(|name| name == "build"))
+        .and_then(Path::parent)
+        .and_then(Path::file_name);
+    if profile.is_some_and(|name| name == "profile_match") {
+        println!("cargo:rustc-cfg=profile_match");
+    }
+
     let mut check = FunctionStructureCheck::workspace();
     check.run();
 

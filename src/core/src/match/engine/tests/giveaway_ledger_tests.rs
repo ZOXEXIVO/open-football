@@ -129,6 +129,11 @@ fn a_misplaced_pass_collected_loose_is_an_error() {
     // Arriving 4 m off its ideal point.
     field.ball.pending_pass_error = 32.0;
     PlayerEventDispatcher::resolve_pending_pass_on_control(STRIKER, &mut field, &context);
+    #[cfg(feature = "match-logs")]
+    {
+        PlayerEventDispatcher::resolve_pending_pass_on_control(STRIKER, &mut field, &context);
+        assert_eq!(field.ball.delivery_tally.misplaced, 1);
+    }
 
     shot_by(STRIKER, &mut field, &mut context);
 
@@ -142,6 +147,8 @@ fn a_pass_read_and_cut_out_is_not_an_error() {
     // Going where it was meant to, a foot off.
     field.ball.pending_pass_error = 8.0;
     PlayerEventDispatcher::resolve_pending_pass_on_control(STRIKER, &mut field, &context);
+    #[cfg(feature = "match-logs")]
+    assert_eq!(field.ball.delivery_tally.misplaced, 0);
 
     shot_by(STRIKER, &mut field, &mut context);
 

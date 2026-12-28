@@ -98,11 +98,14 @@ impl CaptainMediation {
     /// 60% strength. Returns a neutral instance when neither path
     /// produces a leader.
     pub fn for_squad(players: &PlayerCollection) -> Self {
-        let formal_captain = players.iter().filter(|p| !p.is_on_loan()).max_by_key(|p| {
-            let leadership = p.skills.mental.leadership;
-            let prof = p.attributes.professionalism;
-            ((leadership * 2.0 + prof) * 10.0) as i64
-        });
+        let formal_captain = players
+            .iter()
+            .filter(|p| !p.statuses.is_on_international_duty())
+            .max_by_key(|p| {
+                let leadership = p.skills.mental.leadership;
+                let prof = p.attributes.professionalism;
+                ((leadership * 2.0 + prof) * 10.0) as i64
+            });
         let Some(captain) = formal_captain else {
             return Self {
                 leader_support: 0.0,
@@ -123,7 +126,9 @@ impl CaptainMediation {
     /// supplied id isn't on the active roster.
     pub fn for_captain(players: &PlayerCollection, captain_id: Option<u32>) -> Self {
         if let Some(id) = captain_id
-            && let Some(captain) = players.iter().find(|p| p.id == id && !p.is_on_loan())
+            && let Some(captain) = players
+                .iter()
+                .find(|p| p.id == id && !p.statuses.is_on_international_duty())
         {
             return Self {
                 leader_support: Self::compute_leader_support(captain),
@@ -500,7 +505,7 @@ impl TeamSocialSnapshot {
 
     /// Single source of truth for "who is socially present at this club
     /// this week". Excluded:
-    ///   * players out on loan (they're not in this dressing room),
+    ///   * players away on international duty or at another club,
     ///   * long-term unavailable (injury > 90 days — they're physically
     ///     out of the building, so their per-pair relations are stale).
     ///
@@ -511,7 +516,9 @@ impl TeamSocialSnapshot {
         team.players
             .players
             .iter()
-            .filter(|p| !p.is_on_loan())
+            .filter(|p| {
+                !p.is_loaned_out_from(team.club_id) && !p.statuses.is_on_international_duty()
+            })
             .filter(|p| {
                 !(p.player_attributes.is_injured && p.player_attributes.injury_days_remaining > 90)
             })
@@ -1764,7 +1771,13 @@ mod tests {
         );
 
         // Flag player 1 out on loan; pair walk should skip the pair.
-        players[0].contract_loan = Some(PlayerClubContract::new(5_000, date + Duration::days(180)));
+        players[0].contract_loan = Some(PlayerClubContract::new_loan(
+            5_000,
+            date + Duration::days(180),
+            hostile_team.club_id,
+            hostile_team.id,
+            100,
+        ));
         let loaned_team = SnapshotFixture::build_team(players);
         let snap = TeamSocialSnapshot::build(&loaned_team, date);
 

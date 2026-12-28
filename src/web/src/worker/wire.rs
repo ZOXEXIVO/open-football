@@ -17,6 +17,8 @@ use core::club::staff::{
     BenchAssessment, CoachMatchSnapshot, CoachMemoryStore, CoachProfile, CoachStrategy,
     PlayerMatchIntent,
 };
+use core::r#match::engine::officiating::restart_plan::RestartPlan;
+use core::r#match::engine::player::PartnerHistory;
 use core::r#match::{
     CoachCard, FixtureContext, Match, MatchPlayer, MatchSquad, OmittedPlayer, PlayerSide,
     SelectionReading,
@@ -142,6 +144,8 @@ pub struct PlayerWire {
     pub role_levels: RoleLevels,
     pub buy_in: f32,
     pub started_with: Option<Vec<u32>>,
+    pub partners: Vec<PartnerHistory>,
+    pub restarts: RestartPlan,
     pub use_extended_state_logging: bool,
 }
 
@@ -193,6 +197,8 @@ impl PlayerWire {
             role_levels: p.role_levels,
             buy_in: p.buy_in,
             started_with: p.started_with.clone(),
+            partners: p.partners.clone(),
+            restarts: p.restarts,
             use_extended_state_logging: p.use_extended_state_logging,
         }
     }
@@ -220,6 +226,8 @@ impl PlayerWire {
             role_levels,
             buy_in,
             started_with,
+            partners,
+            restarts,
             use_extended_state_logging,
         } = self;
         let mut player = MatchPlayer::from_inputs(
@@ -246,6 +254,8 @@ impl PlayerWire {
         );
         player.bench_assessment = bench_assessment;
         player.started_with = started_with;
+        player.partners = partners;
+        player.restarts = restarts;
         player
     }
 }
@@ -529,6 +539,8 @@ mod tests {
         home.familiarity = Some(FormationFamiliarity::settled(MatchTacticType::T433));
         home.main_squad[3].buy_in = 0.83;
         home.main_squad[4].started_with = Some(vec![7, 9]);
+        home.main_squad[4].restarts.attack = 3;
+        RestartPlan::rank(&mut home.main_squad, &mut home.substitutes);
         let back = across_the_wire(&home);
         assert_eq!(back.familiarity, home.familiarity);
         for (sent, came) in home
@@ -540,6 +552,7 @@ mod tests {
             assert_eq!(came.role_levels, sent.role_levels);
             assert_eq!(came.buy_in.to_bits(), sent.buy_in.to_bits());
             assert_eq!(came.started_with, sent.started_with);
+            assert_eq!(came.restarts, sent.restarts);
         }
     }
 
@@ -591,7 +604,7 @@ mod tests {
         );
         let config = MatchEngineConfig {
             today: seen.date,
-            ..MatchEngineConfig::seeded(0x5EED_0003)
+            ..MatchEngineConfig::seeded(0x5EED_0005)
         };
         let retry = FootballEngine::<840, 545>::play_with_config(
             home.clone(),
@@ -617,5 +630,57 @@ mod tests {
         }
         assert_eq!(outcome(&local), outcome(&remote));
         assert_eq!(outcome(&local), outcome(&retry));
+    }
+    #[test]
+    fn seeded_return_leg_round_trip_keeps_the_decision_and_stints() {
+        use crate::worker::protocol::{MatchEnvelope, MatchOutcome};
+        use chrono::NaiveDate;
+        use core::r#match::{CompetitionKind, MatchRules, MatchTie};
+        let mut fixture = FixtureContext::new(
+            "return",
+            NaiveDate::from_ymd_opt(2026, 3, 17).unwrap(),
+            CompetitionKind::Continental,
+            true,
+        )
+        .with_tie(MatchTie::ReturnLeg {
+            first_home: 2,
+            first_away: 1,
+            goals: (1, 0),
+            extra_time: false,
+        });
+        fixture.execution_seed = Some(0x5EED_0003);
+        fixture.rules = Some(MatchRules::classic());
+        let game = Match::make(
+            "return".into(),
+            777,
+            "cup",
+            squad(1, None),
+            squad(2, None),
+            fixture,
+        );
+        let wire = MatchEnvelope::League(LeagueMatchWire::from_match(&game));
+        let MatchEnvelope::League(remote) = Frame::decode(&Frame::encode(&wire).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        let local = game.clone().play().details.unwrap();
+        let reply = MatchOutcome::League {
+            result: remote.into_match().play(),
+        };
+        let MatchOutcome::League { result } =
+            Frame::decode(&Frame::encode(&reply).unwrap()).unwrap()
+        else {
+            panic!()
+        };
+        for raw in [result.details.unwrap(), game.play().details.unwrap()] {
+            assert_eq!(raw.fixture, Some(fixture));
+            assert_eq!(outcome(&raw), outcome(&local));
+            assert_eq!(raw.participation, local.participation);
+            assert!(!raw.participation.stints.is_empty());
+            assert_eq!(raw.penalty_shootout, local.penalty_shootout);
+            assert_eq!(raw.aggregate(), local.aggregate());
+            assert_eq!(raw.advancing_team(), local.advancing_team());
+            assert!(raw.advancing_team().is_some());
+        }
     }
 }

@@ -1,5 +1,13 @@
 # Goal netting
 
+## Rectangular goals
+
+On 28 December 2026 we replayed a fresh match with both rear corners raised from 1.15 m to crossbar height (2.44 m). The goal remains 1.9 m deep. The side edges stay level while the cords sag slightly between the supports.
+
+Open `artifacts/wasm-broadcast-c88b41b8/goal-net.html` locally to compare the same finish from two angles, before contact and through recoil. The stills pair `6e27e77b` and `391d01ef` with the same player animation. The seven-second TV clip uses `107fc21f`, the build verified against the web host. The captures and recordings are ignored by Git.
+
+In Chrome at 60 frames per second, the shot at 1080370 ms moved the back, sides and roof. The first mesh update arrived on frame 208 of the clip starting at 1077000 ms. The last arrived on frame 293. A separate shot at 859710 ms crossed outside the post and curved behind it. Checking the crossing point reduced net position uploads on that miss from 21 to zero.
+
 ## Connected net
 
 On 21 December 2026 the [staged viewer](README.md) at release `97479019` was compared with the stronger ripple in `c75b091b`. Open `artifacts/improve-wasm-goal-netting/motion.html` locally for synchronized playback of three stadium angles and seven match clips. The ten-second video in `connected/whole-net.mp4` under that directory shows two angles at one-third speed. The captures and builds are local and ignored by Git.

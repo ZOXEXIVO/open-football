@@ -5,7 +5,7 @@ use crate::country::result::transfers::DeferredTransferOps;
 use crate::league::result::{DeferredGlobalOps, LeaguePendingState};
 use crate::league::{League, LeagueResult};
 use crate::r#match::MatchResult;
-use crate::utils::PerformanceProfiler;
+use crate::utils::SimulationProfiler;
 use chrono::NaiveDate;
 use rayon::iter::{IntoParallelIterator, ParallelExtend, ParallelIterator};
 use rustc_hash::FxHashMap;
@@ -39,7 +39,7 @@ impl CountryMatchdayResults {
             immediate_results,
         } = pending;
         let mut league_results = immediate_results;
-        let stage = PerformanceProfiler::stage_scope("country_league_results", 2)
+        let stage = SimulationProfiler::stage_scope("Apply league results", 2)
             .labelled(|| country.name.clone());
 
         Self::route_leagues(

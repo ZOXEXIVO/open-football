@@ -422,18 +422,10 @@ impl CrossModel {
     /// is, how deep it lands and how much of it is the keeper's.
     pub fn pick_rated(ctx: &StateProcessingContext<'_>) -> Option<(CrossDecision, f32)> {
         let pick = CrossPick::read(ctx);
-        let line = ctx.player.side.and_then(|side| {
-            if ctx
-                .tick_context
-                .ball
-                .pass_origin_restart
-                .is_offside_exempt()
-            {
-                return None;
-            }
-            OffsideLine::second_last(ctx.players().opponents().all().map(|o| o.position.x), side)
-                .map(|x| (side, x))
-        });
+        let line = ctx
+            .player
+            .side
+            .and_then(|side| ctx.player().passing().offside_line(side).map(|x| (side, x)));
 
         let mut best: Option<(CrossDecision, f32)> = None;
         for teammate in ctx.players().teammates().all() {

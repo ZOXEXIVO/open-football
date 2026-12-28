@@ -17,6 +17,7 @@ use crate::club::player::events::types::PlayingSquad;
 use crate::club::player::events::{LoanCompletion, TransferCompletion};
 use crate::club::player::language::Language;
 use crate::club::player::model::player::SellOnObligation;
+use crate::club::player::model::registration::EmploymentRules;
 use crate::club::staff::SeparationCause;
 use crate::club::staff::mind::StaffSubMind;
 use crate::club::tick::{DepartedPlayer, DepartureKind};
@@ -129,6 +130,9 @@ impl TransferExecution {
         youth: Option<u32>,
         date: NaiveDate,
     ) {
+        if let Some(list) = club.domestic_squad.as_ref() {
+            list.record_arrival(&mut player, date);
+        }
         if !player.is_on_loan()
             && let Some(plan) = &mut player.plan
         {
@@ -926,6 +930,17 @@ impl TransferExecutor {
         transfer: &DeferredTransfer,
         date: NaiveDate,
     ) -> bool {
+        let Some(player) = data.player(transfer.player_id) else {
+            return false;
+        };
+        let Some(country) = data.country(transfer.buying_country_id) else {
+            return false;
+        };
+        if player.pending_pre_contract().is_some()
+            || !Self::valid_terms(player, transfer, country, date)
+        {
+            return false;
+        }
         let moved = Self::complete_permanent(data, Registration::arrival(transfer), date);
         if moved {
             Self::review_single_arrival(data, transfer, date);
@@ -1217,6 +1232,13 @@ impl TransferExecutor {
         else {
             return false;
         };
+        if buyer
+            .finance
+            .registration_embargo
+            .is_some_and(|(start, end)| start <= date && date < end)
+        {
+            return false;
+        }
         let player = data
             .country(transfer.selling_country_id)
             .and_then(|country| {
@@ -1231,6 +1253,21 @@ impl TransferExecutor {
                     .find_map(|team| team.players.find(transfer.player_id))
             });
         let Some(player) = player else { return false };
+        if !Self::valid_terms(player, transfer, country, date) {
+            return false;
+        }
+        if let Some(agreement) = player.pending_pre_contract() {
+            return !transfer.is_loan
+                && transfer.fee == 0.0
+                && player.contract.is_none()
+                && agreement.to_country_id == country.id
+                && agreement.to_club_id == buyer.id
+                && buyer.teams.main().is_some()
+                && transfer.personal_terms.as_ref().is_some_and(|t| {
+                    t.contract_years == Some(agreement.contract_years)
+                        && t.annual_wage == Some(agreement.annual_wage)
+                });
+        }
         // A sale with an immediate loan back leaves the player on the
         // seller's roster. Another market may already have cleared a
         // medical with that club, which can no longer sell him. An actual
@@ -1255,6 +1292,30 @@ impl TransferExecutor {
                 || !SquadRegistrationLimits::new(country.id, &country.regulations)
                     .count(buyer)
                     .would_block(player.country_id))
+    }
+
+    pub(crate) fn valid_terms(
+        player: &Player,
+        transfer: &DeferredTransfer,
+        country: &Country,
+        day: NaiveDate,
+    ) -> bool {
+        if !player.cleared_to_register(
+            Some(transfer.selling_country_id),
+            country.id,
+            transfer.buying_club_id,
+            day,
+        ) {
+            return false;
+        }
+        if transfer.is_loan {
+            return true;
+        }
+        let terms = transfer.personal_terms.as_ref();
+        let signing = player.pending_pre_contract().map_or(day, |a| a.agreed_on);
+        let years = terms.and_then(|t| t.contract_years).unwrap_or(3);
+        let rules = EmploymentRules::for_code(&country.code);
+        rules.permits(player.registration_age(signing), years)
     }
 
     /// The permanent move itself, once whoever stated it has applied its own
@@ -1364,9 +1425,27 @@ impl TransferExecutor {
             date,
         );
         if let Some(seller) = data.club_mut(selling_club_id) {
-            seller
+            // The unconditional balance is a receivable. Its later cash
+            // settlement does not create another sale.
+            seller.finance.balance.income += (transfer.fee - upfront).max(0.0).round() as i64;
+            seller.finance.record_player_sale(
+                player_id,
+                date,
+                upfront.round() as i64,
+                signing_bonus,
+            );
+            if let Some(credit) = seller
                 .finance
-                .record_player_sale(player_id, date, upfront as i64, signing_bonus);
+                .registrations
+                .purchases
+                .iter_mut()
+                .rev()
+                .find(|r| r.player == player_id)
+                .and_then(|r| r.disposal.as_mut())
+                .filter(|d| d.date == date)
+            {
+                credit.proceeds = transfer.fee.round() as i64;
+            }
         }
         Self::settle_cross_country_clauses(
             data,
@@ -1451,6 +1530,8 @@ impl TransferExecutor {
             registration.squad,
         );
 
+        player.playing_record.employment = EmploymentRules::for_code(&buying_country.code);
+        player.record_registration(transfer.buying_club_id, buying_country.id, date);
         Self::install_at_buyer(
             buying_country,
             buying_club_index,
@@ -1527,20 +1608,20 @@ impl TransferExecutor {
                 || owner.transfer_plan.loan_out_candidates.iter().any(|c| {
                     c.player_id == player_id && c.reason == LoanOutReason::DevelopmentPathway
                 });
-        // The parent can lose control between the agreement and delivery.
-        // Extending a live contract cannot recreate one the player has left.
-        let contract = owner
+        // Agreements and settlement both require independently signed coverage.
+        let player = owner
             .teams
             .iter()
-            .find_map(|team| team.players.find(player_id))
-            .and_then(|p| p.contract.as_ref());
-        if contract.is_none_or(|c| c.expiration <= date) {
+            .find_map(|team| team.players.find(player_id));
+        if player.is_none_or(|p| !p.parent_covers_loan(date, term.end)) {
             Self::record_loan_obstacle(transfer, date, LoanCheck::ParentRightsLost);
             return false;
         }
         if development
             && !transfer.loan_future_fee.is_some_and(|(_, binding)| binding)
-            && contract.is_some_and(|c| c.expiration <= term.end + Duration::days(90))
+            && player
+                .and_then(|p| p.contract.as_ref())
+                .is_some_and(|c| c.expiration <= term.end + Duration::days(90))
         {
             return false;
         }
@@ -1767,6 +1848,9 @@ impl TransferExecutor {
         {
             for team in &mut selling_club.teams.teams {
                 for teammate in team.players.iter_mut() {
+                    if teammate.mentor_left(info.id, date, info.country_id) {
+                        continue;
+                    }
                     let bond = match teammate.relations.get_player(info.id) {
                         Some(rel) => rel.friendship,
                         None => continue,
@@ -1815,14 +1899,17 @@ impl TransferExecutor {
         // Over the years the MANDATE says, so the club's books and the
         // book value under its own asking price are the same number
         // read from two places.
-        buying_club.finance.register_obligated_purchase(
+        buying_club.finance.buy_registration(
+            transfer.player_id,
+            date,
+            transfer.fee,
             upfront,
             transfer
                 .mandate
                 .map(|m| m.amortisation_years)
                 .unwrap_or(SigningMandate::DEFAULT_AMORTISATION_YEARS),
         );
-        buying_club.transfer_plan.spent += upfront;
+        buying_club.transfer_plan.spent += transfer.fee;
         let agent = transfer
             .personal_terms
             .as_ref()
@@ -1902,9 +1989,7 @@ impl TransferExecutor {
         }
     }
 
-    /// Write the loan onto the player: the parent contract is extended only
-    /// once the destination has resolved, so a collapsed placement never
-    /// leaves extra contract years behind.
+    /// Register the borrowing spell without changing parent terms.
     #[allow(clippy::too_many_arguments)]
     fn complete_loan_move(
         buying_country: &Country,
@@ -1920,10 +2005,6 @@ impl TransferExecutor {
         history_source_info: Option<TeamInfo>,
     ) {
         let transfer = registration.transfer;
-        // Extend the parent contract only once the destination has resolved —
-        // a collapsed placement must not leave extra contract years behind.
-        player.ensure_contract_covers_loan_end(term.end);
-
         let to_info = ExecutionLookup::buying_club_info(buying_country, buying_club_id);
 
         let to = to_info.unwrap_or_else(ExecutionLookup::empty_team_info);
@@ -1967,6 +2048,7 @@ impl TransferExecutor {
             },
             registration.squad,
         );
+        player.record_registration(buying_club_id, buying_country.id, date);
         if let Some(pitch) = transfer
             .personal_terms
             .as_ref()
@@ -2246,6 +2328,7 @@ impl TransferClauseScheduler {
         );
 
         let first = market.pending_clauses.len();
+        let mut remaining = transfer.fee.max(0.0);
         for clause in &transfer.offer_clauses {
             match clause {
                 TransferClause::Installments(amount, years) => {
@@ -2259,10 +2342,14 @@ impl TransferClauseScheduler {
                     {
                         continue;
                     }
-                    let deferred = amount.amount.max(0.0);
-                    if deferred <= 0.0 || *years == 0 {
+                    if *years == 0 {
                         continue;
                     }
+                    // Agree with the buyer's rounded fee less rounded cash
+                    // today, including split clauses and over-sized offers.
+                    let after = (remaining - amount.amount.max(0.0)).max(0.0);
+                    let deferred = remaining.round() - after.round();
+                    remaining = after;
                     market.schedule_installments(buyer, seller, player, deferred, *years, date);
                 }
                 TransferClause::AppearanceFee(amount, target) => {
@@ -2625,7 +2712,7 @@ mod country_pair_execution_tests {
             PlayerBuilder::new()
                 .id(id)
                 .full_name(FullName::new("Test".to_string(), format!("P{id}")))
-                .birth_date(Self::d(2005, 1, 1))
+                .birth_date(Self::d(2001, 1, 1))
                 .contract(Some(PlayerClubContract::new(100_000, Self::d(2030, 6, 30))))
                 .country_id(country_id)
                 .attributes(PersonAttributes::default())
@@ -4961,6 +5048,24 @@ mod history {
                 }
                 let player = data.player_mut(500).unwrap();
                 player.birth_date = LoanHistoryFixtures::d(if agreed { 2009 } else { 2007 }, 1, 1);
+                if agreed && foreign {
+                    use crate::competitions::AssociationId;
+                    use crate::competitions::rules::ClearanceRecord;
+                    player.record_registration(100, 2, date);
+                    assert!(!player.cleared_to_register(Some(2), 1, 200, date));
+                    assert!(!TransferExecutor::one(&mut data, &transfer, date));
+                    assert!(data.club(100).unwrap().teams.contains_player(500));
+                    let player = data.player_mut(500).unwrap();
+                    player.playing_record.approvals.push(ClearanceRecord {
+                        player_id: 500,
+                        club_id: 200,
+                        association: AssociationId::Domestic(1),
+                        approved_on: date,
+                        through: date,
+                        source: "approved move".into(),
+                    });
+                }
+                let player = data.player_mut(500).unwrap();
                 player.positions.positions[0].position = PlayerPositionType::MidfielderRight;
                 player.statistics = Default::default();
                 player.player_attributes.condition = 10_000;

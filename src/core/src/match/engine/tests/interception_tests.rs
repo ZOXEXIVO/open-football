@@ -23,16 +23,22 @@ use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::contest::pass_block::{
     BlockGeometry, PassBlock, PassBlockCommit, StrikeLine,
 };
-use crate::r#match::engine::ball::ball::{FlightProtection, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE};
+use crate::r#match::engine::ball::ball::{
+    FlightProtection, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE, PlayerReach,
+};
 use crate::r#match::engine::flow::rng::MatchRng;
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::{Event, EventCollection};
+use crate::r#match::midfielders::states::{MidfielderRunningState, MidfielderState};
+use crate::r#match::player::events::{PassingEventContext, PlayerEvent, PlayerEventDispatcher};
+use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::passing::{CrossModel, CrossType, PassEvaluator};
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
+use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::{
     Ball, GameTickContext, MatchContext, MatchField, MatchPlayer, MatchPlayerCollection,
-    MatchPlayerLite, PassOriginRestart, PlayerSide, StateChangeResult, StateProcessingContext,
-    StateProcessingHandler, StateProcessor,
+    MatchPlayerLite, PassOriginRestart, PlayerSide, ResultMatchPositionData, StateChangeResult,
+    StateProcessingContext, StateProcessingHandler, StateProcessor,
 };
 use nalgebra::Vector3;
 use std::cell::Cell;
@@ -113,10 +119,171 @@ fn slot_of(field: &MatchField, id: u32) -> u64 {
     1u64 << field.players.iter().position(|p| p.id == id).unwrap()
 }
 
-/// The roll is made where the ball is LEVEL with him, not at the far edge
-/// of his reach. The old latch fired the moment anybody came within 5.5u,
-/// which for a man in the lane is 5.5u short of him — proximity 0.3 — and
-/// that was the pass's only roll.
+#[test]
+fn a_first_time_pass_into_the_box_can_be_cut_out() {
+    let (mut field, mut context) = flight(0.65, 80, |_| {});
+    field.ball.kickoff_taker = None;
+    field.ball.current_owner = None;
+    field.ball.previous_owner = Some(104);
+    field.ball.pass_target_player_id = Some(PASSER);
+    field.ball.position = Vector3::new(688., 272., 0.);
+    field.get_player_mut(PASSER).unwrap().position = field.ball.position;
+    let target = Vector3::new(765., 272., 0.);
+    field.get_player_mut(RECEIVER).unwrap().position = target;
+    context.rng = MatchRng::from_seed(15);
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::PassTo(PassingEventContext {
+            from_player_id: PASSER,
+            to_player_id: RECEIVER,
+            pass_target: target,
+            pass_force: 1.,
+            reason: "first_time",
+            cross_type: None,
+            target_is_space: false,
+        }),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    assert_eq!(field.ball.pass_target_player_id, Some(RECEIVER));
+    assert_eq!(field.ball.previous_owner, Some(PASSER));
+    // At the crossing, a defender is standing squarely in the pass.
+    field.ball.position = Vector3::new(740., 272., 0.);
+    field.ball.current_tick_cached = field.ball.last_release_tick + 70;
+    field.get_player_mut(DEFENDER).unwrap().position = field.ball.position;
+    field
+        .ball
+        .try_intercept(&context, &field.players, &mut EventCollection::new());
+    assert_ne!(field.ball.intercept_rolled & slot_of(&field, DEFENDER), 0);
+}
+
+// Fernandes to Zobnin, Spartak v Baltika, just before 593,550 ms.
+// Manelov has closed across the pass. It reaches both players' boots
+// before crossing his perpendicular, with the defender closer.
+#[test]
+fn a_defender_at_the_ball_contests_before_the_receiver_can_take_it() {
+    let mut wins = 0;
+    for seed in 0..100 {
+        let (mut field, mut context) = flight(0.55, 76, |p| match p.id {
+            DEFENDER => {
+                p.position = Vector3::new(732.8, 267.9, 0.);
+                p.velocity = Vector3::new(0.45, 0.04, 0.);
+            }
+            RECEIVER => {
+                p.position = Vector3::new(740.8, 264.4, 0.);
+                p.velocity = Vector3::new(0.26, 0.17, 0.);
+            }
+            _ => {}
+        });
+        let bit = slot_of(&field, DEFENDER);
+        context.rng = MatchRng::from_seed(seed);
+        field.ball.position = Vector3::new(735.95, 267.57, 0.);
+        field.ball.velocity = Vector3::new(-0.15, -0.5, 0.);
+        field.ball.intercept_set = Some(0);
+        assert!(PlayerReach::can_receive(
+            &field.ball,
+            field.get_player(RECEIVER).unwrap()
+        ));
+        let ball = &mut field.ball;
+        let mut events = EventCollection::new();
+        ball.try_intercept(&context, &field.players, &mut events);
+        assert_ne!(ball.intercept_rolled & bit, 0);
+        wins += usize::from(ball.current_owner == Some(DEFENDER));
+        ball.try_intercept(&context, &field.players, &mut events);
+        assert_eq!(ball.intercept_rolled, bit);
+    }
+    assert!((20..90).contains(&wins), "clean interceptions: {wins}");
+}
+
+#[test]
+fn forced_release_uses_a_clear_onside_outlet_over_a_screened_forward() {
+    let (mut field, context) = flight(0., 0, |p| {
+        p.position = match p.id {
+            PASSER => Vector3::new(540., 272., 0.),
+            RECEIVER => Vector3::new(590., 272., 0.),
+            107 => Vector3::new(530., 345., 0.),
+            108 => Vector3::new(680., 190., 0.),
+            DEFENDER => Vector3::new(565., 272., 0.),
+            SECOND => Vector3::new(615., 150., 0.),
+            _ => Vector3::new(5., 5., 0.),
+        };
+        p.side = Some(if p.team_id == 1 {
+            PlayerSide::Left
+        } else {
+            PlayerSide::Right
+        });
+    });
+    field.ball.position = field.get_player(PASSER).unwrap().position;
+    field.ball.current_owner = Some(PASSER);
+    field.ball.pass_target_player_id = None;
+    let tick = GameTickContext::new(&field, &context.players);
+    let ctx = StateProcessingContext {
+        in_state_time: 100,
+        player: field.get_player(PASSER).unwrap(),
+        context: &context,
+        tick_context: &tick,
+    };
+    assert_eq!(
+        MidfielderRunningState::release_outlet(&ctx),
+        Some((107, false))
+    );
+}
+
+#[test]
+fn a_midfielder_who_steps_onto_a_roller_can_trap_it_outside_the_box() {
+    let wins = |state, ticks, speed| {
+        let mut won = 0;
+        for seed in 0..100 {
+            let (mut field, mut context) = flight(speed, ticks, |p| match p.id {
+                DEFENDER => {
+                    p.position = Vector3::new(300., 272., 0.);
+                    p.transition_to(PlayerState::Midfielder(state), TransitionSource::Handler);
+                }
+                RECEIVER => p.position = Vector3::new(350., 272., 0.),
+                _ => {}
+            });
+            field.ball.intercept_set = Some(0);
+            context.rng = MatchRng::from_seed(seed);
+            let ball = &mut field.ball;
+            ball.try_intercept(&context, &field.players, &mut EventCollection::new());
+            won += usize::from(ball.current_owner == Some(DEFENDER));
+        }
+        won
+    };
+    let ready = MidfielderState::Intercepting;
+    assert_eq!(wins(ready, 5, 0.8), 0);
+    assert!(wins(ready, 146, 0.8) > 2 * wins(MidfielderState::Running, 146, 0.8));
+    assert_eq!(
+        wins(ready, 146, 1.8),
+        wins(MidfielderState::Running, 146, 1.8)
+    );
+}
+
+#[test]
+fn a_back_who_steps_into_the_path_in_his_area_can_trap_a_roller() {
+    let wins = |ticks, speed| {
+        let mut won = 0;
+        for seed in 0..100 {
+            let (mut field, mut context) = flight(speed, ticks, |p| match p.id {
+                DEFENDER => p.position = Vector3::new(740., 272., 0.),
+                RECEIVER => p.position = Vector3::new(780., 272., 0.),
+                _ => {}
+            });
+            field.ball.intercept_set = Some(0);
+            field.ball.position = Vector3::new(740., 272., 0.11);
+            context.rng = MatchRng::from_seed(seed);
+            let ball = &mut field.ball;
+            ball.try_intercept(&context, &field.players, &mut EventCollection::new());
+            won += usize::from(ball.current_owner == Some(DEFENDER));
+        }
+        won
+    };
+    assert_eq!(wins(5, 0.55), 0);
+    let rolling = wins(80, 0.55);
+    assert!((35..95).contains(&rolling));
+    assert!(rolling > 2 * wins(80, 1.8));
+}
+
 #[test]
 fn the_roll_is_made_where_the_ball_draws_level_with_him() {
     for _ in 0..20 {

@@ -193,10 +193,22 @@ pub struct TeamCensusTally {
     pub ledger: [[StateLedger; LedgerState::COUNT]; 2],
     pub style: [StyleTally; 2],
     pub possessions: [PossessionTally; 2],
+    /// Live clock only. The possessing side includes the flight of its passes.
+    #[serde(default)]
+    pub live_ticks: [u64; 2],
+    /// Possessions lost in play per side by acquisition source of the opponent.
+    #[serde(default)]
+    pub turnovers: [[u32; 5]; 2],
 }
 
 impl TeamCensusTally {
     pub fn absorb(&mut self, other: &TeamCensusTally) {
+        for side in 0..2 {
+            self.live_ticks[side] += other.live_ticks[side];
+            for (dst, src) in self.turnovers[side].iter_mut().zip(other.turnovers[side]) {
+                *dst += src;
+            }
+        }
         for (mine, theirs) in self.ledger.iter_mut().zip(other.ledger.iter()) {
             for (m, t) in mine.iter_mut().zip(theirs.iter()) {
                 m.absorb(t);

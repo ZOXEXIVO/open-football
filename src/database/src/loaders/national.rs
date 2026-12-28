@@ -47,6 +47,7 @@ pub struct TournamentEntity {
 
 #[derive(Deserialize, Debug, Clone)]
 pub struct ScheduleEntity {
+    pub clear_days: Option<u8>,
     pub qualifying_dates: Vec<ScheduleDateEntity>,
     pub tournament_group_dates: Vec<ScheduleDateEntity>,
     pub tournament_knockout_dates: Vec<ScheduleDateEntity>,
@@ -67,15 +68,19 @@ impl NationalCompetitionLoader {
         // The legacy senior Euro row opens a second qualifying campaign
         // during World Cup qualifying. Preserve every other tournament cycle.
         for entry in &mut competitions {
-            if entry.name == "UEFA European Championship"
-                && entry.continent_id == Some(1)
-                && entry.team_level.as_deref().unwrap_or("senior") == "senior"
-                && entry.cycle_years == 2
-                && entry.cycle_offset == 0
-            {
-                entry.cycle_years = 4;
-            }
+            Self::normalise_cycle(entry);
         }
         competitions
+    }
+
+    pub(crate) fn normalise_cycle(entry: &mut NationalCompetitionEntity) {
+        if entry.name == "UEFA European Championship"
+            && entry.continent_id == Some(1)
+            && entry.team_level.as_deref().unwrap_or("senior") == "senior"
+            && entry.cycle_years == 2
+            && entry.cycle_offset == 0
+        {
+            entry.cycle_years = 4;
+        }
     }
 }

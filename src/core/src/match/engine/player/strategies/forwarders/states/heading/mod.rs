@@ -64,7 +64,7 @@ impl StateProcessingHandler for ForwardHeadingState {
                 Event::PlayerEvent(PlayerEvent::Leap(me, apex)),
             ));
         }
-        if !his_to_strike || !PlayerReach::can_head(position, ctx.player) {
+        if !his_to_strike || !PlayerReach::can_head_now(position, ctx.player) {
             return None;
         }
         Some(self.strike(ctx))

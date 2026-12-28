@@ -459,14 +459,6 @@ impl TouchlineCase {
                 self.date,
             )
             .for_shirt();
-            if assessed.is_none() {
-                assert!(
-                    reading.is_none(),
-                    "unassessed cameo by {id} in {}",
-                    result.id
-                );
-                continue;
-            }
             let reading = reading.unwrap_or_else(|| {
                 panic!(
                     "missing scout report for {id} in {}, {:?} for {minutes} minutes; reports {:?}",
@@ -485,7 +477,16 @@ impl TouchlineCase {
                 .find(|f| f.evidence.example.context.fixture_id.as_deref() == Some(&result.id))
                 .unwrap();
             assert_eq!(visit.evidence.example.minutes, Some(minutes));
-            assert!(visit.scouts.iter().any(|r| r.0 == 501));
+            // A scout can file the visit and retain his judgement from
+            // earlier games without inventing a grade for a brief cameo.
+            let (_, opinion) = visit.scouts.iter().find(|r| r.0 == 501).unwrap();
+            assert_eq!(opinion.date, self.date);
+            assert_eq!(
+                opinion.fixture.is_some(),
+                assessed.is_some(),
+                "fixture assessment of {id} in {} after {minutes} minutes",
+                result.id
+            );
         }
         let mut next = self.context();
         next.date += chrono::Duration::days(7);

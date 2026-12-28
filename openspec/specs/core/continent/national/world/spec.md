@@ -13,11 +13,11 @@ Each national-team competition (World Cup, continental championship, etc.) SHALL
 - **THEN** a new qualifying cycle starts that year for that competition
 
 ### Requirement: National-team match outcomes update world-wide player and country state
-Every played national-team fixture, whether a continental qualifier or a global tournament match, SHALL update the same set of downstream state through one shared code path: player caps/goals/reputation, the country's Elo rating, and the country's fixture schedule, regardless of which continent hosts the match or which players are based abroad.
+Every competitive international fixture SHALL apply one result for its edition and level across club borders. It SHALL reconcile both national schedules, level-specific caps and goals, appropriate reputation, ratings, exact playing stints including extra time, injury events, fatigue, recovery, readiness and development exposure. Shared physical effects SHALL follow the player back to his club while club competition statistics remain separate.
 
 #### Scenario: A player based on a different continent than his national team appears in a match
-- **WHEN** a player who plays his club football on a different continent from his country appears in an international fixture
-- **THEN** his caps, goals, and reputation are updated exactly as they would be for a player based in his own country's continent
+- **WHEN** a foreign-based international plays 120 minutes, suffers a knock and his result is delivered twice
+- **THEN** both schedules record one result, he receives one cap, the correct goals and reputation, and his club sees one 120-minute load and the injury
 
 ### Requirement: Senior international reputation gain is weighted by country strength
 A player's reputation gain from a senior international appearance SHALL scale with his country's reputation, bounded between 0.4x and 2.0x of the base gain, and SHALL scale further with goals scored (capped at 3 goals counted).
@@ -41,25 +41,33 @@ The first senior international appearance for an previously uncapped player SHAL
 - **THEN** a national-team debut happiness event is recorded against him
 
 ### Requirement: National-team Elo updates after every match using the opponent's live rating
-After a national-team match, both countries' Elo ratings SHALL be updated using the match result and the opponent's Elo rating at kickoff.
+The two ratings SHALL use the same pre-match pair of live Elo ratings at the competing level. Senior and youth records SHALL be independent.
 
 #### Scenario: Two countries play a fixture
-- **WHEN** a national-team match between two countries completes
-- **THEN** each country's Elo is recalculated using its own score, the opponent's score, and the opponent's Elo rating
+- **WHEN** a senior game is completed
+- **THEN** each side updates against the other’s rating at kickoff independent of processing order
+
+#### Scenario: Youth upset
+- **WHEN** a U21 underdog wins
+- **THEN** only the corresponding youth ratings change
 
 ### Requirement: Knockout draws resolve without the away-goals rule; penalties decide unresolved ties
-International-tournament knockout fixtures that finish level SHALL be resolved by a penalty shootout when the engine records one; when no shootout is available, resolution SHALL fall back to a reputation comparison rather than leaving the tie unresolved.
+Level knockout fixtures SHALL follow their competition's extra-time and penalty policy without away goals. Missing or tied decisive scores SHALL trigger recovery before progression. No reputation or nominal home designation SHALL award a tie.
 
 #### Scenario: A knockout fixture ends level and the engine recorded a shootout
-- **WHEN** a national-team knockout match ends with equal score and shootout data is present
-- **THEN** the side with more shootout goals advances
+- **WHEN** the shootout has a winner
+- **THEN** that country advances
+
+#### Scenario: Incomplete shootout
+- **WHEN** the supplied kicks leave the score tied
+- **THEN** the next round waits for a valid result
 
 ### Requirement: Tournament conclusion produces happiness events for every eligible squad member
-When a national-team tournament concludes with a champion and a runner-up, every player who was part of the winning or runner-up squad (marked as an active international selection) SHALL receive a happiness event reflecting triumph or heartbreak; players not selected receive nothing.
+The final result SHALL identify the edition’s actual winning and runner-up squads, issue their respective triumph and heartbreak outcomes once at the correct level, and preserve the result independently of later releases.
 
 #### Scenario: A country wins a major tournament
-- **WHEN** a national-team competition resolves its final and a champion is recorded
-- **THEN** every player on that country's squad who was marked as an active international selection receives a national-team-triumph happiness event
+- **WHEN** the squad is released after the final and another squad is subsequently called
+- **THEN** the original winning squad retains the triumph, the opposing squad the defeat, and replacements receive neither
 
 ### Requirement: International friendlies are not simulated
 International friendly fixtures SHALL remain scheduled but SHALL NOT be played through the match engine.
@@ -94,3 +102,40 @@ When a group needs more rounds than the competition's configured qualifying date
 #### Scenario: A configured qualifying date in a month with no window
 - **WHEN** the database configures a qualifying date in June for a national competition
 - **THEN** loading the database fails with a message naming the competition and the month
+
+### Requirement: Qualifying places are won on the field
+Confederations SHALL reserve the edition’s host places and allocate the remaining places by published group positions, comparable results and playoff routes. An uneven group comparison SHALL apply the edition’s adjustment for unequal fixtures. The result SHALL be invariant to country and group storage order. A zone with insufficient automatic qualifiers SHALL resolve all reserved places through specified further qualifiers or reject its configuration.
+
+#### Scenario: More group winners than places
+- **WHEN** ten group winners contest five places through five published playoffs
+- **THEN** only the five winners progress, even after the groups are reordered
+
+#### Scenario: Insufficient automatic positions
+- **WHEN** two groups are expected to fill four places and each yields only a single winner with no additional route
+- **THEN** the configuration identifies the missing routes before drawing the groups
+
+### Requirement: Finals use round-robin matchdays and correctly sized brackets
+The finals schedule SHALL assign disjoint pairings to each round, give each side at most one fixture per day, meet the configured recovery interval across stages and respect existing bookings at that level. Unplaceable fixtures SHALL produce a scheduling error. The first knockout round SHALL be named from its entrants, with the correct dates and progression down to one final. A completed edition SHALL allow the next cycle to start.
+
+#### Scenario: Three dates for four U21 countries
+- **WHEN** A, B, C and D play on June 11, 14 and 17
+- **THEN** each plays exactly once per date, faces each opponent once and has two clear days between matches
+
+#### Scenario: Eight qualifiers
+- **WHEN** four groups each send two teams
+- **THEN** four quarter-finals, two semi-finals and one final yield one champion and a completed edition
+
+#### Scenario: Inadequate dates
+- **WHEN** the last two matches cannot fit the recovery interval
+- **THEN** the edition reports the conflicting teams and dates without clamping both fixtures to the last day
+
+### Requirement: International venues distinguish hosts from fixture order
+The competition SHALL distinguish home, away, neutral and actual host or co-host venues. Home advantage SHALL depend on venue entitlement. Listing a team first at a neutral venue SHALL confer none.
+
+#### Scenario: Neutral pair in reverse order
+- **WHEN** two visiting countries exchange nominal home and away labels at the same finals venue
+- **THEN** both have the same neutral venue modifiers as before
+
+#### Scenario: Co-host at home
+- **WHEN** one co-host plays at its own ground
+- **THEN** only that actual home team receives the applicable home benefit

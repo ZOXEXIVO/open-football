@@ -6,6 +6,7 @@
 use self::reception_diag::ReceptionDiag;
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::ball::events::BallEvent;
+use crate::r#match::engine::ball::ball::contest::body::KeeperBody;
 use crate::r#match::engine::ball::ball::contest::interception::InterceptionContest;
 use crate::r#match::engine::ball::ball::flight::motion::Carrier;
 use crate::r#match::engine::ball::ball::flight::roll::BallRoll;
@@ -13,6 +14,7 @@ use crate::r#match::engine::ball::ball::{
     AerialReach, AwaitedRestart, Ball, CONTROL_DISTANCE, LOOSE_CLAIM_DISTANCE, PlayerReach,
     RestartQuiet,
 };
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::engine::officiating::restart_shape::RestartShape;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::psychology::lapse::lapse_diag::LapseDiag;
@@ -387,8 +389,7 @@ pub mod reception_diag {
     /// Shot emitted with NO projected goal-line target — the keeper can
     /// never engage it and no save/goal accounting reaches it.
     pub static SHOT_NO_TARGET: AtomicU64 = AtomicU64::new(0);
-    /// Ball crossed the goal line but `check_goal` refused it (no recent
-    /// shot on record and no live shot target).
+    /// Ball entered the goal directly from a prohibited restart.
     pub static GOAL_REJECTED: AtomicU64 = AtomicU64::new(0);
     /// MUST STAY 0. A loose ball that reached `check_boundary_collision`
     /// still past an endline and still between the posts — i.e. one that
@@ -396,12 +397,7 @@ pub mod reception_diag {
     /// it back to x = ±10 with zero velocity and left it dead in the
     /// goalmouth instead of restarting play.
     ///
-    /// This was the "ball appears at a single point in front of the goal"
-    /// bug: `check_goal` refuses a ball with no shot behind it and
-    /// returned without a restart, `check_over_goal` only takes balls
-    /// above the bar, and `check_wide_of_goal` only took balls outside
-    /// the posts. 22 balls a match fell through all three. The counter is
-    /// the invariant: any non-zero reading means a hole has reopened.
+    /// Any non-zero reading means a restart has been lost.
     pub static ENDLINE_CLAMPED_IN_MOUTH: AtomicU64 = AtomicU64::new(0);
 
     /// ── Shot LIFECYCLE census ────────────────────────────────────────
@@ -908,6 +904,90 @@ impl Ball {
         }
     }
 
+    /// Evaluate involvement before the defender's touch can close the
+    /// snapshot. A player must actually challenge or obscure the keeper.
+    pub(crate) fn police_interference(
+        &mut self,
+        context: &MatchContext,
+        players: &[MatchPlayer],
+        events: &mut EventCollection,
+    ) -> bool {
+        let Some(snap) = self.offside_snapshot else {
+            return false;
+        };
+        if self.current_owner.is_some() {
+            self.police_offside(context, players, events);
+            return self.awaiting_restart.is_some();
+        }
+        let offender = players.iter().find(|attacker| {
+            !attacker.off_pitch
+                && snap.flags(attacker.id)
+                && players.iter().any(|opponent| {
+                    !opponent.off_pitch
+                        && opponent.side.is_some()
+                        && opponent.side != attacker.side
+                        && (self.challenges_for_ball(attacker, opponent)
+                            || self.screens_keeper(attacker, opponent))
+                })
+        });
+        if let Some(offender) = offender {
+            self.award_offside_at(context, players, offender, offender.position, events);
+            return true;
+        }
+        false
+    }
+
+    fn challenges_for_ball(&self, attacker: &MatchPlayer, opponent: &MatchPlayer) -> bool {
+        let duel = self
+            .aerial_challengers
+            .is_some_and(|pair| pair.contains(&attacker.id) && pair.contains(&opponent.id));
+        let challenging = duel
+            || attacker.state.is_challenging()
+            || attacker.state.strikes_in_the_air()
+            || self.pass_target_player_id == Some(attacker.id);
+        if !challenging {
+            return false;
+        }
+        if self.position.z > AerialReach::VOLLEY {
+            self.velocity.z <= 0.0
+                && PlayerReach::can_head(self.position, attacker)
+                && PlayerReach::can_head(self.position, opponent)
+        } else {
+            PlayerReach::can_touch(self, attacker) && PlayerReach::can_touch(self, opponent)
+        }
+    }
+
+    fn screens_keeper(&self, attacker: &MatchPlayer, opponent: &MatchPlayer) -> bool {
+        if !opponent.tactical_position.current_position.is_goalkeeper() {
+            return false;
+        }
+        // Only a goal-bound delivery requires this save. Intersect the
+        // keeper's sightline with a player's body, up to 6 m in front of him.
+        let dx = if self.velocity.x > 0.0 {
+            self.field_width - self.position.x
+        } else {
+            -self.position.x
+        };
+        if self.velocity.x.abs() < 0.01 || dx.abs() > 200.0 {
+            return false;
+        }
+        let projection = self.position.y + dx * self.velocity.y / self.velocity.x;
+        if (projection - self.field_height * 0.5).abs() > GOAL_WIDTH
+            || self.velocity.x * opponent.side.unwrap().forward_dir_x() >= 0.0
+        {
+            return false;
+        }
+        let sight = (self.position - opponent.position).xy();
+        let body = (attacker.position - opponent.position).xy();
+        let along = body.dot(&sight) / sight.norm_squared().max(0.001);
+        if !(0.0..1.0).contains(&along) || body.norm_squared() > 48.0 * 48.0 {
+            return false;
+        }
+        let eye_height = 1.65;
+        let height = eye_height + along * (self.position.z - eye_height);
+        height <= 1.85 && (body - sight * along).norm_squared() <= 2.0 * 2.0
+    }
+
     /// A man who was offside plays the ball without ever having it — a
     /// header, a volley, a touch on. Flagged before his strike happens.
     pub fn flag_offside_striker(
@@ -961,12 +1041,23 @@ impl Ball {
         receiver: &MatchPlayer,
         events: &mut EventCollection,
     ) {
+        self.award_offside_at(context, players, receiver, self.position, events);
+    }
+
+    fn award_offside_at(
+        &mut self,
+        context: &MatchContext,
+        players: &[MatchPlayer],
+        receiver: &MatchPlayer,
+        location: Vector3<f32>,
+        events: &mut EventCollection,
+    ) {
         // Where the offence happened, held a couple of units inside the
         // pitch so the dead ball cannot sit on a line and be resolved as a
         // throw-in or a corner while it waits for its taker.
         let spot = Vector3::new(
-            self.position.x.clamp(2.0, self.field_width - 2.0),
-            self.position.y.clamp(2.0, self.field_height - 2.0),
+            location.x.clamp(2.0, self.field_width - 2.0),
+            location.y.clamp(2.0, self.field_height - 2.0),
             0.0,
         );
 
@@ -1440,7 +1531,7 @@ impl Ball {
         let dot = (self.velocity.x / ball_speed) * to_passer_x
             + (self.velocity.y / ball_speed) * to_passer_y;
         let heading_back = dot > 0.3;
-        if !heading_back {
+        if !heading_back || self.smother_obstructs_reclaim(prev_player, players) {
             return;
         }
         // Ball moving toward passer
@@ -2107,6 +2198,37 @@ impl Ball {
         true
     }
 
+    /// A runner who has just been blocked cannot put his foot through
+    /// the keeper to recover the loose ball. Once the ball is clear of
+    /// the keeper's body it is playable again, even while he gets up.
+    pub(crate) fn smother_obstructs_reclaim(
+        &self,
+        runner: &MatchPlayer,
+        players: &[MatchPlayer],
+    ) -> bool {
+        let Some(id) = self.last_release_player_id else {
+            return false;
+        };
+        if self.current_owner.is_some()
+            || self.last_touch_was_controlled
+            || self.last_touch_player_id != Some(id)
+            || runner.id == id
+        {
+            return false;
+        }
+        let Some(keeper) = players.iter().find(|p| p.id == id && !p.off_pitch) else {
+            return false;
+        };
+        let blocked = keeper
+            .keeper_motion
+            .and_then(|motion| motion.action)
+            .and_then(|action| action.challenge)
+            .is_some_and(|challenge| challenge.spent && challenge.id == runner.id);
+        blocked
+            && (self.separating_after_contact()
+                || KeeperBody::of(keeper).intersects(runner.position, self.position))
+    }
+
     /// The men close enough to touch the ball, in one fixed-size buffer —
     /// no heap allocation on the hot path.
     fn nearby_claimants(
@@ -2150,6 +2272,9 @@ impl Ball {
 
             // A ball flying past at speed has to be practically on him.
             if ball_speed_sq > MAX_CLAIMABLE_VELOCITY_SQ && dist_sq > 1.0 {
+                continue;
+            }
+            if self.smother_obstructs_reclaim(player, players) {
                 continue;
             }
 

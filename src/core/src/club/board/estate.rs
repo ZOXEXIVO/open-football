@@ -2,6 +2,7 @@
 //! ownership change it lives through, and the officers it appoints to its
 //! own table.
 
+use crate::club::board::BoardFacility;
 use crate::club::board::ClubBoard;
 use crate::club::board::chairman::{ChairmanAmbition, ChairmanPatience};
 use crate::club::board::context::BoardContext;
@@ -40,6 +41,17 @@ impl ClubBoard {
         }
 
         let decisions = FacilityReview::run(board_ctx, &self.vision, &self.ownership);
+        if decisions.iter().any(|d| {
+            matches!(
+                d,
+                BoardDecision::ApproveFacilityUpgrade {
+                    facility: BoardFacility::Stadium,
+                    ..
+                }
+            )
+        }) {
+            self.gates.approved_on = Some((board_ctx.date, board_ctx.demand));
+        }
         if decisions
             .iter()
             .any(|d| matches!(d, BoardDecision::ApproveFacilityUpgrade { .. }))

@@ -3,7 +3,7 @@ use crate::club::player::statistics::AppearanceCompetition;
 use crate::r#match::squad::selection::TacticalDuty;
 use crate::{
     ClubLevelAnchor, Person, Player, PlayerFieldPositionGroup, PlayerPlanRole, PlayerPositionType,
-    Team, TeamType,
+    RoleFamiliarity, Team, TeamType,
 };
 use chrono::{Datelike, NaiveDate};
 use rustc_hash::FxHashMap;
@@ -98,6 +98,45 @@ impl SeniorContext {
 }
 
 impl SeniorRole {
+    /// An alternative position needs senior evidence for that particular
+    /// job. A primary central role can also carry its usual formation aliases.
+    pub(crate) fn for_vacancy(
+        player: &Player,
+        shirt: PlayerPositionType,
+        main: &Team,
+        date: NaiveDate,
+    ) -> Option<u8> {
+        if RoleFamiliarity::conversion(player.position(), shirt) >= 0.8 {
+            return Self::read(player, shirt, main, date).level(main, shirt);
+        }
+        let duty = TacticalDuty::for_shirt(shirt, main.tactics.as_ref());
+        let mut minutes = 0;
+        let mut weighted = 0.0;
+        for row in player.public_appearances(date) {
+            if row.position != Some(shirt)
+                || row.context.team_type != Some(TeamType::Main)
+                || row.context.competition == Some(AppearanceCompetition::Friendly)
+                || row.context.date.is_none_or(|d| (date - d).num_days() > 365)
+            {
+                continue;
+            }
+            let role = RoleAssessment::fixture(
+                player.id,
+                row,
+                shirt,
+                duty,
+                FootballObserver::Public,
+                date,
+            );
+            if let Some(read) = role.for_shirt() {
+                let played = row.minutes.unwrap_or_default().min(120);
+                minutes += played;
+                weighted += read.level * played as f32;
+            }
+        }
+        (minutes >= 180).then(|| (weighted / minutes as f32).round() as u8)
+    }
+
     pub fn read(player: &Player, shirt: PlayerPositionType, main: &Team, date: NaiveDate) -> Self {
         let profile = CoachProfile::from_staff(main.staffs.head_coach());
         let observer = FootballObserver::Coach {

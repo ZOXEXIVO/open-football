@@ -569,6 +569,10 @@ impl Ball {
         // bearing for stat correctness.
         let block_position = self.position;
         events.add_ball_event(BallEvent::Blocked(blocker_id, block_position));
+        #[cfg(feature = "match-logs")]
+        {
+            self.delivery_tally.shot_blocks += 1;
+        }
 
         if outcome_roll < plan.p_controlled {
             self.keep_shot_block(

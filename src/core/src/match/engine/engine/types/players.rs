@@ -163,6 +163,17 @@ impl MatchPlayerCollection {
         self.entries.retain(|e| e.id != player_id);
     }
 
+    pub(crate) fn refresh_role(&mut self, player: &MatchPlayer) {
+        if let Some(entry) = self.entries.iter_mut().find(|e| e.id == player.id) {
+            entry.position = player.tactical_position.current_position;
+        }
+        if let Some(index) = self.lookup_index(player.id) {
+            let snapshot = &mut self.players[index];
+            snapshot.tactical_position = player.tactical_position.clone();
+            snapshot.start_position = player.start_position;
+        }
+    }
+
     pub fn update_player(&mut self, player_id: u32, player: MatchPlayer) {
         let pos = player.tactical_position.current_position;
         let team_id = player.team_id;

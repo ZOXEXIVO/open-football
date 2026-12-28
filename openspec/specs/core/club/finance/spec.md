@@ -39,3 +39,18 @@ The share of a sale that is recycled SHALL remain the club's own, by its philoso
 #### Scenario: A new season
 - **WHEN** the board sets the next season's budget
 - **THEN** the money recycled and spent in the season before no longer moves it
+
+### Requirement: Football costs and cash commitments reconcile across seasons
+Club records SHALL distinguish cash payments, contractual amounts due, transfer spending authorised and acquisition costs recognised over the applicable accounting period. Upfront and unconditional instalment amounts SHALL contribute once to the acquisition cost under the chosen rules. Conditional amounts SHALL follow their triggers. Sales, remaining book value, debt and dated sanctions SHALL reconcile to the same entries at each review.
+
+#### Scenario: A deferred fee
+- **WHEN** a club buys a registration for 12 million over three years, paying four immediately with eight unconditionally deferred, under straight-line recognition over three years
+- **THEN** cash falls by four, eight remains due, the full twelve is committed and annual acquisition expense is four before other adjustments
+
+#### Scenario: Instalment falls due
+- **WHEN** the next unconditional payment is processed twice on its due date
+- **THEN** cash and outstanding balance change once and the original acquisition is neither rebooked nor charged again to the transfer budget
+
+#### Scenario: New accounting period
+- **WHEN** cash receipts temporarily cover losses from prior periods
+- **THEN** an applicable rolling assessment retains the qualifying expenses until they leave the specified window

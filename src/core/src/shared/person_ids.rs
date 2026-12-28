@@ -1,11 +1,14 @@
 use std::cell::RefCell;
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// IDs still come from the world's existing monotonic counters. Only jobs
 /// creating a person need to wait for the preceding countries to finish.
 pub(crate) struct PersonIdOrder {
-    completed: Mutex<(usize, Vec<bool>)>,
-    advanced: Condvar,
+    completed: Vec<OnceLock<()>>,
+    // Everything below this index has been observed complete by an ID
+    // issuer. Jobs without IDs only publish their own completion.
+    checked: AtomicUsize,
 }
 
 struct PersonIdTurn {
@@ -36,32 +39,26 @@ impl PersonIdTurn {
     }
 
     fn finish(self) {
-        let mut completed = self.order.completed.lock().unwrap();
-        completed.1[self.index] = true;
-        if completed.0 == self.index {
-            while completed.1.get(completed.0) == Some(&true) {
-                completed.0 += 1;
-            }
-            self.order.advanced.notify_all();
-        }
+        let _ = self.order.completed[self.index].set(());
     }
 
     fn wait_for_id(&self) {
-        let completed = self.order.completed.lock().unwrap();
-        drop(
-            self.order
-                .advanced
-                .wait_while(completed, |(first, _)| *first < self.index)
-                .unwrap(),
-        );
+        let first = self.order.checked.load(Ordering::Acquire);
+        if first >= self.index {
+            return;
+        }
+        for done in &self.order.completed[first..self.index] {
+            done.wait();
+        }
+        self.order.checked.fetch_max(self.index, Ordering::Release);
     }
 }
 
 impl PersonIdOrder {
     pub(crate) fn new(count: usize) -> Self {
         Self {
-            completed: Mutex::new((0, vec![false; count])),
-            advanced: Condvar::new(),
+            completed: (0..count).map(|_| OnceLock::new()).collect(),
+            checked: AtomicUsize::new(0),
         }
     }
 

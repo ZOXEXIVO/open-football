@@ -5,6 +5,7 @@
 #![cfg(all(test, feature = "match-logs"))]
 
 use super::goal_celebration_tests::squad;
+use crate::r#match::engine::ball::ball::PossessionSource;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::result::team_census::{LedgerState, PossessionEnd};
 use crate::r#match::engine::result::{MatchTally, PlayingTime};
@@ -102,6 +103,43 @@ fn the_ledger_weights_each_state_by_its_time() {
 }
 
 #[test]
+fn the_live_clock_and_lost_possessions_reconcile_with_the_recorded_acquisitions() {
+    let mut field = field();
+    let mut census = TeamCensus::default();
+    let live = PlayingTime::Live;
+    sample(&mut census, &field, 0, HOME, (0, 0), live);
+    for (tick, side, source) in [
+        (1, AWAY, PossessionSource::Tackle),
+        (2, HOME, PossessionSource::LooseBall),
+        (3, AWAY, PossessionSource::Interception),
+    ] {
+        let player = field.players.iter().find(|p| p.team_id == side).unwrap().id;
+        field.ball.current_owner = Some(player);
+        field.ball.note_possession_source(player, source);
+        sample(&mut census, &field, tick, side, (0, 0), live);
+    }
+    let mut tally = MatchTally::default();
+    census.finish(&mut tally);
+    let recorded = tally.team_census;
+    assert_eq!(recorded.live_ticks, [2, 2]);
+    assert_eq!(recorded.turnovers[0][PossessionSource::Tackle.index()], 1);
+    assert_eq!(
+        recorded.turnovers[1][PossessionSource::LooseBall.index()],
+        1
+    );
+    assert_eq!(
+        recorded.turnovers[0][PossessionSource::Interception.index()],
+        1
+    );
+    for side in 0..2 {
+        assert_eq!(
+            recorded.turnovers[side].iter().sum::<u32>(),
+            recorded.possessions[side].ended[PossessionEnd::LostInPlay.index()]
+        );
+    }
+}
+
+#[test]
 fn possessions_are_counted_from_how_they_began_and_ended() {
     let mut field = field();
     let mut census = TeamCensus::default();
@@ -134,6 +172,7 @@ fn possessions_are_counted_from_how_they_began_and_ended() {
     let mut tally = MatchTally::default();
     census.finish(&mut tally);
     let team = &tally.team_census;
+    assert_eq!(team.live_ticks, [1850, 1000]);
 
     let home = &team.possessions[0];
     assert_eq!(home.possessions, 2);
