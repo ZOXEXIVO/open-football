@@ -3735,24 +3735,44 @@ a.fm-seasonstep-arrow:hover {
 
 /* Player match log */
 
+.fm-schedule:has(.sch-appearance) th,
+.fm-schedule:has(.sch-appearance) td {
+    text-align: center;
+}
+
+.fm-schedule:has(.sch-appearance) .sch-date {
+    width: 12%;
+}
+
+.fm-schedule:has(.sch-appearance) .sch-time,
+.fm-schedule:has(.sch-appearance) .sch-venue {
+    width: 8%;
+}
+
+/* Equal widths on either side keep Minutes & goals at the midpoint.
+   Opponent takes the remaining space. */
+.fm-schedule:has(.sch-appearance) .sch-comp,
+.fm-schedule:has(.sch-appearance) .sch-result {
+    width: 18%;
+    min-width: 120px;
+}
+
+.fm-schedule:has(.sch-appearance) .sch-comp {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
 .fm-schedule .sch-appearance {
     /* Keep the visually hidden description inside the scrolling table. */
     position: relative;
-    width: 1%;
+    width: 18%;
     white-space: nowrap;
-    text-align: center;
     background: rgba(110, 231, 172, 0.025);
 }
 
 .fm-schedule th.sch-appearance {
     color: #80e7b7;
     box-shadow: inset 0 -2px rgba(105, 206, 157, 0.58);
-}
-
-/* Keep the competition label next to the appearance column so the
-   Minutes & goals column sits visually centred between Competition and Result. */
-.fm-schedule:has(.sch-appearance) .sch-comp {
-    width: 1%;
 }
 
 .sch-appearance .sch-contribution {
@@ -3775,11 +3795,6 @@ a.fm-seasonstep-arrow:hover {
     gap: 3px;
     color: #fff;
     font-size: 0.92em;
-}
-
-.sch-appearance .sch-minutes {
-    min-width: 2.8em;
-    text-align: center;
 }
 
 .sch-appearance .sch-goals + .sch-minutes {
