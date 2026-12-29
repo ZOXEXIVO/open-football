@@ -140,6 +140,9 @@ impl MatchdaySide<'_> {
                 },
                 team_slug: self.team.slug.clone(),
                 team_id: self.team.id,
+                first_team_claim: (!self.friendly && self.team.team_type == TeamType::Main)
+                    .then_some(self.team.id),
+                named_earlier: None,
             },
         };
         // Friendlies skip the fixture model: the rotation selector never

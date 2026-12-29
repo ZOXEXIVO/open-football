@@ -103,6 +103,11 @@ impl PlayerAvailability {
     /// Those signals shape *how* the manager picks him (see
     /// `ScoringEngine::want_away_adjustment`), never *whether* he can play.
     pub fn is_available(player: &Player, is_friendly: bool) -> bool {
+        Self::fit(player) && (is_friendly || !player.player_attributes.is_banned)
+    }
+
+    /// Fixture-aware callers obtain the suspension ruling from the competition.
+    pub(crate) fn fit(player: &Player) -> bool {
         if player.player_attributes.is_injured {
             return false;
         }
@@ -111,10 +116,6 @@ impl PlayerAvailability {
         }
 
         if player.player_attributes.condition_percentage() < HARD_CONDITION_FLOOR {
-            return false;
-        }
-
-        if !is_friendly && player.player_attributes.is_banned {
             return false;
         }
 
@@ -132,7 +133,7 @@ impl KeeperAvailability {
     /// who are physically able to play even below [`HARD_CONDITION_FLOOR`]. It never
     /// re-admits one who is injured, away on international duty, or (in a
     /// competitive match) banned. The caller checks fixture eligibility.
-    pub fn is_fallback_available(player: &Player, is_friendly: bool) -> bool {
+    pub(crate) fn fit(player: &Player) -> bool {
         if !player.positions.is_goalkeeper() {
             return false;
         }
@@ -140,9 +141,6 @@ impl KeeperAvailability {
             return false;
         }
         if player.statuses.is_on_international_duty() {
-            return false;
-        }
-        if !is_friendly && player.player_attributes.is_banned {
             return false;
         }
         true

@@ -1,3 +1,4 @@
+use crate::r#match::engine::ball::ball::CONTROL_DISTANCE;
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::onball_diag::{Exit, OnBallDiag};
 use crate::r#match::midfielders::states::shared::{
@@ -23,7 +24,7 @@ use crate::r#match::player::strategies::shared::players::ops::midfielder_skill::
 use crate::r#match::player::strategies::shared::players::ops::skill_composites as sc;
 use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{
-    ConditionContext, MatchContext, MatchPlayerLite, PassEvaluator, StateChangeResult,
+    ConditionContext, MatchContext, MatchPlayerLite, PassEvaluator, PlayerSide, StateChangeResult,
     StateProcessingContext, StateProcessingHandler, SteeringBehavior,
 };
 #[cfg(feature = "match-logs")]
@@ -1786,9 +1787,24 @@ impl MidfielderRunningState {
     /// onside outlet. Prefer progress when two lanes are equally safe.
     pub(crate) fn release_outlet(ctx: &StateProcessingContext) -> Option<(u32, bool)> {
         let side = ctx.player.side?;
+        let area = ctx.context.penalty_area(side == PlayerSide::Right);
+        let in_box = area.contains(&ctx.player.position);
         ctx.players()
             .teammates()
             .nearby(200.0)
+            // Lane risk ends at the receiver's control radius. In a
+            // crowded box a teammate at our feet or sharing his first
+            // touch with a marker can otherwise look completely free.
+            .filter(|t| {
+                !in_box
+                    || (t.distance(ctx) >= PassEvaluator::MIN_PRESSED_DISTANCE
+                        && ctx
+                            .tick_context
+                            .grid
+                            .opponents(t.id, CONTROL_DISTANCE)
+                            .next()
+                            .is_none())
+            })
             .filter(|t| ctx.player().passing().looks_onside(t))
             .map(|t| {
                 let progress = (t.position.x - ctx.player.position.x) * side.forward_dir_x();

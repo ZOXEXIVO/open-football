@@ -387,16 +387,8 @@ impl Complexion {
         Self::trait_of(id, 0x4D2F) as f32 / 50.0 - 1.0
     }
 
-    /// **How he takes a goal**, as a 0..99 draw — hands on his head, on his
-    /// hips, bent over his knees, or arms hanging.
-    ///
-    /// Its own salt rather than a sign off [`Self::carriage`], which is what
-    /// it used to be. Carriage already drives how wide he holds his arms,
-    /// how bent his elbows are and where in the run cycle he starts, so a
-    /// reaction cut from it is not an independent fact about the man: every
-    /// player who runs with his arms wide reacts to conceding the same way,
-    /// and the correlation is exactly what
-    /// `no_two_players_run_alike` exists to keep out of the squad.
+    /// Independent draw for hands to head, hands on hips, a head shake
+    /// or a quiet chin drop. Keep it independent of the player's gait.
     pub fn reaction(id: u32) -> u32 {
         Self::trait_of(id, 0x6A11)
     }

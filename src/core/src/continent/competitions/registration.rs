@@ -615,7 +615,7 @@ impl ContinentalSquad {
                     && p.positions.is_goalkeeper()
                     && !unavailable.contains(&p.id)
                     && self.review.eligible(p, club.id, &main.slug, self.matchday)
-                    && PlayerAvailability::is_available(p, false)
+                    && PlayerAvailability::fit(p)
                     && matches!(
                         EligibilityEvaluator::evaluate(p, &fixture, self.matchday, false),
                         EligibilityDecision::Eligible | EligibilityDecision::SoftLimited { .. }

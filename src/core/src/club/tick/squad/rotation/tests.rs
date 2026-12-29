@@ -667,7 +667,7 @@ fn an_assigned_pin_is_blocked_from_his_registered_side() {
 }
 
 #[test]
-fn a_suspended_pin_is_not_made() {
+fn a_suspended_pin_reserves_the_day_without_granting_clearance() {
     let mut suspended = pinned_u20_player(200);
     suspended.on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Domestic);
     let main = Eve::competes(Eve::team(MAIN, TeamType::Main, Eve::first_team(16)), 1);
@@ -677,7 +677,64 @@ fn a_suspended_pin_is_not_made() {
 
     assert_eq!(
         Eve::side_of(&club, 200),
-        None,
-        "a ban in the first team's competition keeps the pin off the sheet"
+        Some(MAIN),
+        "a ban in the first team's competition cannot release him to the U20s"
     );
+    let player = club.teams.teams[1].players.find(200).unwrap();
+    assert!(matches!(
+        EligibilityEvaluator::evaluate(
+            player,
+            &FixtureEligibility {
+                team_id: MAIN,
+                ..Default::default()
+            },
+            Eve::tomorrow(),
+            false
+        ),
+        EligibilityDecision::HardBlocked {
+            reason: EligibilityReason::SuspendedInCompetition
+        }
+    ));
+}
+
+#[test]
+fn two_fit_pinned_keepers_need_no_extra_cover_but_an_injured_one_does() {
+    for injured in [false, true] {
+        let mut players = Eve::first_team(20);
+        players[0].is_force_match_selection = true;
+        players[1].is_force_match_selection = true;
+        players[1].player_attributes.is_injured = injured;
+        let main = Eve::competes(Eve::team(MAIN, TeamType::Main, players), 1);
+        let lower = Eve::team(OTHER, TeamType::B, vec![Eve::keeper(200, 19, 80)]);
+        let mut club = Eve::club(vec![main, lower]);
+        club.assign_matchday_sides(Eve::today());
+        assert_eq!(Eve::side_of(&club, 200), injured.then_some(MAIN));
+    }
+}
+
+#[test]
+fn first_team_pins_precede_release_and_emergency_keeper_cover() {
+    for (plays, pinned) in [(true, true), (true, false), (false, true)] {
+        let mut players = Eve::first_team(24);
+        players.push(Eve::keeper(155, 19, 80));
+        for p in &mut players {
+            if [SHORT, 155].contains(&p.id) {
+                p.is_force_match_selection = pinned;
+            }
+        }
+        let mut main = Eve::planned(Eve::team(MAIN, TeamType::Main, players), &[SHORT]);
+        if plays {
+            main = Eve::competes(main, 1);
+        }
+        let lower = Eve::competes(Eve::team(OTHER, TeamType::B, vec![]), 1);
+        let mut club = Eve::club(vec![main, lower]);
+        club.assign_matchday_sides(Eve::today());
+        for id in [SHORT, 155] {
+            if plays && pinned {
+                assert_eq!(Eve::side_of(&club, id), Some(MAIN));
+            } else if id == SHORT {
+                assert_eq!(Eve::side_of(&club, id), Some(OTHER));
+            }
+        }
+    }
 }

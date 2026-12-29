@@ -1,5 +1,6 @@
 use super::helpers::PlayerAvailability;
 use super::model::{EligibilityDecision, EligibilityEvaluator, EligibilityReason};
+use super::trace::SelectionTrace;
 use super::{MatchPlayer, OmittedPlayer, ScoringEngine, SelectionContext};
 use crate::club::staff::CoachSquadPlan;
 use crate::{
@@ -168,7 +169,7 @@ impl CandidateEligibility {
                 EligibilityDecision::Withheld { reason }
                 | EligibilityDecision::HardBlocked { reason } => Self::Readmitted(reason),
                 EligibilityDecision::SoftLimited { reason, .. } => Self::Limited(reason),
-                _ if !PlayerAvailability::is_available(player, ctx.is_friendly) => {
+                _ if !PlayerAvailability::fit(player) => {
                     Self::Readmitted(EligibilityReason::BelowPreferredCondition)
                 }
                 _ => Self::Available,
@@ -185,10 +186,7 @@ impl CandidateEligibility {
         match ruling {
             EligibilityDecision::Withheld { reason }
             | EligibilityDecision::HardBlocked { reason } => Self::Blocked(reason),
-            _ if !ctx.is_friendly && player.player_attributes.is_banned => {
-                Self::Blocked(EligibilityReason::SuspendedInCompetition)
-            }
-            _ if !PlayerAvailability::is_available(player, ctx.is_friendly) => {
+            _ if !PlayerAvailability::fit(player) => {
                 Self::Blocked(EligibilityReason::BelowPreferredCondition)
             }
             _ => Self::SupplementNotTaken,
@@ -223,6 +221,7 @@ impl SelectionObservation {
     }
 
     pub(crate) fn read(pool: SelectionPool<'_>) -> u64 {
+        SelectionTrace::observe(&pool);
         #[cfg(test)]
         if let Some(reader) = FIXTURE.with_borrow(Clone::clone) {
             return reader.selected(pool);

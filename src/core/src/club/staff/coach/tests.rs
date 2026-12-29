@@ -393,6 +393,29 @@ fn development_strategy_lifts_youth_preference() {
 }
 
 #[test]
+fn a_coach_without_concerns_does_not_veto_normal_rotation() {
+    let staff = CoachSetup::baseline_staff();
+    let profile = CoachProfile::from_staff(&staff);
+    let engine = CoachDecisionEngine::from_staff(&staff, &profile, CoachStrategy::WinNow);
+    let mut live = CoachLiveMatchContext {
+        date: d(2026, 6, 5),
+        match_minute: 80,
+        goal_diff: 1,
+        live_rating: 6.5,
+        goals: 0,
+        assists: 0,
+        errors_leading_to_goal: 0,
+        yellow_cards: 0,
+        red_cards: 0,
+        condition_pct: 0.76,
+        is_starter: true,
+    };
+    assert_eq!(engine.sub_off_adjustment(7, &live), 0.0);
+    live.errors_leading_to_goal = 1;
+    assert!(engine.sub_off_adjustment(7, &live) > 0.0);
+}
+
+#[test]
 fn costly_error_lifts_live_sub_off_urgency() {
     let staff = CoachSetup::baseline_staff();
     let profile = CoachProfile::from_staff(&staff);

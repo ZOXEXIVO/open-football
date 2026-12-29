@@ -4,7 +4,7 @@
 use nalgebra::Vector3;
 
 /// What one player is doing while the goal is being celebrated.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy)]
 pub(crate) enum Role {
     /// The scorer. Runs away from the goal toward the corner, and gets mobbed.
     Hero,
@@ -17,55 +17,33 @@ pub(crate) enum Role {
     DistantJoy,
     /// The conceding player who goes and gets the ball out of the net.
     Retriever,
-    /// Everyone else on the conceding side. Head down, walk back.
-    Dejected,
+    /// Finish the last stride, pause, then walk directly to the restart.
+    Regroup { leave_ms: u64, walk: f32 },
 }
 
 impl Role {
-    /// How long this man is simply NOT MOVING after the ball goes in.
-    ///
-    /// Nobody's first reaction to a goal is to set off somewhere. A
-    /// conceding side stands still — hands on hips, hands on head, staring
-    /// at the net or at each other — for several seconds before anybody
-    /// walks anywhere, and the man who has just been beaten stands there
-    /// longest of all, because he is usually on the floor when it happens
-    /// and has to get up first.
-    ///
-    /// This was missing entirely and it is the whole of the reported bug:
-    /// the beaten keeper set off for the ball, or trudged toward his
-    /// formation spot, on the very tick the ball crossed the line. There
-    /// was no reaction to draw because there was no reaction.
-    pub(crate) fn stillness_ms(self, beaten: bool) -> u64 {
-        if beaten {
-            // On the floor. He rolls over, gets to his knees, and looks at
-            // it — and only then does he go anywhere, whether that is back
-            // into his goal for the ball or out of it.
-            return 4_200;
-        }
-        match self {
-            Role::Dejected => 1_600,
-            // The retriever's own pause is `FETCH_AFTER_MS`, which already
-            // knows whether his side can afford one. Adding a second one on
-            // top would hold up a team that is chasing the game.
-            _ => 0,
-        }
+    /// Vary the pause and pace independently, without drawing from the match RNG.
+    /// Keep the beaten keeper on his landing spot long enough to get up.
+    pub(crate) fn regroup(id: u32, goal_ms: u64, chasing: bool, keeper: bool) -> Self {
+        let mixed = (id ^ goal_ms as u32).wrapping_mul(2_654_435_761);
+        let leave_ms = if keeper {
+            4_200
+        } else if chasing {
+            1_900 + u64::from(mixed % 1_600)
+        } else {
+            2_200 + u64::from(mixed % 2_200)
+        };
+        // 1.05–1.45 m/s, a little brisker when behind.
+        let walk = 0.084 + ((mixed >> 16) % 33) as f32 * 0.001 + if chasing { 0.012 } else { 0. };
+        Self::Regroup { leave_ms, walk }
     }
 }
 
 /// One player's part in the celebration, fixed at the moment of the goal.
-///
-/// `anchor` is where he was standing when the ball went in, and it is the
-/// reason this is a struct rather than a `(id, role)` pair. Two of the roles
-/// want to move a FRACTION of the way somewhere — a fifth of the way to the
-/// pile-on, half the way back into shape — and computing that fraction from
-/// the player's live position re-computes it every tick, so the target
-/// retreats exactly as fast as he approaches it and he never arrives. It is
-/// a Zeno chase, and it showed up in the recording as the entire conceding
-/// eleven trudging in a straight line at a constant 1.1 m/s for as long as
-/// the celebration lasted. Anchoring the fraction to a FIXED point is what
-/// makes "a fifth of the way" a place rather than a direction.
 pub(crate) struct CastMember {
     pub(crate) id: u32,
     pub(crate) role: Role,
+    /// The starting point for a distant team-mate's run toward the scorer.
     pub(crate) anchor: Vector3<f32>,
+    pub(crate) station: Vector3<f32>,
 }

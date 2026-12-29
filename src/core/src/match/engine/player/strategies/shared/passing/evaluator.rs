@@ -1440,7 +1440,6 @@ impl PassEvaluator {
         let pace = Ball::pass_pace(pass_distance, &ctx.context.conditions);
         let minute = sc::minute_from_ms(ctx.context.total_match_time);
 
-        let field_width = ctx.context.field_size.width as f32;
         let line = passer.side.map(|side| StrikeLine {
             from: passer.position,
             direction,
@@ -1454,6 +1453,7 @@ impl PassEvaluator {
         // The last stride and a half is the receiver's — pressure on his
         // first touch is `receiver_positioning`'s term, not this one's.
         let contested = pass_distance - CONTROL_DISTANCE;
+        let aim = passer.position + direction * pass_distance;
         let mut risk = 0.0_f32;
         for opponent in ctx.players().opponents().all() {
             let to_opponent = opponent.position - passer.position;
@@ -1495,7 +1495,7 @@ impl PassEvaluator {
                 && let Some(line) = &line
                 && let Some(record) = ctx.context.players.by_id(opponent.id)
             {
-                PassBlock::priced(line, &opponent, record, minute, field_width)
+                PassBlock::priced(line, aim, &opponent, record, minute, ctx.context)
             } else {
                 0.0
             };
@@ -1503,6 +1503,10 @@ impl PassEvaluator {
         }
         risk
     }
+
+    /// Even a forced release needs a distinct receiver clear of the
+    /// carrier's first touch. Two metres at the engine's pitch scale.
+    pub(crate) const MIN_PRESSED_DISTANCE: f32 = 16.0;
 
     /// Find the best pass option from available teammates with skill-based personality
     /// Returns (teammate, reason) tuple
@@ -1536,7 +1540,7 @@ impl PassEvaluator {
         let is_under_pressure = ctx.player().pressure().is_under_immediate_pressure();
         let min_pass_distance = if is_under_pressure {
             // Under pressure, allow shorter passes but still avoid huddle passes
-            16.0
+            Self::MIN_PRESSED_DISTANCE
         } else {
             // Not under pressure, still allow short-to-medium passes
             32.0

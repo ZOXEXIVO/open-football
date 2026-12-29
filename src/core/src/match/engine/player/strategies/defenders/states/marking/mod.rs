@@ -12,8 +12,8 @@ use crate::r#match::player::strategies::shared::states::{
 };
 use crate::r#match::player::strategies::shared::team::KeeperVoice;
 use crate::r#match::{
-    ConditionContext, PlayerSide, StateChangeResult, StateProcessingContext,
-    StateProcessingHandler, SteeringBehavior,
+    ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
+    SteeringBehavior,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::DefenceDiag;
@@ -42,7 +42,7 @@ impl StateProcessingHandler for DefenderMarkingState {
         // leans or blocks — the commonest foul in football. See
         // `ContactFoul`.
         let losing_him = man.velocity(ctx).norm() > ctx.player.velocity.norm() + 0.08;
-        if ContactFoul::commits_now(ctx, gap, losing_him) {
+        if ContactFoul::commits_now(ctx, &man, losing_him) {
             return Some(StateChangeResult::with_defender_state_and_event(
                 DefenderState::HoldingLine,
                 Event::PlayerEvent(PlayerEvent::CommitFoul(FoulCommitted {
@@ -198,8 +198,12 @@ impl StateProcessingHandler for DefenderMarkingState {
             // [`DefensiveLine::hold_shape_on_man`]. He may not be dragged
             // across the pitch, but he may go as far up as the man he was
             // given, and inside his own area the man comes first.
-            let desired_position =
-                DefensiveLine::hold_shape_on_man(ctx, desired_position, opponent_to_mark.position);
+            let box_runner = ctx.team().is_box_runner(&opponent_to_mark);
+            let desired_position = if box_runner {
+                desired_position
+            } else {
+                DefensiveLine::hold_shape_on_man(ctx, desired_position, opponent_to_mark.position)
+            };
             // …unless the line is stepping up past a runner, which takes
             // his man with it.
             let desired_position = match LineStep::depth(ctx, desired_position.x) {
@@ -217,12 +221,7 @@ impl StateProcessingHandler for DefenderMarkingState {
             );
 
             let to_desired = desired_position - ctx.player.position;
-            if !opponent_to_mark.has_ball(ctx)
-                && ctx
-                    .context
-                    .penalty_area(ctx.player.side == Some(PlayerSide::Left))
-                    .contains(&opponent_to_mark.position)
-            {
+            if box_runner {
                 // His pace already leads us along the run. Remove the
                 // travel lead here and retain the quality of our read.
                 let offset = to_desired - opponent_velocity * closing_ticks;

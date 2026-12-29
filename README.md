@@ -52,8 +52,10 @@ The project is designed to answer questions like:
 
 ## Features
 
+Open the [full feature tree](.docs/images/features.svg) for 1,104 examples.
+In the standalone SVG, select a section number to return to the index.
 
-[![Open Football simulation tree showing 192 mechanics and 384 examples across eight domains and 64 subsystems.](.docs/images/features.svg)](.docs/images/features.svg)
+[![Open Football overview of 552 features in 161 topics across 21 areas, from match simulation and player careers to the editor and 3D replays.](.docs/images/features.svg#overview)](.docs/images/features.svg)
 
 ## For Football Manager Scouts and Database Editors
 

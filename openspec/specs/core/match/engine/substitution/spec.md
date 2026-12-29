@@ -106,3 +106,57 @@ The incoming-player comparison, emergency goalkeeper choice and injury replaceme
 
 - **WHEN** a seeded fixture with a named coach and a planned late appearance is evaluated locally and through the worker's squad round trip with identical evidence and match state
 - **THEN** the coach chooses the same incoming player, outgoing player and timing, including if the coordinator replays the original fixture locally after a worker failure
+
+### Requirement: Substitution eligibility lasts for the whole match
+
+Each substitution SHALL exchange an active player for an unused substitute from the same team. Once a player has left permanently, the player SHALL remain ineligible to enter or leave again for the rest of the fixture, including extra time. A rejected exchange SHALL leave the lineup, appearances, substitution and replay records, change allowance and windows unchanged.
+
+#### Scenario: A previous change is proposed again
+
+- **WHEN** a starter has been replaced and a later decision tries to remove that starter again, bring that starter back or introduce the same substitute twice
+- **THEN** the team keeps its remaining allowance and only the original change and departure are recorded
+
+#### Scenario: Two players change at the same stoppage
+
+- **WHEN** the manager makes a double substitution
+- **THEN** two distinct active players leave and two distinct unused substitutes enter
+- **AND** both changes count against the team limit and share one opportunity during play
+
+### Requirement: Routine substitutions protect players who came off the bench
+
+A manager SHALL select only active starters for routine tactical, fatigue or development changes, regardless of the time since the last change, a change of roles or the period being played. A player still on the pitch after coming on as a substitute SHALL retain the existing protections for injury, critical exhaustion, youth welfare and emergency goalkeeper cover. A knock alone SHALL NOT make a substitute eligible for routine removal.
+
+#### Scenario: Another change after the first substitute has settled
+
+- **WHEN** two healthy substitutes came on in the 60th minute and the coach wants two more changes in the 82nd minute
+- **THEN** both substitutes stay on and the coach can choose other eligible starters who warrant a change
+
+#### Scenario: No eligible starter remains
+
+- **WHEN** only healthy substitutes would qualify for a routine change, even in extra time
+- **THEN** the manager makes no change and retains the unused allowance
+
+#### Scenario: A necessary replacement
+
+- **WHEN** a substitute suffers a serious injury after coming on and an eligible replacement and allowance remain
+- **THEN** the injured substitute leaves once for an unused teammate and the team spends one further change
+- **AND** the injured player's participation runs from entry to departure and the new substitute is protected from routine removal
+
+### Requirement: A coach uses an available bench late in a match
+
+Once match pressure warrants a substitution, the minimum benefit required for a first change SHALL fall as the remaining playing time decreases. A coach with no individual concern about a starter SHALL treat that observation as neutral when evaluating normal rotation. The coach SHALL continue to rank eligible pairs by their football merits and respect existing stoppages, limits, position coverage, force selection and player welfare.
+
+#### Scenario: A side protecting a lead
+
+- **WHEN** a team leads by one goal late on, has made no changes, and a fit reserve can relieve a tiring starter at a permitted stoppage
+- **THEN** a coach with no adverse evidence about the starter still uses the bench, even with weaker reserves
+
+#### Scenario: No suitable reserve or opportunity
+
+- **WHEN** the only reserve is a goalkeeper with no goalkeeper emergency, the outfield reserves already require protection, the side has no legal opportunity or all active starters are protected
+- **THEN** the manager leaves the bench unused without bypassing those constraints
+
+#### Scenario: The first change has already happened
+
+- **WHEN** a side has used one change, including a medical or interval change
+- **THEN** later decisions use the normal minimum benefit and the remaining allowance

@@ -638,8 +638,32 @@ impl Country {
     }
 
     /// Every one of the country's teams with a fixture on `date`.
-    pub(crate) fn matchday_commitments(&self, date: NaiveDate) -> MatchdayCommitments {
-        MatchdayCommitments::gather(self.schedules(), date)
+    fn matchday_commitments(
+        &mut self,
+        date: NaiveDate,
+        continental: Option<&ContinentalCommitments>,
+    ) -> MatchdayCommitments {
+        let mut day =
+            MatchdayCommitments::gather(self.competitive_schedules().map(|(_, s)| s), date);
+        for league in self.leagues.leagues.iter().filter(|l| l.friendly) {
+            day.include_development(&league.schedule);
+        }
+        for club in &mut self.clubs {
+            let abroad = continental.map_or_else(
+                || {
+                    club.teams.main().is_some_and(|t| {
+                        t.fixture_window
+                            .continental
+                            .upcoming
+                            .iter()
+                            .any(|f| f.date == date)
+                    })
+                },
+                |games| games.dates(club.id).contains(&date),
+            );
+            day.reconcile(club, abroad);
+        }
+        day
     }
 
     /// Build (but do not play) today's matches across every league and
@@ -662,13 +686,22 @@ impl Country {
         ctx: &GlobalContext<'_>,
         _world: WorldSnapshot<'_>,
     ) -> (Vec<Match>, CountryPendingState) {
+        self.build_with_commitments(ctx, None)
+    }
+
+    pub(crate) fn build_with_commitments(
+        &mut self,
+        ctx: &GlobalContext<'_>,
+        continental: Option<&ContinentalCommitments>,
+    ) -> (Vec<Match>, CountryPendingState) {
         debug!(
             "Building matchday for country: {} (Reputation: {})",
             self.name, self.reputation
         );
 
         let teams_by_league = self.teams_by_league();
-        let (league_outputs, commitments) = self.build_league_outputs(ctx, &teams_by_league);
+        let (league_outputs, commitments) =
+            self.build_league_outputs(ctx, &teams_by_league, continental);
         let cup_output = self.build_cup_output(ctx, &commitments);
         let playoff_outputs = self.build_playoff_outputs(ctx, &commitments);
         Self::assemble_build_outputs(league_outputs, cup_output, playoff_outputs)
@@ -688,6 +721,7 @@ impl Country {
         &mut self,
         ctx: &GlobalContext<'_>,
         teams_by_league: &FxHashMap<u32, Vec<u32>>,
+        continental: Option<&ContinentalCommitments>,
     ) -> (Vec<LeagueBuildOutput>, MatchdayCommitments) {
         self.review_financial_cases(ctx.simulation.date.date());
         let clubs = &self.clubs;
@@ -716,7 +750,7 @@ impl Country {
                 league.open_matchday(clubs, &league_ctx)
             })
             .collect();
-        let commitments = self.matchday_commitments(ctx.simulation.date.date());
+        let commitments = self.matchday_commitments(ctx.simulation.date.date(), continental);
         let clubs = &self.clubs;
         let outputs = self
             .leagues

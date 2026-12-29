@@ -694,15 +694,13 @@ impl CrossModel {
         let Some(line) = Self::strike_line(ctx, cross_type, aim_point, delivery) else {
             return 1.0;
         };
-        let field_width = ctx.context.field_size.width as f32;
         ctx.players()
             .opponents()
             .all()
             .filter_map(|opponent| {
-                ctx.context
-                    .players
-                    .by_id(opponent.id)
-                    .map(|record| PassBlock::priced(&line, &opponent, record, minute, field_width))
+                ctx.context.players.by_id(opponent.id).map(|record| {
+                    PassBlock::priced(&line, aim_point, &opponent, record, minute, ctx.context)
+                })
             })
             .fold(1.0, |past, blocked| past * (1.0 - blocked))
     }

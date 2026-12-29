@@ -78,6 +78,14 @@ impl Player {
             > 0
     }
 
+    /// The cached flag normally describes the regular side's next fixture.
+    /// An older flag without a corresponding counter still blocks selection.
+    pub(crate) fn banned_for(&self, family: CompetitionFamily) -> bool {
+        self.is_suspended_in(family)
+            || (self.player_attributes.is_banned
+                && !self.is_suspended_in(self.player_attributes.discipline.awaiting))
+    }
+
     /// His team's next competitive fixture belongs to `family`. Whether he
     /// is banned for it follows from the suspensions he carries there.
     pub fn on_next_fixture_family(&mut self, family: CompetitionFamily) {

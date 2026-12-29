@@ -167,6 +167,15 @@ Skill SHALL enter as a duel between the blocker and the striker's technique for 
 
 A block SHALL turn the ball loose, not hand it to the blocker, except when it was struck into his feet and he controls it. The block SHALL count as his touch.
 
+For a targeted pass expected to reach a defender below 0.9 m, the contest SHALL defer his single attempt until the ball is a stride or less from drawing level with him in either of these situations.
+
+- The pass started inside his penalty area and the ball is still there.
+- The pass started outside and targets a point inside, with an intended length no greater than the depth of the area. This applies from release, even while the ball is outside.
+
+The passer SHALL assess the lane with the same timing and reach as the contest.
+
+In either situation the same attempt SHALL account for the increased chance of a low ball striking the defender’s planted feet even if the active charge-down misses. Only a low exchange already inside the area SHALL increase his commitment to a lunge. The defender SHALL still need to reach the ball when it arrives. A missed attempt SHALL NOT grant another attempt on that flight.
+
 #### Scenario: A ball struck into a man a stride away is charged down
 - **WHEN** a pass is struck along a line through an opponent a stride from the striker, and the ball is below his standing reach as it reaches him
 - **THEN** he has a chance of blocking it that does not depend on having read the pass, and it is greatest when he is square on the line
@@ -194,6 +203,20 @@ A block SHALL turn the ball loose, not hand it to the blocker, except when it wa
 #### Scenario: The rate does not walk with the level
 - **WHEN** blockers and strikers of equal standing meet in the same situations at a low and at a high level of football
 - **THEN** the share of passes blocked is the same at both levels
+
+#### Scenario: A marker crosses the line of a short entry
+- **WHEN** a low pass travels 10 m from outside the area to a receiver inside and a defender moves across its line before it reaches him
+- **THEN** the defender keeps his one attempt until the last stride even if the ball is still outside the area
+- **AND** the ball can pass him if he misses or moves out of reach
+
+#### Scenario: A low exchange inside the area invites a lunge
+- **WHEN** a low pass between two attackers in the area travels beyond a defender’s body but within leg reach and he has time to react
+- **THEN** he commits more strongly to the lunge than on a short entry from outside
+- **AND** an opponent beyond leg reach cannot block the pass
+
+#### Scenario: A high delivery or a long entry keeps its usual timing
+- **WHEN** the ball will reach the defender above 0.9 m, the intended pass from outside is longer than the depth of the area, or both the origin and the intended destination are outside
+- **THEN** the defender uses the normal block timing and height limits
 
 ### Requirement: A block's deflection follows the blocker's time to react
 Where a blocked ball goes SHALL follow the same time to react that decides the block. The less time the blocker had, the more of the ball's own line and pace the deflection SHALL keep. The more time he had, the more it SHALL be directed away from his own goal. A blocked ball that crosses the blocker's own goal line wide of the posts SHALL restart with a corner.

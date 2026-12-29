@@ -181,6 +181,8 @@ impl SquadStandingView {
 pub struct MatchdayAssignment {
     pub date: NaiveDate,
     pub team_id: u32,
+    /// The decision without a first-team pin, restored if it is withdrawn.
+    pub(crate) ordinary: Option<u32>,
 }
 
 #[derive(Debug, Clone)]
@@ -2173,7 +2175,28 @@ impl Player {
 
     /// The club has decided which of its sides he is with on `date`.
     pub fn on_matchday_assigned(&mut self, date: NaiveDate, team_id: u32) {
-        self.matchday_assignment = Some(MatchdayAssignment { date, team_id });
+        self.matchday_assignment = Some(MatchdayAssignment {
+            date,
+            team_id,
+            ordinary: Some(team_id),
+        });
+    }
+
+    pub(crate) fn settle_matchday_claim(
+        &mut self,
+        date: NaiveDate,
+        main: Option<u32>,
+        ordinary: Option<u32>,
+    ) {
+        if self.matchday_assignment.is_some_and(|a| a.date > date) {
+            return;
+        }
+        let side = main.filter(|_| self.is_force_match_selection).or(ordinary);
+        self.matchday_assignment = side.map(|team_id| MatchdayAssignment {
+            date,
+            team_id,
+            ordinary,
+        });
     }
 
     /// The club has taken back what it decided for the day.
@@ -2185,7 +2208,13 @@ impl Player {
     pub fn assigned_side_on(&self, date: NaiveDate) -> Option<u32> {
         self.matchday_assignment
             .filter(|a| a.date == date)
-            .map(|a| a.team_id)
+            .and_then(|a| {
+                if self.is_force_match_selection {
+                    Some(a.team_id)
+                } else {
+                    a.ordinary
+                }
+            })
     }
 
     /// His club has accepted a bid for him, or his transfer is agreed.

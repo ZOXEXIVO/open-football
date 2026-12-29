@@ -24,8 +24,16 @@ impl GoalCelebration {
     /// frequency of live outfield decisions.
     const STRIDE_CHANGE: f32 = 0.006;
 
-    /// Move `player` toward `target` at `speed` units per tick, and let
-    /// whatever leap he is in the middle of run its course.
+    /// Run out the last stride in its original direction. A defender on
+    /// the line must stop there rather than coast through the net.
+    pub(crate) fn brake(player: &mut MatchPlayer, width: f32, height: f32) {
+        let mut velocity = player.velocity - player.velocity.cap_magnitude(Self::STRIDE_CHANGE);
+        let x = player.position.x;
+        velocity.x = velocity.x.clamp((-x).min(0.), (width - x).max(0.));
+        Self::step(player, velocity, width, height);
+    }
+
+    /// Move `player` toward `target` at `speed` units per tick.
     pub(crate) fn steer(
         player: &mut MatchPlayer,
         target: Vector3<f32>,
@@ -33,15 +41,11 @@ impl GoalCelebration {
         field_width: f32,
         field_height: f32,
     ) {
-        let (height, rise) = MatchPlayer::fall(player.height, player.vertical_speed);
-        player.height = height;
-        player.vertical_speed = rise;
-
         let dx = target.x - player.position.x;
         let dy = target.y - player.position.y;
         let distance = (dx * dx + dy * dy).sqrt();
         if speed <= 0.0 || distance < 0.05 {
-            player.velocity = Vector3::zeros();
+            Self::step(player, Vector3::zeros(), field_width, field_height);
             return;
         }
 
@@ -51,9 +55,17 @@ impl GoalCelebration {
         let change = Self::STRIDE_CHANGE;
         let arrival = (change * change + 2.0 * change * distance).sqrt() - change;
         let desired = Vector3::new(dx, dy, 0.0) * (speed.min(arrival) / distance);
-        player.velocity += (desired - player.velocity).cap_magnitude(change);
-        player.position.x += player.velocity.x;
-        player.position.y += player.velocity.y;
+        let velocity = player.velocity + (desired - player.velocity).cap_magnitude(change);
+        Self::step(player, velocity, field_width, field_height);
+    }
+
+    fn step(player: &mut MatchPlayer, velocity: Vector3<f32>, field_width: f32, field_height: f32) {
+        (player.height, player.vertical_speed) =
+            MatchPlayer::fall(player.height, player.vertical_speed);
+        player.velocity = velocity;
+        if velocity == Vector3::zeros() {
+            return;
+        }
 
         // A celebration can take a player behind the goal line — that is
         // where the corner flag is, and it is where the ball is — but not
@@ -63,14 +75,14 @@ impl GoalCelebration {
         // bar can never quite get to it.
         let reach_behind = GoalNet::DEPTH + GoalNet::GIVE_BACK;
         #[cfg(feature = "match-logs")]
-        let before = player.position;
-        player.position.x = player
-            .position
-            .x
-            .clamp(-reach_behind, field_width + reach_behind);
-        player.position.y = player.position.y.clamp(
-            Self::TOUCHLINE_MARGIN,
-            field_height - Self::TOUCHLINE_MARGIN,
+        let before = player.position + velocity;
+        player.position.x =
+            (player.position.x + velocity.x).clamp(-reach_behind, field_width + reach_behind);
+        // A player already nearer the line can step back in at his own pace.
+        let y = player.position.y;
+        player.position.y = (y + velocity.y).clamp(
+            y.min(Self::TOUCHLINE_MARGIN),
+            y.max(field_height - Self::TOUCHLINE_MARGIN),
         );
         // The celebration's own boundary, booked against the same
         // `boundary_clamp` control row as the match one: it can only undo

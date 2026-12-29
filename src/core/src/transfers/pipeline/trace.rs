@@ -36,6 +36,8 @@
 //!     destination: the asset class, the unsolicited-target verdict, the
 //!     guard's reach and both money terms, the destination-level floors and
 //!     the minutes read
+//!   * `selection` — the final first-team decision and the gates before it
+//!   * `suspension` — what a completed game counted against a player's ban
 //!
 //! `list` and `exit` are the seller-side half. A move that never happens
 //! leaves no evidence, and neither does a sale that should never have
@@ -46,6 +48,8 @@
 //! Per memory `feedback_keep_match_debug_data`, this is kept after the
 //! campaign that motivated it, not deleted.
 
+#[cfg(test)]
+use std::cell::RefCell;
 use std::env;
 use std::sync::OnceLock;
 
@@ -56,10 +60,37 @@ use crate::{Player, PlayerSquadStatus, PlayerStatusType};
 /// Funnel tracer for one player id. Zero-cost when disarmed.
 pub struct TransferTrace;
 
+#[cfg(test)]
+thread_local! {
+    static CAPTURE: RefCell<Option<(u32, Vec<String>)>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+impl TransferTrace {
+    /// Scope tests to one worker without changing process-wide environment
+    /// variables or the trace used by other concurrent simulations.
+    pub(crate) fn capture<T>(id: u32, run: impl FnOnce() -> T) -> (T, Vec<String>) {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                CAPTURE.take();
+            }
+        }
+        assert!(CAPTURE.replace(Some((id, Vec::new()))).is_none());
+        let _reset = Reset;
+        let result = run();
+        (result, CAPTURE.take().unwrap().1)
+    }
+}
+
 impl TransferTrace {
     /// The traced player id, or `None` when `OF_TRACE_PLAYER` is unset or
     /// unparseable. Read once for the lifetime of the process.
     pub fn target() -> Option<u32> {
+        #[cfg(test)]
+        if let Some(id) = CAPTURE.with_borrow(|c| c.as_ref().map(|(id, _)| *id)) {
+            return Some(id);
+        }
         static TARGET: OnceLock<Option<u32>> = OnceLock::new();
         *TARGET.get_or_init(|| {
             env::var("OF_TRACE_PLAYER")
@@ -79,6 +110,18 @@ impl TransferTrace {
     /// docs; `detail` is free-form `key=value` text so the whole trace can be
     /// grepped per stage and pasted as a table.
     pub fn line(player_id: u32, stage: &str, detail: impl AsRef<str>) {
+        #[cfg(test)]
+        if CAPTURE.with_borrow_mut(|c| {
+            let Some((id, lines)) = c else {
+                return false;
+            };
+            if *id == player_id {
+                lines.push(format!("{stage} {}", detail.as_ref()));
+            }
+            true
+        }) {
+            return;
+        }
         eprintln!("[of-trace {player_id}] {stage:<9} | {}", detail.as_ref());
     }
 

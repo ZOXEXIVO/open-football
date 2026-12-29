@@ -290,6 +290,8 @@ pub struct PlayerActor {
     /// [`Gait::despair`] and [`Gait::elation`].
     despair: f32,
     elation: f32,
+    /// Ground displacement over the next step after conceding, in metres.
+    return_step: Vec3,
     /// Which way he is going relative to his CHEST — see [`Gait::course`],
     /// which carries the same vector read against his legs instead. Its own
     /// field rather than a derivation at the point of use because the
@@ -1070,11 +1072,6 @@ struct GaitParts {
     throwing: Option<Kick>,
     tossing: Option<Kick>,
     trapping: Option<Kick>,
-    taking: f32,
-    on_head: f32,
-    on_hips: f32,
-    doubled: f32,
-    reaction_gesture: f32,
     idle: Idle,
     afoot: f32,
 }
@@ -1100,8 +1097,7 @@ impl Actors {
     pub(crate) const BALL_RADIUS: f32 = 0.16;
     /// Ground speed, in metres per second, that counts as flat out.
     pub(crate) const SPRINT: f32 = 6.0;
-    /// Above this a player with no ball to watch faces where he is going, and
-    /// below it he keeps the heading he has.
+    /// Ordinary movement threshold. The walk after conceding has its own turn.
     const MOVING: f32 = 1.1;
     /// **The pace band in which an outfielder turns from the ball onto his
     /// run**, in metres a second: going across the ball's line…
@@ -3887,6 +3883,8 @@ impl Actors {
             // it he was the one man in either squad whose close-up still
             // opened on his ear.
             Vec3::new(0.0, 0.0, -position.z.signum())
+        } else if actor.despair > Aftermath::NOTHING {
+            actor.return_bearing()
         } else if actor.is_goalkeeper && ball.on_pitch && !unwatched {
             // **A goalkeeper stays square to the play, and opens up as he
             // gets going — but he never turns his back on the ball.**
@@ -5263,32 +5261,6 @@ impl PlayerActor {
             .map(|kick| if kick.foot < 0.0 { -1.0 } else { 1.0 })
     }
 
-    /// **How this man takes a goal**, as the three weights [`Gait`] carries:
-    /// hands on his head, hands on his hips, bent double over his knees.
-    /// What is left over is his arms hanging, which is the fourth.
-    ///
-    /// One draw per player, held for the match, off its own salt — see
-    /// [`Complexion::reaction`]. It was `carriage > 0`, which is to say a
-    /// coin flip between two poses with every goalkeeper on the pitch taking
-    /// the same one; a conceding eleven that splits four ways is the
-    /// difference between a reaction and a formation.
-    ///
-    /// Keepers still lean heavily toward the head, and should: he is the man
-    /// the camera cuts to, and hands on the head is the picture.
-    fn taking_it(&self) -> (f32, f32, f32) {
-        if self.is_goalkeeper {
-            return (0., 0., 0.);
-        }
-        match Complexion::reaction(self.id) {
-            0..28 => (1.0, 0.0, 0.0),
-            28..54 => (0.0, 1.0, 0.0),
-            54..76 => (0.0, 0.0, 1.0),
-            // …and the rest simply hang their arms, which is what all three
-            // being zero means.
-            _ => (0.0, 0.0, 0.0),
-        }
-    }
-
     /// Which side of his body he committed to, −1..1. See [`Gait::lead`].
     pub(super) fn lead(&self) -> f32 {
         let travel = self.tip.length();
@@ -5521,24 +5493,6 @@ impl PlayerActor {
         let throwing = self.kick.filter(|kick| kick.kind == Strike::Throw);
         let tossing = self.kick.filter(|kick| kick.kind == Strike::ThrowIn);
         let trapping = self.kick.filter(|kick| kick.kind == Strike::Trap);
-        // How he took the goal — the weight, and then which of the four
-        // reactions is his. Worked once here rather than four times below,
-        // because the four are one draw and have to stay exclusive.
-        let taking = self.despair
-            * (1.0 - self.carry)
-            * (1.0 - self.dive)
-            // …and not while he is still on the grass, where `beaten` has
-            // him. Every one of the four is a pose for a man standing up,
-            // and half a standing slump composed onto a body that is
-            // kneeling folds it through another twenty degrees on top of a
-            // fold it has already been given twice.
-            * (1.0 - grounded)
-            * (1.0 - (self.speed / Actors::SPRINT).clamp(0.0, 1.0));
-        let (on_head, on_hips, doubled) = self.taking_it();
-        let reaction_gesture = self.keeper_gesture();
-        // …and what he is doing with a match in which nothing has happened
-        // to him, which is most of one.
-        let idle = self.gesture;
         // Nobody is taking a step of any kind off his feet.
         let afoot = (1.0 - off_his_feet) * (1.0 - jump) * (1.0 - self.hop);
         GaitParts {
@@ -5552,12 +5506,7 @@ impl PlayerActor {
             throwing,
             tossing,
             trapping,
-            taking,
-            on_head,
-            on_hips,
-            doubled,
-            reaction_gesture,
-            idle,
+            idle: self.gesture,
             afoot,
         }
     }
@@ -5565,25 +5514,13 @@ impl PlayerActor {
     fn gait_tail(&self, gait: &mut Gait, parts: &GaitParts) {
         let GaitParts {
             afoot,
-            doubled,
             grounded,
             idle,
             jump,
             kneeling,
             off_his_feet,
-            on_head,
-            on_hips,
-            reaction_gesture,
-            taking,
             ..
         } = *parts;
-        // How he took the goal — and only while he is not doing
-        // anything else. A man with his hands on his head is not
-        // running flat out, is not holding a ball and is not lying on
-        // the floor, so each of those takes the slump back off him
-        // rather than fighting it. Notably the beaten keeper: he ends
-        // the reaction by walking into his own net for the ball, and
-        // the cradle has to win from the moment he picks it up.
         gait.block = self.body_block().unwrap_or_default();
         gait.lunge = self.standing_reach();
         gait.duel = self.contest.pose(self, afoot);
@@ -5591,28 +5528,18 @@ impl PlayerActor {
         if gait.carrying > 0. {
             gait.dribble = Dribble::new(Complexion::footedness(self.id), gait.duel, gait.run);
         }
-        gait.despair = taking;
+        gait.hands_on_hips = idle.hands_on_hips;
+        gait.doubled_over = idle.doubled_over;
+        gait.urging = idle.urging;
+        gait.pointing = idle.pointing;
+        self.react_to_concession(gait, afoot);
         // The celebration, by contrast, is mostly done at a sprint, so
         // it deliberately survives the run — a man wheeling away with
         // his arms up is the picture.
         gait.elation = self.elation * (1.0 - self.carry) * (1.0 - self.dive);
         if self.is_goalkeeper {
-            gait.despair *= 0.30;
             gait.elation *= 0.32;
         }
-        // Which of the four reactions is his. Whole weights, mood
-        // included — see [`Gait::hands_to_head`].
-        gait.hands_to_head = taking * on_head * reaction_gesture;
-        // Hands on the hips are two things at once: how some men take a
-        // goal, and what a man does standing about. They cannot both be
-        // on — `gesturing` is gated on nothing having happened — so the
-        // two channels simply add. Bent over his knees likewise.
-        gait.hands_on_hips =
-            (taking * on_hips * reaction_gesture + idle.hands_on_hips).clamp(0.0, 1.0);
-        gait.doubled_over =
-            (taking * doubled * reaction_gesture + idle.doubled_over).clamp(0.0, 1.0);
-        gait.urging = idle.urging;
-        gait.pointing = idle.pointing;
         gait.rising = self.rising();
         // How far the carriage has him over, as an ANGLE — the one
         // thing the pose has never known about the transform it is
@@ -5708,6 +5635,7 @@ mod keeper_motion;
 mod locomotion;
 use locomotion::Motion;
 pub(crate) mod pre_roll;
+mod regroup;
 #[cfg(test)]
 mod rehearsal;
 pub(crate) mod squad;
@@ -6884,35 +6812,40 @@ mod flight {
         }
     }
 
-    /// **The two men in the picture must not take the goal the same way.**
-    ///
-    /// The reaction was a coin flip off `Complexion::carriage`, which every
-    /// goalkeeper overrode anyway — so both keepers on the pitch, and half
-    /// the outfielders, did the identical thing. Four reactions off their
-    /// own salt, and a squad splits across all of them.
     #[test]
-    fn a_conceding_eleven_reacts_four_ways() {
-        let mut seen = [0u32; 4];
-        for id in 1..40u32 {
-            let mut actor = PlayerActor::new(id, id % 12 == 0, true);
-            actor.despair = 1.0;
-            let (head, hips, doubled) = actor.taking_it();
-            let which = match (head, hips, doubled) {
-                (1.0, _, _) => 0,
-                (_, 1.0, _) => 1,
-                (_, _, 1.0) => 2,
-                _ => 3,
+    fn conceding_prompts_varied_brief_upright_reactions() {
+        let mut seen = [false; 4];
+        for id in 1..=48 {
+            let mut actor = PlayerActor::new(id, false, true);
+            actor.despair = 1.;
+            actor.goal_since = Some(0.);
+            assert_eq!(actor.gait().despair, 0.);
+            actor.goal_since = Some(1.);
+            let g = actor.gait();
+            assert!(g.despair > 0.99);
+            assert_eq!(g.doubled_over, 0.);
+            assert_eq!(g.hands_to_head * g.hands_on_hips, 0.);
+            let pose = if g.hands_to_head > 0. {
+                0
+            } else if g.hands_on_hips > 0. {
+                1
+            } else if g.look.abs() > 0. {
+                2
+            } else {
+                3
             };
-            seen[which] += 1;
-            // Exactly one of them, always: the four are picked, not blended.
-            assert!(
-                (head + hips + doubled - 1.0).abs() < 1e-6 || head + hips + doubled == 0.0,
-                "player {id} is doing two things at once: {head} {hips} {doubled}"
+            seen[pose] = true;
+            actor.speed = 0.875;
+            let walking = actor.gait();
+            assert_eq!(
+                walking.despair + walking.hands_to_head + walking.hands_on_hips,
+                0.
             );
+            actor.speed = 0.;
+            actor.goal_since = Some(3.);
+            assert_eq!(actor.gait().despair, 0.);
         }
-        for (which, count) in seen.iter().enumerate() {
-            assert!(*count > 0, "nobody in the squad takes it reaction {which}");
-        }
+        assert!(seen.into_iter().all(|present| present));
     }
 
     /// An outfielder heading a ball is a metre off the ground and is still
@@ -7497,6 +7430,7 @@ mod kicks {
         // Then the pose: the hold has to beat the reaction to the goal.
         let mut actor = PlayerActor::new(7, false, true);
         actor.despair = 1.0;
+        actor.goal_since = Some(1.);
         assert!(
             actor.gait().despair > 0.9,
             "he has just conceded and is not showing it"

@@ -12,12 +12,13 @@
 //! side, everything played before a move, and a player with no club at
 //! all. Caps come from his own country's national sides.
 
+use super::appearances::ClubAppearances;
 use super::{PlayerMatchItem, PlayerMatchResult};
 use crate::I18n;
 use crate::shared::played_fixture::PlayedFixture;
 use chrono::NaiveDateTime;
 use core::league::season::Season;
-use core::r#match::MatchResult;
+use core::r#match::{MatchResult, PlayerMatchEndStats};
 use core::{Player, SimulatorData, Team};
 
 /// One resolved appearance, kept with its kickoff so the whole list can be
@@ -44,11 +45,12 @@ impl PlayerMatchCollector {
         team: Option<&Team>,
     ) -> Vec<PlayerMatchItem> {
         let clubs = Self::clubs(data, player, team);
+        let appearances = ClubAppearances::new(player, data.date.date());
 
         let mut dated: Vec<DatedItem> = Vec::new();
         for club in clubs.iter().filter_map(|club_id| data.club(*club_id)) {
             for squad in &club.teams.teams {
-                Self::collect_from_history(data, i18n, player, squad, &mut dated);
+                Self::collect_from_history(data, i18n, &appearances, squad, &mut dated);
             }
         }
         Self::collect_international(data, player, &clubs, &mut dated);
@@ -111,7 +113,7 @@ impl PlayerMatchCollector {
     fn collect_from_history(
         data: &SimulatorData,
         i18n: &I18n,
-        player: &Player,
+        appearances: &ClubAppearances<'_>,
         team: &Team,
         out: &mut Vec<DatedItem>,
     ) {
@@ -119,10 +121,13 @@ impl PlayerMatchCollector {
             .match_history
             .items()
             .iter()
-            .filter(|played| played.took_the_field(player.id))
+            .filter(|played| played.took_the_field(appearances.player_id))
         {
             let fixture = PlayedFixture::read(data, i18n, team, played);
-            out.push(DatedItem {
+            let line = fixture
+                .result
+                .and_then(|result| Self::stat_line(result, appearances.player_id));
+            let mut row = DatedItem {
                 kickoff: fixture.kickoff,
                 borrows_season: fixture.season.is_none(),
                 item: PlayerMatchItem {
@@ -135,13 +140,25 @@ impl PlayerMatchCollector {
                     opponent_name: fixture.opponent_name,
                     is_home: fixture.is_home,
                     competition_name: fixture.competition_name,
+                    minutes: line.map(|s| u32::from(s.minutes_played)),
+                    goals: line.map(|s| s.goals),
                     result: Some(PlayerMatchResult {
                         match_id: fixture.match_id,
                         home_goals: fixture.home_goals,
                         away_goals: fixture.away_goals,
                     }),
                 },
-            });
+            };
+            if line.is_none() {
+                appearances.recover(
+                    &mut row.item,
+                    team.id,
+                    played,
+                    fixture.competition_slug,
+                    fixture.result,
+                );
+            }
+            out.push(row);
         }
     }
 
@@ -180,13 +197,13 @@ impl PlayerMatchCollector {
             let Some(ref result) = fixture.result else {
                 continue;
             };
-            let appeared = data
+            let Some(line) = data
                 .match_store
                 .get(&fixture.match_id)
-                .is_some_and(|mr| Self::appeared(mr, player.id));
-            if !appeared {
+                .and_then(|mr| Self::stat_line(mr, player.id))
+            else {
                 continue;
-            }
+            };
 
             let kickoff = fixture.date.and_hms_opt(20, 0, 0).unwrap_or_default();
 
@@ -203,6 +220,8 @@ impl PlayerMatchCollector {
                     opponent_name: fixture.opponent_country_name.clone(),
                     is_home: fixture.is_home,
                     competition_name: fixture.competition_name.clone(),
+                    minutes: Some(u32::from(line.minutes_played)),
+                    goals: Some(line.goals),
                     result: Some(PlayerMatchResult {
                         match_id: fixture.match_id.clone(),
                         home_goals: result.home_score,
@@ -232,15 +251,9 @@ impl PlayerMatchCollector {
         }
     }
 
-    /// Did the player take the field? The engine writes a stat line for
-    /// everyone it had on the pitch and for nobody else, so this is the
-    /// appearance test — an unused substitute is named in a squad but has
-    /// no entry here.
-    fn appeared(match_result: &MatchResult, player_id: u32) -> bool {
-        match_result
-            .details
-            .as_ref()
-            .is_some_and(|details| details.player_stats.contains_key(&player_id))
+    /// A stat line also confirms a cap, even for a substitute with zero full minutes.
+    fn stat_line(result: &MatchResult, player_id: u32) -> Option<&PlayerMatchEndStats> {
+        result.details.as_ref()?.player_stats.get(&player_id)
     }
 }
 
@@ -337,15 +350,15 @@ mod tests {
     fn appearance_is_the_stat_line_not_squad_membership() {
         let m = played(1, 2, &[10, 11, 20]);
         // 10 started, 20 started for the other side.
-        assert!(PlayerMatchCollector::appeared(&m, 10));
-        assert!(PlayerMatchCollector::appeared(&m, 20));
+        assert!(PlayerMatchCollector::stat_line(&m, 10).is_some());
+        assert!(PlayerMatchCollector::stat_line(&m, 20).is_some());
         // 12 is a named substitute who came on but never got a stat line
         // written — treat that as not having played.
-        assert!(!PlayerMatchCollector::appeared(&m, 12));
+        assert!(PlayerMatchCollector::stat_line(&m, 12).is_none());
         // 22 is an unused substitute: named, no stat line, no appearance.
-        assert!(!PlayerMatchCollector::appeared(&m, 22));
+        assert!(PlayerMatchCollector::stat_line(&m, 22).is_none());
         // 99 was never involved at all.
-        assert!(!PlayerMatchCollector::appeared(&m, 99));
+        assert!(PlayerMatchCollector::stat_line(&m, 99).is_none());
     }
 
     fn row(borrows_season: bool, opening_year: i32, crosses_new_year: bool) -> DatedItem {
@@ -363,6 +376,8 @@ mod tests {
                 opponent_name: String::new(),
                 is_home: true,
                 competition_name: String::new(),
+                minutes: None,
+                goals: None,
                 result: None,
             },
         }

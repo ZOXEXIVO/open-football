@@ -331,7 +331,13 @@ When releasing players for another club side, the club SHALL reserve the eligibl
 
 ### Requirement: Force Match Selection pins the player to the first team
 
-When a club's first team has a competitive fixture, a player at that club with Force Match Selection set SHALL be placed with the first team for that fixture and SHALL start when he is eligible and a legal XI can accommodate him, regardless of the club side he is registered with and regardless of another side of the club playing that day. The first team's matchday pool SHALL include him even when another side of the club plays, and the side that fields him SHALL be the first team. A pinned player claimed by the first team SHALL represent no other club side on that day. Hard eligibility SHALL take precedence: a pinned player who cannot be named by the first team SHALL not be named by any of the club's sides on that day. On a day when the club's first team has no competitive fixture, the setting SHALL have no effect on match selection and his registered side SHALL select him by its ordinary rules. Sides below the first team SHALL not treat the setting as a forced start. Switching the setting on SHALL act only on match selection; with all football evidence held equal, toggling it SHALL leave his regular squad and his club's employment and market decisions identical. Minutes and performances he actually records can inform later decisions.
+For every competitive first-team fixture, the club SHALL reserve each player with Force Match Selection set for the first team, regardless of his regular squad or other club fixtures that day. The first team SHALL consider him even when his usual side plays and SHALL start him when he is eligible and a legal XI can accommodate him. No other club side SHALL name him that day, including when a first-team restriction prevents his selection.
+
+The club SHALL use the setting effective when it selects its teams. The setting SHALL survive season rollover and internal squad moves during a continuous spell with the playing club. A change made after the teams are selected SHALL leave the completed selection intact. When several pins cannot all fit the XI, the club SHALL use its deterministic choice among eligible pinned players for the available goalkeeper and outfield places.
+
+Eligibility SHALL follow the actual competition and fixture. Only a suspension applicable to that fixture SHALL block a start on disciplinary grounds. Once the last required absence has been served, the club SHALL honour the setting at the next eligible competitive first-team fixture without another editor action. A future transfer agreement alone SHALL leave a player eligible at his present club until the move takes effect.
+
+On a day with no competitive first-team fixture, the setting SHALL have no effect on match selection and the player's usual side SHALL select him by its ordinary rules. Sides below the first team SHALL NOT treat the setting as a forced start. Switching the setting on SHALL affect match selection only. With all football evidence held equal, toggling it SHALL leave his regular squad and his club's employment and market decisions identical. Minutes and performances he actually records can inform later decisions.
 
 #### Scenario: Juventus and Juventus U20 play on the same day
 
@@ -356,7 +362,7 @@ When a club's first team has a competitive fixture, a player at that club with F
 #### Scenario: The club assigns a forced reserve player to cover a first-team absence
 
 - **WHEN** the first team has a competitive fixture, the club would assign him to cover the same absence with the setting off, and he is eligible to start
-- **THEN** the senior side starts him and the setting adds no second claim on him; he remains on his regular squad
+- **THEN** the senior side starts him and the setting adds no second claim on him. He remains on his regular squad
 
 #### Scenario: A forced goalkeeper sits in the B team
 
@@ -372,7 +378,61 @@ When a club's first team has a competitive fixture, a player at that club with F
 #### Scenario: Switching the setting on changes only match selection
 
 - **WHEN** reviews of the same club are compared with the setting on and off and all football evidence is equal
-- **THEN** his regular squad and his club's employment and market decisions are identical, and only the first team's matchday selection changes
+- **THEN** his regular squad and his club's employment and market decisions are identical, and any differences are confined to matchday assignment and selection
+
+#### Scenario: A Palermo U20 midfielder starts across the season boundary
+
+- **WHEN** a fit U20 attacking midfielder at Palermo is pinned during one season, stays with the club and is eligible throughout the next season's opening league and cup fixtures with space in the XI
+- **THEN** he starts each of those competitive fixtures for Palermo even with a full first-team roster and remains registered with Palermo U20
+- **AND** each actual start counts once for the first team in the competition played
+
+#### Scenario: A league suspension leaves the cup open
+
+- **WHEN** the same player has one league-only suspension match left and the senior team plays a cup tie, then two league games, with no other restriction or competing pin
+- **THEN** he starts the cup tie, misses the first league game and starts the second league game without being promoted or pinned again
+- **AND** no other side names him on the suspended matchday and he receives no tactical omission for it
+
+#### Scenario: An agreement for next season
+
+- **WHEN** a fit pinned U20 player has signed a future move, his current club's first team and U20s both play and he remains eligible to start for the first team
+- **THEN** he starts only for the current first team and his future employer gains no playing rights
+
+#### Scenario: The manager changes the setting before selection
+
+- **WHEN** a pin is withdrawn after the previous day's assignments and before the teams are selected
+- **THEN** ordinary release and call-up rules apply, preserving any independent assignment and leaving no forced start
+
+#### Scenario: A suspension belongs to another competition
+
+- **WHEN** a pinned reserve has a continental-only ban and is eligible for the first team's league match with a place available
+- **THEN** he starts that league match even when his previous availability assessment concerned the continental tie
+- **AND** he remains suspended for the qualifying continental match
+
+### Requirement: The player trace explains a first-team selection
+
+When tracing one player, the system SHALL report his club's final decision for each competitive first-team fixture while he belongs to a club squad. It SHALL identify the fixture, competition, player, club, regular squad, effective matchday assignment, setting at selection time, candidate inclusion, eligibility and final outcome. The outcome SHALL distinguish a start, a bench place and absence. For a missed forced start it SHALL distinguish an eligibility or availability restriction, an assignment conflict, too many pins for the available places and an unexplained failure to offer or start an eligible player. Missing evidence SHALL remain explicit.
+
+For a relevant suspension the trace SHALL identify its scope and show whether the completed fixture reduced the remaining term. Tracing SHALL leave assignments, selections, results and player state unchanged.
+
+#### Scenario: A visitor fails a check before reaching the XI
+
+- **WHEN** the traced player belongs to the U20s and a required registration is missing for the first team's league game
+- **THEN** the trace identifies the active setting, regular side, league fixture and registration restriction even if the player never reached the selection pool
+
+#### Scenario: A traced player serves a ban
+
+- **WHEN** a traced pinned midfielder misses the league fixture that serves his one remaining match
+- **THEN** the selection reports a league suspension and the completed result reports one match remaining before service and zero afterwards
+
+#### Scenario: More pins than places
+
+- **WHEN** two fit keepers are forced for the same first-team game and the traced keeper is the substitute
+- **THEN** his final selection record identifies the competing pins and bench place once even if the team was assessed twice
+
+#### Scenario: A player is no longer pinned
+
+- **WHEN** the player was pinned for a previous game and the setting is off at the next selection
+- **THEN** the next trace reports the setting off and the actual decision for that fixture without reinterpreting the earlier record
 
 ### Requirement: Continental competition squads have their own registration
 

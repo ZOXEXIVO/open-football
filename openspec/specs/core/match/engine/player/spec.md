@@ -23,6 +23,8 @@ A player in possession SHALL evaluate candidate passes using a combination of di
 ### Requirement: Shot decision and shot type classification
 An attacking player in possession within shooting range SHALL decide whether to shoot based on their position, angle to goal, pressure, and the tactical situation, and every shot taken SHALL be classified into a shot type (e.g. open-play foot strike, header, volley, one-on-one, cutback, rebound, penalty, direct free kick) that determines its baseline conversion quality independently of shot geometry.
 
+When considering a close shot, the carrier SHALL treat a teammate farther from goal or with an opponent within 3 m as unavailable for a free lay-off. With no free lay-off the carrier SHALL be more willing to take a viable finish near goal. This extra willingness SHALL fade from the depth of the penalty area to zero at 22 m from goal. A free teammate in a materially better shooting position SHALL retain the existing preference for a pass. These decisions SHALL preserve the normal requirements for sight of goal, angle and range and SHALL leave shot execution unchanged.
+
 #### Scenario: Penalty and direct free kick use fixed conversion bands
 - **WHEN** a shot is taken from a penalty or a direct free kick
 - **THEN** its expected-goals value is derived from that restart's own real-world-calibrated conversion band rather than from the shooter's distance and angle alone
@@ -30,6 +32,15 @@ An attacking player in possession within shooting range SHALL decide whether to 
 #### Scenario: Header converts at a lower rate than an equivalent foot strike
 - **WHEN** two shots are taken from the same distance and angle, one with the head and one with the foot in open play
 - **THEN** the headed shot's expected-goals value is lower than the foot shot's
+
+#### Scenario: The lay-off is covered
+- **WHEN** a player has a viable shot 15 m from goal and his only forward option is tightly marked
+- **THEN** the marker’s presence makes the player more willing to shoot than if the same teammate were free
+- **AND** pressure alone cannot force a lay-off to the marked teammate
+
+#### Scenario: A covered pass does not encourage a long shot
+- **WHEN** the carrier is at least 22 m from goal and his only available passing option becomes marked
+- **THEN** he receives no additional close-range incentive to shoot
 
 ### Requirement: Tackling and duels for the ball
 A defending player near an opponent in possession SHALL be able to attempt a tackle, with the outcome influenced by both players' relevant attributes and the contact severity. A player's willingness to engage SHALL account for a card already held, in every position group. Contact in a tackle or a collision SHALL carry an injury impulse to both players, scaled by the contact severity and each player's physical robustness, that feeds the in-match injury model.
@@ -898,7 +909,7 @@ A defender who marks SHALL do so in one state, with one way of choosing his man 
 - his man is the one his side's assignment gave him;
 - with no man assigned, it is the most dangerous opponent in his zone that the assignment has given to nobody;
 - he stands goal-side of his man at a distance that tightens continuously as the man gets nearer the goal;
-- outside his own penalty area he does not follow his man beyond the bound his place in the line allows; inside it, the man comes first.
+- he follows the movement of a runner in his area, a nearby runner about to enter it or a nearby cutback receiver at its front edge, as defined by the side’s marking assignment. For other opponents outside the area he stays within the bounds of his place in the line. A coordinated step up still takes precedence.
 
 #### Scenario: A man given to another defender is left to him
 - **WHEN** the assignment has given an attacker to one defender and a second defender has no man
@@ -909,12 +920,17 @@ A defender who marks SHALL do so in one state, with one way of choosing his man 
 - **THEN** the distance he aims to stand off the first is no more than 1.75 m, and off the second no more than 2.5 m and no less than off the first
 
 #### Scenario: A marker stays in the unit
-- **WHEN** a defender's man runs across the pitch outside the penalty area
+- **WHEN** a defender's man runs across the pitch outside the penalty area without threatening entry or a cutback
 - **THEN** the defender follows him no further than his place in the line allows, and the man becomes the next defender's
 
 #### Scenario: Marking is no worse for being one state
 - **WHEN** a 300-match batch is played
 - **THEN** a marker sits no further from his man on average than the 4.4 m before this change, and no more than 33% of attackers in the defending third have nobody within 3 m
+
+#### Scenario: A cutback receiver crosses the edge of the area
+- **WHEN** an assigned receiver checks back a step beyond the front of the area and remains a cutback option while another player closes the carrier
+- **THEN** the defender can follow that step beyond his normal position in the line and match the receiver’s movement
+- **AND** he resumes his normal positional limits once the receiver leaves the cutback zone and is no longer running into the area
 
 ### Requirement: A defender out of the line gets back at the pace the play demands
 A defender who is out of the line and has no job that keeps him out SHALL get back to his place in it. With the opposition on the ball, or the ball loose, it SHALL be a recovery run, and he SHALL engage the carrier on the way if he becomes the man for him. With his own side on the ball, or the ball dead, he SHALL get back at no more than a jog.
@@ -1126,7 +1142,7 @@ A midfielder who marks SHALL do so in one state, with one way of choosing his ma
 - his man is the one his side's assignment gave him;
 - with no man assigned, it is the most dangerous opponent in his zone that the assignment has given to nobody;
 - he stands goal-side of his man at the distance a defender stands off a man in the same place, which tightens continuously as the man gets nearer the goal;
-- outside his own penalty area he does not follow his man beyond the bound his place in the shape allows; inside it, the man comes first.
+- for a runner in the area, a nearby runner about to enter it or a nearby cutback receiver at its front edge, he matches the run and adjusts his goal-side position toward the passing lane. For other opponents outside the area he stays within the bounds of his place in the shape.
 
 A midfielder SHALL NOT give his man up because of how near the two of them are to the edge of the pitch. He SHALL be able to commit a holding foul on his man only while he is marking him and the opposition has the ball.
 
@@ -1149,6 +1165,11 @@ A midfielder SHALL NOT give his man up because of how near the two of them are t
 #### Scenario: Marking is no worse for it
 - **WHEN** a 300-match batch is played
 - **THEN** the man marking a midfielder sits no further from him on average than the 6.4 m before this change, and fouls per match stay inside their realism band
+
+#### Scenario: A midfielder tracks the run before the first touch
+- **WHEN** the side has assigned a midfielder a nearby opponent who will enter the area within a second at his current pace
+- **THEN** the midfielder can follow him beyond the normal limit of his position before the pass arrives
+- **AND** he moves to contest the passing lane while staying between the runner and goal
 
 ### Requirement: A midfielder out of his place gets back at the pace the play demands
 A midfielder who is out of his place in the shape and has no job that keeps him out SHALL get back to it. With the opposition on the ball, or the ball loose, it SHALL be a recovery run in a state of its own, and he SHALL engage the carrier on the way if he becomes the man for him. With his own side on the ball, or the ball dead, he SHALL get back at no more than a jog.

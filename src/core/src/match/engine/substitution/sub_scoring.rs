@@ -301,13 +301,13 @@ impl SubScoring {
     /// minutes of the ramp barely differ from a settled player.
     #[inline]
     fn stint_settled(live: &LiveSubstitutionStats) -> f32 {
-        let t = (live.minutes_played as f32 / Self::STINT_SETTLES_BY).clamp(0.0, 1.0);
+        let t = (live.minutes_played as f32 / f32::from(Self::STINT_SETTLES_BY)).clamp(0.0, 1.0);
         t * t
     }
 
     /// Minutes of a stint after which a man is judged on his football rather
     /// than protected by having only just started it.
-    const STINT_SETTLES_BY: f32 = 15.0;
+    pub(super) const STINT_SETTLES_BY: u16 = 15;
 
     /// Where the sub-off score sits for a man who has just come on. Deeper
     /// than any case the scorer can build and any pair bonus that can be

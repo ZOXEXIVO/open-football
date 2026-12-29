@@ -14,6 +14,7 @@ pub(crate) use readiness::ShirtAdmission;
 mod room;
 mod rotation;
 pub(crate) mod scoring;
+pub(crate) mod trace;
 
 #[cfg(test)]
 mod tests;
@@ -219,8 +220,7 @@ impl SquadSelector {
     /// The gates every entry path into a selection pool shares: fit to play,
     /// and cleared by the fixture's eligibility rules.
     fn is_selectable(player: &Player, ctx: &SelectionContext) -> bool {
-        PlayerAvailability::is_available(player, ctx.is_friendly)
-            && Self::eligible_under_rules(player, ctx)
+        PlayerAvailability::fit(player) && Self::eligible_under_rules(player, ctx)
     }
 
     /// Empty pool + membership set, pre-sized for the roster and the loan
@@ -302,7 +302,7 @@ impl SquadSelector {
             let fit = if player.positions.is_goalkeeper() {
                 can_keep(player)
             } else {
-                PlayerAvailability::is_available(player, ctx.is_friendly)
+                PlayerAvailability::fit(player)
             };
             if withheld && fit && available_ids.insert(player.id) {
                 available.push(player);
@@ -465,7 +465,7 @@ impl SquadSelector {
             team,
             reserve_players,
             ctx,
-            |p| KeeperAvailability::is_fallback_available(p, ctx.is_friendly),
+            KeeperAvailability::fit,
             &mut available,
             &mut available_ids,
         );
@@ -490,7 +490,13 @@ impl SquadSelector {
             // status. The latter never blocks selection, so it's reported on a
             // separate line — a short squad is an availability problem, not a
             // transfer-list one.
-            let census = SelectionStatusCensus::of(&all_players, ctx.is_friendly);
+            let mut census = SelectionStatusCensus::of(&all_players, ctx.is_friendly);
+            if !ctx.is_friendly {
+                census.banned = all_players
+                    .iter()
+                    .filter(|p| ctx.eligibility.suspended(p))
+                    .count();
+            }
 
             log::debug!(
                 "Squad selection for team {}: only {} available out of {} registered. \
@@ -790,7 +796,7 @@ impl SquadSelector {
         let mut guest_ids: Vec<u32> = Vec::with_capacity(ctx.development_guest_ids.len());
         for &rp in reserve_players.iter() {
             if !ctx.development_guest_ids.contains(&rp.id)
-                && rp.assigned_side_on(ctx.date) != Some(team.id)
+                && ctx.eligibility.assignment(rp, ctx.date) != Some(team.id)
             {
                 continue;
             }
@@ -816,7 +822,7 @@ impl SquadSelector {
             team,
             reserve_players,
             ctx,
-            |p| p.positions.is_goalkeeper() && PlayerAvailability::is_available(p, ctx.is_friendly),
+            |p| p.positions.is_goalkeeper() && PlayerAvailability::fit(p),
             &mut available,
             &mut available_ids,
         );

@@ -50,7 +50,7 @@ use crate::r#match::squad::selection::model::{EligibilityEvaluator, FixtureEligi
 use crate::r#match::{CompetitionKind, FieldSquad, MatchResult};
 #[cfg(feature = "career-census")]
 use crate::transfers::loan::observation::LoanLook;
-use crate::transfers::pipeline::KnownPlayerMemory;
+use crate::transfers::pipeline::{KnownPlayerMemory, TransferTrace};
 use crate::transfers::value::scouting::ScoutingFees;
 use crate::{MatchSelectionContext, SelectionOmissionReason};
 use chrono::Datelike;
@@ -66,6 +66,9 @@ use crate::club::staff::mind::organs::judgements::Judgements;
 use crate::club::staff::{CoachMatchObservation, CoachProfile};
 use crate::r#match::engine::flow::result::{GoalDetail, RoleStint, SubstitutionReason};
 use crate::{Club, Team};
+
+#[cfg(test)]
+mod tests;
 
 /// Match-level facts resolved once and shared by every post-match pass.
 struct MatchEventFacts {
@@ -1881,55 +1884,150 @@ impl LeagueResult {
             }
         }
 
-        // 2) Decrement existing bans for absent players. "Absent" means
-        // the player is on either team but does NOT appear in the
-        // FieldSquad of their side this match. The card pass above
-        // suspends a man sent off in this match — he is not absent (he
-        // was on the field), so he is excluded via `new_suspensions` to
-        // avoid immediately serving the suspension he just earned.
-        let teams = [
-            (
-                details.left_team_players.team_id,
-                &details.left_team_players,
-            ),
-            (
-                details.right_team_players.team_id,
-                &details.right_team_players,
-            ),
-        ];
-
-        // Collect banned-player ids per team without holding a borrow
-        // across the mutation pass.
-        let mut absent_banned: Vec<u32> = Vec::new();
-        for (team_id, side) in teams {
-            let Some(team) = data.team(team_id) else {
+        let day = details
+            .fixture
+            .map_or_else(|| data.date().date(), |f| f.date);
+        let league = details.fixture.map_or_else(
+            || data.league(result.league_id).is_none_or(|l| !l.is_cup),
+            |f| f.competition == CompetitionKind::League,
+        );
+        let mut served = Vec::new();
+        for side in [&details.left_team_players, &details.right_team_players] {
+            let Some(club_id) = data.team(side.team_id).map(|team| team.club_id) else {
                 continue;
             };
-            for player in &team.players.players {
-                if !player.is_suspended_in(family) {
-                    continue;
+            let Some(club) = data.club_mut(club_id) else {
+                continue;
+            };
+            let list = Self::service_list(club, side.team_id, result, day, family, league);
+            for team in &mut club.teams.teams {
+                for player in &mut team.players.players {
+                    if !player.is_suspended_in(family) {
+                        continue;
+                    }
+                    let id = player.id;
+                    if new_suspensions.contains(&id) {
+                        if Self::named(side, id) {
+                            club.disciplinary_matches
+                                .record_legacy_ban(id, family, side.team_id);
+                        }
+                        continue;
+                    }
+                    let before = player
+                        .player_attributes
+                        .discipline
+                        .book(family)
+                        .suspension_matches;
+                    if !Self::named(side, id)
+                        && Self::can_serve(player, &list, day)
+                        && club.disciplinary_matches.serve_legacy_ban(
+                            id,
+                            family,
+                            side.team_id,
+                            team.id,
+                        )
+                    {
+                        player.serve_suspension_match(family);
+                        served.push(id);
+                    }
+                    if TransferTrace::is(id) {
+                        let after = player
+                            .player_attributes
+                            .discipline
+                            .book(family)
+                            .suspension_matches;
+                        TransferTrace::line(
+                            id,
+                            "suspension",
+                            format!(
+                                "fixture={day}_{}_{} family={family:?} issued_in=unknown served={} before={before} after={after}",
+                                result.home_team_id,
+                                result.away_team_id,
+                                after < before
+                            ),
+                        );
+                    }
                 }
-                if new_suspensions.contains(&player.id) {
-                    continue;
-                }
-                if side.main.contains(&player.id)
-                    || side.substitutes.contains(&player.id)
-                    || side.substitutes_used.contains(&player.id)
-                {
-                    continue;
-                }
-                absent_banned.push(player.id);
             }
         }
+        if let Some(league) = data.league_mut(result.league_id) {
+            for id in served {
+                league.regulations.record_suspension_served(id);
+            }
+        }
+    }
 
-        for pid in absent_banned {
-            if let Some(player) = data.player_mut(pid) {
-                player.serve_suspension_match(family);
+    fn named(side: &FieldSquad, id: u32) -> bool {
+        side.main.contains(&id)
+            || side.substitutes.contains(&id)
+            || side.substitutes_used.contains(&id)
+    }
+
+    fn service_list(
+        club: &Club,
+        team: u32,
+        result: &MatchResult,
+        day: NaiveDate,
+        family: CompetitionFamily,
+        league: bool,
+    ) -> FixtureEligibility {
+        FixtureEligibility {
+            club_id: Some(club.id),
+            team_id: team,
+            family,
+            domestic: club
+                .domestic_squad
+                .clone()
+                .filter(|_| league && club.teams.main_team_id() == Some(team)),
+            continental: club
+                .continental_squads
+                .for_match(&result.league_slug, day)
+                .cloned(),
+            ..Default::default()
+        }
+    }
+
+    fn can_serve(player: &Player, list: &FixtureEligibility, day: NaiveDate) -> bool {
+        // Asking for full eligibility here would reject the very ban being served.
+        list.registered(player, day)
+            && player
+                .contract_loan
+                .as_ref()
+                .is_none_or(|loan| day <= loan.expiration)
+            && (player.playing_record.spells.is_empty()
+                || player.playing_record.current().is_some())
+    }
+
+    fn trace_suspensions(
+        result: &MatchResult,
+        day: NaiveDate,
+        fixture: FixtureId,
+        player: &Player,
+        named: bool,
+        registered: bool,
+    ) {
+        for ban in &player.disciplinary_record.sanctions {
+            let served = ban.served.contains(&fixture);
+            let after = ban.remaining();
+            let before = after.saturating_add(u8::from(served));
+            if before == 0 || ban.issued == fixture {
+                continue;
             }
-            // Mirror on the league-side analytics record.
-            if let Some(league) = data.league_mut(result.league_id) {
-                let _ = league.regulations.record_suspension_served(pid);
-            }
+            TransferTrace::line(
+                player.id,
+                "suspension",
+                format!(
+                    "fixture={day}_{}_{} competition={:?} issued_in={:?} association={:?} offence={:?} appeal={:?} side={} named={named} registered={registered} served={served} before={before} after={after}",
+                    result.home_team_id,
+                    result.away_team_id,
+                    fixture.edition.competition,
+                    ban.issued.edition.competition,
+                    ban.issued.edition.association,
+                    ban.offence,
+                    ban.appeal,
+                    ban.team_id,
+                ),
+            );
         }
     }
 
@@ -1963,30 +2061,37 @@ impl LeagueResult {
             else {
                 continue;
             };
-            let continental = club.continental_squads.for_match(&result.league_slug, day);
+            let list = Self::service_list(
+                club,
+                side.team_id,
+                result,
+                day,
+                Self::competition_family(policy == Discipline::Continental),
+                matches!(policy, Discipline::League | Discipline::EnglishLeague),
+            );
             for team in &mut club.teams.teams {
                 for player in &mut team.players.players {
                     let id = player.id;
-                    let named = side.main.contains(&id)
-                        || side.substitutes.contains(&id)
-                        || side.substitutes_used.contains(&id);
-                    if !named && team.id != side.team_id {
+                    let named = Self::named(side, id);
+                    if !named && player.disciplinary_record.sanctions.is_empty() {
                         continue;
                     }
-                    let eligible = match policy {
-                        Discipline::League | Discipline::EnglishLeague => club
-                            .domestic_squad
-                            .as_ref()
-                            .is_none_or(|s| s.admits(player, club_id, day)),
-                        Discipline::Continental => continental.is_none_or(|s| s.admits(player)),
-                        Discipline::DomesticCup => true,
-                    };
+                    let registered = Self::can_serve(player, &list, day);
+                    let eligible = !named && registered;
                     let book = &mut player.disciplinary_record;
-                    let served = !named && eligible && book.serve(fixture);
+                    let served =
+                        eligible && book.serve_for(fixture, club_id, side.team_id, team.id);
+                    if TransferTrace::is(id) {
+                        Self::trace_suspensions(result, day, fixture, player, named, registered);
+                    }
+                    if !named && !served {
+                        continue;
+                    }
                     let cards = Self::cards(details, side.team_id, id);
                     if cards.is_empty() && !served {
                         continue;
                     }
+                    let book = &mut player.disciplinary_record;
                     book.record(game, &cards);
                     let remaining = book
                         .sanctions
@@ -2962,6 +3067,7 @@ impl MatchOutcomeDispatcher {
             family: LeagueResult::competition_family(ctx.is_continental),
             team_slug: context.side.slug.clone(),
             team_id: side.team_id,
+            ..Default::default()
         }
     }
 

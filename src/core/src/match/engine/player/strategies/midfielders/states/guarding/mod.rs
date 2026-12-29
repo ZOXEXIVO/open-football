@@ -12,7 +12,7 @@ use crate::r#match::player::strategies::shared::states::{
     ContactFoul, MarkEngagement, StationKeeping,
 };
 use crate::r#match::{
-    ConditionContext, MatchContext, PlayerSide, StateChangeResult, StateProcessingContext,
+    ConditionContext, MatchContext, StateChangeResult, StateProcessingContext,
     StateProcessingHandler, SteeringBehavior,
 };
 use nalgebra::Vector3;
@@ -49,7 +49,7 @@ impl StateProcessingHandler for MidfielderGuardingState {
         // while the opposition has the ball, which the read has already
         // asked: there is no man to hold once his own side has it.
         let losing_him = man.velocity(ctx).norm() > ctx.player.velocity.norm() + 0.08;
-        if ContactFoul::commits_now(ctx, gap, losing_him) {
+        if ContactFoul::commits_now(ctx, &man, losing_him) {
             return Some(StateChangeResult::with_midfielder_state_and_event(
                 MidfielderState::HoldingShape,
                 Event::PlayerEvent(PlayerEvent::CommitFoul(FoulCommitted {
@@ -99,12 +99,17 @@ impl StateProcessingHandler for MidfielderGuardingState {
             .unwrap_or_default();
         let mut desired = man_future + to_goal * stand_off;
 
-        // The bound from his place, released inside his own area.
-        let in_own_area = ctx
-            .context
-            .penalty_area(ctx.player.side == Some(PlayerSide::Left))
-            .contains(&man.position);
-        if !in_own_area {
+        // Follow the run across the edge of the area even when the
+        // midfielder would normally stop to hold his position.
+        let box_runner = ctx.team().is_box_runner(&man);
+        if box_runner {
+            // Show a foot on the passing side, keeping the other
+            // shoulder between the runner and goal.
+            let to_ball = (ctx.tick_context.positions.ball.position - man_future)
+                .try_normalize(0.01)
+                .unwrap_or_default();
+            desired += (to_ball - to_goal) * (stand_off * (1.0 - profile.goal_side_weight));
+        } else {
             let place = ctx.team().my_anchor();
             let from_place = desired - place;
             if from_place.magnitude() > MidfielderRead::BOUND {
@@ -115,7 +120,7 @@ impl StateProcessingHandler for MidfielderGuardingState {
         // He moves with his man, faster only by what closing the gap needs,
         // and never faster than he can.
         if !MatchContext::midfielder_mark_pace_off() {
-            if in_own_area && !man.has_ball(ctx) {
+            if box_runner {
                 return Some(StationKeeping::track_runner(
                     ctx,
                     minute,

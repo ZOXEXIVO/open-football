@@ -50,6 +50,9 @@ impl PlayerActor {
     }
 
     pub(super) fn advance_locomotion(&mut self, root: &mut Transform, motion: Motion<'_>) {
+        self.return_step = self
+            .next_return_step(&motion, root.translation)
+            .unwrap_or_default();
         let Motion {
             track,
             bounds,

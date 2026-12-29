@@ -14,6 +14,7 @@ use crate::r#match::MatchPlayer;
 use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::engine::teamplay::plans::defence::{DefensiveDuty, DefensivePlan, MAX_UNIT};
 use crate::r#match::player::strategies::team::KeeperVoice;
+use crate::r#match::shared_states::MarkEngagement;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::DefenceDiag;
@@ -53,14 +54,22 @@ impl DefensiveUnit {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Threat {
+    id: u32,
+    position: Vector3<f32>,
+    score: f32,
+    box_runner: bool,
+}
+
 /// The ranked opponents worth marking, most dangerous first.
 struct ThreatList {
-    threats: [(u32, Vector3<f32>, f32); MAX_THREATS],
+    threats: [Threat; MAX_THREATS],
     len: usize,
 }
 
 impl ThreatList {
-    fn ranked(&self) -> &[(u32, Vector3<f32>, f32)] {
+    fn ranked(&self) -> &[Threat] {
         &self.threats[..self.len]
     }
 }
@@ -222,11 +231,11 @@ impl DutyAssigner<'_> {
 
         let point_of_attack = self.attack_point(carrier, plan);
 
-        let threats = self.rank_threats(plan, own_goal, field_width, &mut _census);
         let area = PenaltyArea::on_pitch(&self.field.size, side == PlayerSide::Left);
-        // Close the carrier first. A runner in the area needs his own marker
-        // before we can spare a second player to back up the press.
-        for (duty, in_box) in [(DefensiveDuty::Press, true), (DefensiveDuty::Cover, false)] {
+        let threats = self.rank_threats(plan, own_goal, area, &mut _census);
+        // Close the carrier first, then pick up the runners before
+        // committing a second player to back up the press.
+        for (duty, urgent) in [(DefensiveDuty::Press, true), (DefensiveDuty::Cover, false)] {
             if let Some(point) = point_of_attack {
                 self.assign_pressure(plan, &unit, &mut taken, point, previous, duty, &mut _census);
             }
@@ -234,10 +243,7 @@ impl DutyAssigner<'_> {
                 plan,
                 &unit,
                 &mut taken,
-                threats
-                    .ranked()
-                    .iter()
-                    .filter(|(_, pos, _)| area.contains(pos) == in_box),
+                threats.ranked().iter().filter(|t| t.box_runner == urgent),
                 previous,
                 forward,
                 &mut _census,
@@ -446,16 +452,16 @@ impl DutyAssigner<'_> {
         &self,
         plan: &mut DefensivePlan,
         own_goal: Vector3<f32>,
-        field_width: f32,
+        area: PenaltyArea,
         _census: &mut DutyCensus,
     ) -> ThreatList {
         // ── Man-mark the rest, most dangerous first ──────────────────
         // Ranked once, assigned exclusively. This is the whole point: the
         // ranking decides WHO is dangerous, and the assignment guarantees
         // that each of them is somebody's problem and nobody's twice.
-        let mut threats = [(0u32, Vector3::<f32>::zeros(), 0.0f32); MAX_THREATS];
+        let mut threats = [Threat::default(); MAX_THREATS];
         let mut threat_len = 0usize;
-        let depth_limit = field_width * Self::THREAT_DEPTH;
+        let depth_limit = self.field.size.width as f32 * Self::THREAT_DEPTH;
         for p in self.field.players.iter() {
             if p.team_id == self.team_id
                 || p.off_pitch
@@ -482,7 +488,17 @@ impl DutyAssigner<'_> {
                 }
                 continue; // not a threat yet
             }
-            threats[threat_len] = (p.id, p.position, self.threat_score(p, own_goal));
+            threats[threat_len] = Threat {
+                id: p.id,
+                position: p.position,
+                score: self.threat_score(p, own_goal),
+                box_runner: MarkEngagement::box_threat(
+                    area,
+                    self.field.ball.position,
+                    p.position,
+                    p.velocity,
+                ),
+            };
             threat_len += 1;
         }
         // ── "PICK HIM UP!" — the keeper re-ranks one man ─────────────
@@ -522,12 +538,12 @@ impl DutyAssigner<'_> {
         plan.keeper_call = call.man.filter(|_| !MatchContext::box_defence_off());
         if let Some(called) = plan.keeper_call {
             for t in threats[..threat_len].iter_mut() {
-                if t.0 == called {
+                if t.id == called {
                     // Bigger than any score `threat_score` can produce,
                     // so the call is decisive rather than a nudge — a
                     // keeper shouting at you about the man on the six-yard
                     // line is not one input among several.
-                    t.2 += Self::KEEPER_CALL_BONUS;
+                    t.score += Self::KEEPER_CALL_BONUS;
                 }
             }
         }
@@ -538,8 +554,8 @@ impl DutyAssigner<'_> {
             let item = threats[i];
             let mut j = i;
             while j > 0
-                && (threats[j - 1].2 < item.2
-                    || (threats[j - 1].2 == item.2 && threats[j - 1].0 > item.0))
+                && (threats[j - 1].score < item.score
+                    || (threats[j - 1].score == item.score && threats[j - 1].id > item.id))
             {
                 threats[j] = threats[j - 1];
                 j -= 1;
@@ -557,23 +573,23 @@ impl DutyAssigner<'_> {
         plan: &mut DefensivePlan,
         unit: &DefensiveUnit,
         taken: &mut [bool; MAX_UNIT],
-        threats: impl Iterator<Item = &'a (u32, Vector3<f32>, f32)>,
+        threats: impl Iterator<Item = &'a Threat>,
         previous: DefensivePlan,
         forward: f32,
         _census: &mut DutyCensus,
     ) {
-        for &(opp_id, opp_pos, _) in threats {
+        for threat in threats {
             // Incumbency: whoever had this man keeps him if he is still
             // in range. A defender who swaps his man every refresh is not
             // marking anybody.
             let incumbent = previous.duties[..previous.len]
                 .iter()
-                .find(|(_, d)| d.target() == Some(opp_id))
+                .find(|(_, d)| d.target() == Some(threat.id))
                 .map(|(id, _)| *id);
             let Some(i) = self.nearest_free(
                 unit.members(),
                 taken,
-                opp_pos,
+                threat.position,
                 Self::MARK_REACH,
                 incumbent,
                 forward,
@@ -592,7 +608,7 @@ impl DutyAssigner<'_> {
             {
                 _census.marks += 1;
             }
-            Self::push(plan, unit.members()[i].0, DefensiveDuty::Mark(opp_id));
+            Self::push(plan, unit.members()[i].0, DefensiveDuty::Mark(threat.id));
         }
     }
 
@@ -626,7 +642,7 @@ impl DutyAssigner<'_> {
                 continue;
             };
             let gap = (dpos - tpos).magnitude();
-            let was_threat = threats.ranked().iter().any(|(id, _, _)| *id == t_id);
+            let was_threat = threats.ranked().iter().any(|t| t.id == t_id);
             let new_duty = plan.duties[..plan.len]
                 .iter()
                 .find(|(id, _)| id == d_id)

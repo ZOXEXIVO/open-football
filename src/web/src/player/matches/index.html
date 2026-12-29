@@ -23,6 +23,7 @@
                     <th class="sch-venue">{{ i18n.t("venue") }}</th>
                     <th>{{ i18n.t("opponent") }}</th>
                     <th class="sch-comp">{{ i18n.t("competition") }}</th>
+                    <th class="sch-appearance" scope="col">{{ i18n.t("match_minutes_goals") }}</th>
                     <th class="sch-result">{{ i18n.t("result") }}</th>
                 </tr>
             </thead>
@@ -40,6 +41,18 @@
                     </td>
                     <td class="sch-opponent">{% if !item.opponent_slug.is_empty() %}<a href="/{{ lang }}/teams/{{ item.opponent_slug }}">{{ item.opponent_name }}</a>{% else %}{{ item.opponent_name }}{% endif %}</td>
                     <td class="sch-comp">{{ item.competition_name }}</td>
+                    <td class="sch-appearance">
+                        <span class="visually-hidden">{{ item.contribution_text(i18n) }}</span>
+                        <span class="sch-contribution" aria-hidden="true">
+                            {% let goals = item.goals.unwrap_or(0) %}
+                            {% if goals > 0 %}
+                            <span class="sch-goals">
+                                {% for _ in 0..goals %}<i class="fa fa-futbol"></i>{% endfor %}
+                            </span>
+                            {% endif %}
+                            <span class="sch-minutes">{% if let Some(minutes) = item.minutes %}{{ minutes }}′{% else %}—{% endif %}</span>
+                        </span>
+                    </td>
                     <td class="sch-result">
                         {% if let Some(result) = item.result %}
                         {% if !result.match_id.is_empty() %}

@@ -12,6 +12,7 @@ use crate::r#match::engine::teamplay::standard::MatchStandard;
 use crate::r#match::midfielders::states::shared::MidfieldPlay;
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
+use crate::r#match::shared_states::TackleEngagement;
 use nalgebra::Vector3;
 use std::env::var;
 #[cfg(feature = "match-logs")]
@@ -6732,8 +6733,32 @@ struct ShotAppetite {
 /// The decision bar, and the alternative it was tested against.
 struct ShotBar {
     threshold: f32,
-    outlet: Option<MatchPlayerLite>,
-    better_placed: bool,
+    outlet: ShotOutlet,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShotOutlet {
+    BetterPlaced,
+    Available,
+    NoRelease,
+}
+
+impl ShotOutlet {
+    /// When the defence closes off the lay-off, take a viable shot
+    /// sooner. Fade that incentive from the top of the area to 22 m.
+    fn range_ease(self, ordinary: f32, distance: f32) -> f32 {
+        match self {
+            Self::BetterPlaced => 0.0,
+            Self::Available => ordinary,
+            Self::NoRelease => {
+                const MAX_EXTRA_RELIEF: f32 = 0.15;
+                const BOX_DEPTH: f32 = 132.0;
+                const FADE: f32 = 44.0;
+                let close = ((BOX_DEPTH + FADE - distance) / FADE).clamp(0.0, 1.0);
+                ordinary.max(ForwardShot::box_relief(distance) + MAX_EXTRA_RELIEF * close)
+            }
+        }
+    }
 }
 
 impl<'a> ForwardShot<'a> {
@@ -7180,7 +7205,7 @@ impl<'a> ForwardShot<'a> {
     }
 
     /// Who else could take it, and whether he is genuinely better placed.
-    fn alternative(&self) -> (Option<MatchPlayerLite>, bool) {
+    fn alternative(&self) -> ShotOutlet {
         // ── …but only when there is nothing better on ─────────────────────
         //
         // The whole justification for the eased bar is that from range the
@@ -7192,46 +7217,48 @@ impl<'a> ForwardShot<'a> {
         // Measured: with the relief applied unconditionally, midfielders took
         // 73% of all shots and forwards 23%, because a striker who had just
         // worked himself free was passed over for a speculative strike.
-        let outlet = self
+        let Some((target, _)) = self
             .ctx
             .player()
             .passing()
             .find_best_pass_option_with_distance(140.0)
-            .map(|(target, _)| target);
+        else {
+            return ShotOutlet::NoRelease;
+        };
+        let their_distance =
+            (self.ctx.player().opponent_goal_position() - target.position).magnitude();
+        if their_distance > self.distance + RELEASE_BACKWARD_TOLERANCE
+            || self
+                .ctx
+                .tick_context
+                .grid
+                .opponents(target.id, TackleEngagement::DISENGAGE)
+                .next()
+                .is_some()
+        {
+            return ShotOutlet::NoRelease;
+        }
         let generosity = (0.78 + self.decisions * 0.14).clamp(0.78, 0.92);
-        let opp_goal = self.ctx.player().opponent_goal_position();
         // A free team-mate six metres closer to goal can turn a shot
         // from the edge of the box into a finish from near the penalty
         // spot. Require three metres of space to take the pass.
         const BETTER_PLACED_MARGIN: f32 = 48.0;
-        let better_placed = outlet.is_some_and(|target| {
-            let their_distance = (opp_goal - target.position).magnitude();
-            their_distance < self.distance * generosity
-                && their_distance < self.distance - BETTER_PLACED_MARGIN
-                && self
-                    .ctx
-                    .tick_context
-                    .grid
-                    .opponents(target.id, 24.0)
-                    .next()
-                    .is_none()
-        });
-        (outlet, better_placed)
+        if their_distance < self.distance * generosity
+            && their_distance < self.distance - BETTER_PLACED_MARGIN
+        {
+            ShotOutlet::BetterPlaced
+        } else {
+            ShotOutlet::Available
+        }
     }
 
     fn bar(&self) -> ShotBar {
         let spread = self.spread();
-        let mut range_ease = self.speculative_ease().max(self.close_ease());
-        let (outlet, better_placed) = self.alternative();
-        if better_placed {
-            range_ease = 0.0;
-        }
+        let outlet = self.alternative();
+        let ordinary = self.speculative_ease().max(self.close_ease());
+        let range_ease = outlet.range_ease(ordinary, self.distance);
         let threshold = self.threshold(range_ease, spread);
-        ShotBar {
-            threshold,
-            outlet,
-            better_placed,
-        }
+        ShotBar { threshold, outlet }
     }
 
     /// The assembled bar: shape, the `OF_SHOT_BAR` level and the standard of
@@ -7332,7 +7359,7 @@ impl<'a> ForwardShot<'a> {
         // nobody is on him. Or: he is ALREADY in a position to shoot from and
         // has decided against it — then he releases, because taking it nearer
         // only narrows the angle.
-        if bar.better_placed {
+        if bar.outlet == ShotOutlet::BetterPlaced {
             #[cfg(feature = "match-logs")]
             helper_diag::PASS_DEFERRAL.fetch_add(1, Ordering::Relaxed);
             #[cfg(feature = "match-logs")]
@@ -7340,27 +7367,12 @@ impl<'a> ForwardShot<'a> {
             return ShotDecision::Pass;
         }
 
-        // ⚠ AND IT HAS TO BE A BALL WORTH PLAYING, OR THIS IS A BACKWARD-PASS
-        // MACHINE. It was `distance <= comfortable && outlet.is_some()`, and
-        // both halves were far too loose: `comfortable` covers essentially
-        // every touch in the attacking third, and `outlet` almost always finds
-        // SOMEBODY — routinely the man BEHIND the ball.
-        //
-        // And a release is never backwards. A team-mate materially further
-        // from goal than the carrier is a recycle, not a lay-off.
-        let outlet = bar.outlet;
-        let releasable = outlet.is_some_and(|target| {
-            (self.ctx.player().opponent_goal_position() - target.position).magnitude()
-                <= self.distance + RELEASE_BACKWARD_TOLERANCE
-        });
-        // 2026-08-16: …and never from inside the penalty area. A player
-        // closed down in the box shoots — being pressed there is the normal
-        // condition of a shooting position, not a reason to give the ball
-        // away.
+        // Pressure can force an open lay-off outside the box. Inside,
+        // the carrier can still finish under pressure.
         const NEVER_RELEASE_INSIDE: f32 = 132.0; // penalty-area depth
         if self.distance > NEVER_RELEASE_INSIDE
             && self.distance <= self.comfortable
-            && releasable
+            && bar.outlet == ShotOutlet::Available
             && self.ctx.player().pressure().is_under_immediate_pressure()
         {
             #[cfg(feature = "match-logs")]
@@ -7518,7 +7530,25 @@ mod breakaway_tests {
 
 #[cfg(test)]
 mod shot_bar_population_tests {
-    use super::{BOX_RELIEF, ForwardShot, ShotBarPopulation};
+    use super::{BOX_RELIEF, ForwardShot, ShotBarPopulation, ShotOutlet};
+
+    #[test]
+    fn closing_the_lay_off_only_encourages_nearby_finishes() {
+        let ease = |outlet: ShotOutlet, distance| {
+            outlet.range_ease(ForwardShot::box_relief(distance), distance)
+        };
+        assert_eq!(ease(ShotOutlet::BetterPlaced, 120.0), 0.0);
+        assert_eq!(ease(ShotOutlet::Available, 120.0), BOX_RELIEF);
+        let inside = ease(ShotOutlet::NoRelease, 120.0);
+        let edge = ease(ShotOutlet::NoRelease, 156.0);
+        assert!(inside > edge && edge > BOX_RELIEF);
+        for distance in [176.0, 200.0, 260.0] {
+            assert_eq!(
+                ease(ShotOutlet::NoRelease, distance),
+                ease(ShotOutlet::Available, distance)
+            );
+        }
+    }
 
     #[test]
     fn crossing_the_shooting_band_edge_does_not_remove_the_whole_allowance() {

@@ -53,9 +53,9 @@ separate reading.
 - **THEN** their importance scores differ by a small amount
 
 ### Requirement: Matchday squad backfill from club depth
-When a team cannot field a full matchday squad from its own registered players, the simulation SHALL backfill from the same club's other eligible teams (senior reserves and older youth sides) before a fixture is played, respecting availability (injury, suspension, international duty). A team SHALL NOT borrow any player whose own team has a fixture on the same calendar day, in any competition. This rule applies alike to senior call-ups, emergency goalkeeper and shortfall borrowing, youth sides' supplementary players, and overage development players. On a day when several of a club's sides have fixtures, only the most senior of them borrows from the club's other squads, in pathway order: first team, then Second/B/Reserve, then the youth sides from oldest to youngest. The club's other playing sides field only their own registered players. Together these rules ensure no player is named in two matchday squads on one day.
+When a team cannot field a full matchday squad from its own registered players, the simulation SHALL backfill from the same club's other eligible teams (senior reserves and older youth sides) before a fixture is played, respecting availability (injury, suspension, international duty). In the absence of a specific matchday assignment, a team SHALL NOT borrow a player whose own team has a fixture on the same calendar day in any competition. This rule applies alike to senior call-ups, emergency goalkeeper and shortfall borrowing, youth sides' supplementary players, and overage development players. When several of a club's sides play, only the most senior side SHALL borrow unassigned players. The first team takes priority, followed by Second/B/Reserve, then the youth sides from oldest to youngest. The other sides SHALL select only their own players and those assigned to them. Together these rules ensure no player is named in two matchday squads on one day.
 
-The one exception is a player assigned to another side on the day before: a first-team player released to a side below, or a goalkeeper assigned to a side that has none. For that day he belongs to the side he was assigned to and to no other, his own side does not count him, and the side he joins may name him even when his own side plays.
+An explicit assignment allows a player to represent the assigned side even when his usual team plays. This covers first-team releases, goalkeeper cover and a first-team claim under Force Match Selection. For that day, only the assigned side SHALL be able to name him, subject to its normal eligibility rules. A competitive first-team claim SHALL take priority over a conflicting release or cover assignment. All sides SHALL use the same decision, including when a fixture or the setting changes after the previous day's assignments and before team selection.
 
 #### Scenario: Team short a fit goalkeeper
 - **WHEN** a team lacks enough available goalkeepers to cover a starter and a substitute
@@ -66,7 +66,7 @@ The one exception is a player assigned to another side on the day before: a firs
 - **THEN** older overage youth players from higher tiers (U20/U21/U23) may be pulled in under a position-aware quota that reserves a distinct slot for goalkeepers
 
 #### Scenario: B team plays on the same day as the first team
-- **WHEN** a club's first team and its B/"2" squad both have fixtures on the same Saturday
+- **WHEN** a club's first team and its B/"2" squad both have fixtures on the same Saturday and no player has a specific assignment
 - **THEN** no player registered to the B/"2" squad is offered to the first team's matchday pool that day, and each of those players can appear only in the B/"2" squad's match
 
 #### Scenario: B team is idle on the first team's matchday
@@ -74,7 +74,7 @@ The one exception is a player assigned to another side on the day before: a firs
 - **THEN** its available players are offered to the first team's matchday pool exactly as before
 
 #### Scenario: Youth side on its own matchday
-- **WHEN** a youth side assembles its squad on a day when another of the club's teams also has a fixture
+- **WHEN** a youth side assembles its squad on a day when another of the club's teams also has a fixture and neither side has received an explicit assignment
 - **THEN** no player from that other team is offered to the youth side as a supplementary or overage player
 
 #### Scenario: First team and B side share a Saturday
@@ -86,8 +86,25 @@ The one exception is a player assigned to another side on the day before: a firs
 - **THEN** the youth side's available players are eligible for the first team's call-up sweeps, because their own team has no fixture that day
 
 #### Scenario: A player assigned the day before
-- **WHEN** a first-team player was released to the B/"2" side on Friday for its Saturday fixture, and the first team also plays on Saturday
+- **WHEN** a first-team player was released to the B/"2" side on Friday for its Saturday fixture, that release remains in force and the first team also plays on Saturday
 - **THEN** he is in the B/"2" side's matchday pool, he is not in the first team's, and he is named in one squad only
+
+#### Scenario: A late first-team claim replaces a release
+
+- **WHEN** a player is assigned to the B side and Force Match Selection is switched on before the first team's competitive lineup is selected for that day
+- **THEN** the first team has the sole claim on the player and the B side cannot include him, whichever squad is assembled first
+- **AND** a hard first-team eligibility block leaves him off both sheets
+
+#### Scenario: The first-team game moves
+
+- **WHEN** a competitive first-team fixture moves from Saturday to Sunday before either day's lineups are selected and both days have development fixtures
+- **THEN** the pin makes no claim on Saturday and reserves the player for the first team on Sunday
+- **AND** the club retains one assignment per player per day
+
+#### Scenario: A lower side needs a keeper
+
+- **WHEN** the first team plays competitively, a keeper on its own roster has Force Match Selection set and a lower side needs emergency cover the same day
+- **THEN** the lower side looks for another available keeper and cannot take the pinned keeper even if he ranks outside the projected senior squad
 
 ### Requirement: Season-end processing freezes standings and awards
 A league SHALL freeze the final table after its required fixtures and decisive rulings have settled, using the annual aggregate for split seasons and the regular table otherwise. It SHALL preserve the table for playoff seeding, snapshot awards before statistics roll over, record the champion from the governing table or completed playoff, archive statistics and reset seasonal dynamics once. Each disciplinary competition SHALL reset accumulations and carry outstanding bans and cases only as its rules prescribe. A scheduled end date alone SHALL NOT finalise an incomplete season.
@@ -122,11 +139,9 @@ reading SHALL be the same whichever competition's fixture is being built.
 - **THEN** selection is told the week is free
 
 ### Requirement: A first-team player short of football plays for the club's next side
-On the day before a fixture of one of a club's other sides, the first team's manager SHALL release to that side the
-first-team players who:
-- are eligible for that side's competition;
-- are behind the football the plan gives them, or are returning from an absence and short of match fitness;
-- are not wanted for a first-team fixture on that day or on the day either side of it.
+On the day before a fixture of one of a club's other sides, the first team's manager SHALL release to that side first-team players who are eligible for its competition, need playing time and are free of first-team duty. A player needs playing time when he is behind the football the plan gives him or is returning from an absence and short of match fitness. He is free of first-team duty when the first team does not need him for a fixture that day or on the day either side of it.
+
+A first-team player with Force Match Selection set SHALL count as needed for a competitive first-team fixture on the same day regardless of his place in the coach's plan. On a day without a competitive first-team fixture, the setting alone SHALL NOT prevent ordinary release.
 
 A released player SHALL be offered to that side for the fixture and SHALL NOT be named by any other side of the club
 on that day. The players released to one fixture SHALL be few enough that the side's own players keep most of its
@@ -149,8 +164,14 @@ shirts. A manager's release SHALL be decided before that day's squads are picked
 - **THEN** he is not released to it
 
 #### Scenario: One squad per day
-- **WHEN** a player is released to the B side on a day the first team also plays
+- **WHEN** a player has a valid release to the B side on a day the first team also plays
 - **THEN** he appears in the B side's squad only
+
+#### Scenario: A forced starter is below the predicted bench
+
+- **WHEN** the manager has spare outfielders, a pinned player on the first-team roster needs match fitness and the B side plays on the same day as a competitive first-team fixture
+- **THEN** the player stays available to the first team even if the projected lineup and bench exclude him
+- **AND** with the setting off the usual release rules apply
 
 ### Requirement: Every side is found a goalkeeper
 On the day before a fixture, a side that would have no fit goalkeeper SHALL be assigned one from another of the

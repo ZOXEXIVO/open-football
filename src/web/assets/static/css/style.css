@@ -3733,6 +3733,60 @@ a.fm-seasonstep-arrow:hover {
     font-size: 12px;
 }
 
+/* Player match log */
+
+.fm-schedule .sch-appearance {
+    /* Keep the visually hidden description inside the scrolling table. */
+    position: relative;
+    width: 1%;
+    white-space: nowrap;
+    text-align: center;
+    background: rgba(110, 231, 172, 0.025);
+}
+
+.fm-schedule th.sch-appearance {
+    color: #80e7b7;
+    box-shadow: inset 0 -2px rgba(105, 206, 157, 0.58);
+}
+
+/* Keep the competition label next to the appearance column so the
+   Minutes & goals column sits visually centred between Competition and Result. */
+.fm-schedule:has(.sch-appearance) .sch-comp {
+    width: 1%;
+}
+
+.sch-appearance .sch-contribution {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 7em;
+    gap: 0.55em;
+    vertical-align: middle;
+    color: #eff6f9;
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.1;
+}
+
+.sch-appearance .sch-goals {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 3px;
+    color: #fff;
+    font-size: 0.92em;
+}
+
+.sch-appearance .sch-minutes {
+    min-width: 2.8em;
+    text-align: center;
+}
+
+.sch-appearance .sch-goals + .sch-minutes {
+    border-left: 1px solid #566976;
+    padding-left: 0.45em;
+}
+
 /* Venue badge */
 
 .fm-venue {
@@ -10039,7 +10093,8 @@ html.match-scroll-locked body {
     }
 
     .fm-schedule .sch-result .fm-result,
-    .fm-schedule .sch-result .fm-pending {
+    .fm-schedule .sch-result .fm-pending,
+    .sch-appearance .sch-contribution {
         font-size: 12px;
     }
 

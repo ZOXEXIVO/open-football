@@ -1,7 +1,8 @@
 //! Cards count on completed team fixtures. Sanctions retain their own
 //! jurisdiction after a transfer or a season change.
+use super::CompetitionFamily;
 use crate::competitions::rules::Discipline;
-use crate::competitions::{AssociationId, CompetitionId, EditionId, FixtureId};
+use crate::competitions::{AssociationId, CompetitionId, EditionId, FixtureId, ParticipantId};
 use crate::r#match::engine::player::events::players::FoulSeverity;
 use crate::r#match::engine::result::{CardEvent, CardKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -12,9 +13,38 @@ mod tests;
 #[derive(Clone, Debug, Default)]
 pub struct TeamDiscipline {
     completed: BTreeMap<EditionId, BTreeSet<FixtureId>>,
+    // Results without a fixture id carry only a family counter on the
+    // player. Remember which side he represented until that absence.
+    legacy_bans: Vec<(u32, CompetitionFamily, u32)>,
 }
 
 impl TeamDiscipline {
+    pub(crate) fn record_legacy_ban(&mut self, player: u32, family: CompetitionFamily, team: u32) {
+        self.legacy_bans.push((player, family, team));
+    }
+
+    pub(crate) fn serve_legacy_ban(
+        &mut self,
+        player: u32,
+        family: CompetitionFamily,
+        team: u32,
+        regular: u32,
+    ) -> bool {
+        let Some(index) = self
+            .legacy_bans
+            .iter()
+            .position(|&(id, scope, _)| id == player && scope == family)
+        else {
+            // No evidence of a guest appearance, including after a transfer.
+            return team == regular;
+        };
+        if self.legacy_bans[index].2 != team {
+            return false;
+        }
+        self.legacy_bans.remove(index);
+        true
+    }
+
     pub fn complete(
         &mut self,
         fixture: FixtureId,
@@ -55,6 +85,7 @@ pub enum Appeal {
 #[derive(Clone, Debug)]
 pub struct Sanction {
     pub issued: FixtureId,
+    pub team_id: u32,
     pub offence: CardKind,
     pub severity: Option<FoulSeverity>,
     pub matches: u8,
@@ -148,6 +179,7 @@ impl DisciplinaryRecord {
         if matches > 0 {
             self.sanctions.push(Sanction {
                 issued: game.fixture,
+                team_id: offence.team_id,
                 offence: offence.kind,
                 severity: offence.severity,
                 matches,
@@ -159,12 +191,39 @@ impl DisciplinaryRecord {
     }
 
     pub fn serve(&mut self, fixture: FixtureId) -> bool {
+        self.serve_if(fixture, |_| true)
+    }
+
+    pub(crate) fn serve_for(
+        &mut self,
+        fixture: FixtureId,
+        club: u32,
+        team: u32,
+        regular: u32,
+    ) -> bool {
+        self.serve_if(fixture, |ban| {
+            // The side that fielded the player retains the obligation
+            // across internal moves. At a new club his own side takes it.
+            let source = ParticipantId::Club {
+                club_id: club,
+                team_id: ban.team_id,
+            };
+            if [ban.issued.home, ban.issued.away].contains(&source) {
+                team == ban.team_id
+            } else {
+                team == regular
+            }
+        })
+    }
+
+    fn serve_if(&mut self, fixture: FixtureId, qualifies: impl Fn(&Sanction) -> bool) -> bool {
         if self.sanctions.iter().any(|s| s.served.contains(&fixture)) {
             return false;
         }
         let Some(ban) = self.sanctions.iter_mut().find(|s| {
             s.issued != fixture
                 && s.applies(fixture.edition.competition, fixture.edition.association)
+                && qualifies(s)
         }) else {
             return false;
         };

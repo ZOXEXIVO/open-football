@@ -538,27 +538,73 @@ fn the_beaten_keeper_does_not_stroll_off_the_instant_it_goes_in() {
     assert!(furthest > 5.0, "he never got up at all");
 }
 
-/// A trudge must not sit on the replay viewer's own walk/run threshold.
-///
-/// `Actors::MOVING` (1.1 m/s) is what decides whether a figure is drawn
-/// facing the way he is going or facing the BALL. The conceding side walks
-/// back with the ball behind them in their own net, so an eleven whose speed
-/// oscillates across that line pivots between the two on alternate frames —
-/// which is exactly the "players spinning round" in the report. Any speed a
-/// consumer thresholds on has to be clearly one side of it.
 #[test]
-fn a_trudge_is_unambiguously_a_walk() {
-    /// `crate::r#match::engine::flow::celebration` keeps this private, so
-    /// the number is restated here on purpose: this test exists to catch it
-    /// drifting back INTO the viewer's dead band, and a shared constant
-    /// would drift with it.
-    const VIEWER_WALK_RUN_THRESHOLD: f32 = 1.1;
-    // Units per tick → metres per second: 1u = 0.125 m, 1 tick = 10 ms.
-    let trudge_ms = 0.07 * 0.125 / 0.01;
+fn defenders_brake_pause_then_leave_individually_for_the_restart() {
+    let (mut field, mut context) = kickoff();
+    score_at_the_home_end(&mut field, &mut context);
+    let ids = [1, 2, 3, 4].map(|i| home_player(&field, T442[i]));
+    for id in ids {
+        let player = field.get_player_mut(id).unwrap();
+        player.position.x = 50.;
+        player.velocity.x = -0.30;
+    }
+    GoalSequence::handle_reset(&mut field, &mut context);
+    let mut departures = [0; 4];
+    let mut paces = [0.; 4];
+    for tick in 1..=2_000 {
+        context.total_match_time += 10;
+        GoalSequence::advance(&mut field, &mut context);
+        for (i, id) in ids.iter().enumerate() {
+            let p = field.get_player(*id).unwrap();
+            if tick == 1 {
+                assert!((p.velocity.x + 0.294).abs() < 0.001);
+            }
+            if (60..=160).contains(&tick) {
+                assert_eq!(p.velocity, Vector3::zeros());
+                assert!((40.0..45.0).contains(&p.position.x));
+            }
+            if tick > 160 && p.velocity.norm() > 0. {
+                assert!(p.velocity.dot(&(p.start_position - p.position)) >= 0.);
+                if departures[i] == 0 {
+                    departures[i] = tick;
+                }
+                if tick == departures[i] + 30 {
+                    let speed = p.velocity.norm() * 12.5;
+                    assert!((0.45..0.9).contains(&speed), "first step at {speed} m/s");
+                }
+                if tick == departures[i] + 65 {
+                    paces[i] = p.velocity.norm() * 12.5;
+                }
+            }
+        }
+    }
+    departures.sort_unstable();
+    assert!(departures[0] > 160 && departures[3] < 450);
+    assert!(departures[3] - departures[0] > 50);
+    assert!(paces.iter().all(|v| (1.0..1.7).contains(v)));
     assert!(
-        trudge_ms < VIEWER_WALK_RUN_THRESHOLD * 0.9,
-        "a trudge at {trudge_ms:.2} m/s is inside the viewer's threshold band"
+        paces
+            .windows(2)
+            .any(|pair| (pair[1] - pair[0]).abs() > 0.05)
     );
+    for id in ids {
+        let p = field.get_player(id).unwrap();
+        assert!((p.position - p.start_position).norm() < 0.05);
+    }
+}
+
+#[test]
+fn a_defender_already_in_place_stays_there() {
+    let (mut field, mut context) = kickoff();
+    score_at_the_home_end(&mut field, &mut context);
+    let id = home_player(&field, PlayerPositionType::DefenderCenterLeft);
+    let station = field.get_player(id).unwrap().start_position;
+    GoalSequence::handle_reset(&mut field, &mut context);
+    for _ in 0..1_400 {
+        context.total_match_time += 10;
+        GoalSequence::advance(&mut field, &mut context);
+        assert_eq!(field.get_player(id).unwrap().position, station);
+    }
 }
 
 /// The celebration shares the match RNG with every calibrated roll in the

@@ -2,7 +2,7 @@ use super::cast::{CastMember, Role};
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::engine::flow::field::ResetReason;
 use crate::r#match::engine::flow::goal;
-use crate::r#match::engine::kickoff_shape::{KickoffShape, KickoffStation};
+use crate::r#match::engine::kickoff_shape::KickoffShape;
 use crate::r#match::{MatchContext, MatchField, PlayerSide};
 use nalgebra::Vector3;
 use std::cmp::Ordering;
@@ -39,22 +39,13 @@ pub struct GoalCelebration {
     pickup_from: Vector3<f32>,
     pickup_at_ms: u64,
     put_down_ms: Option<u64>,
-    stations: Vec<KickoffStation>,
-    /// The goalkeeper who has just been beaten.
-    ///
-    /// Held separately from [`Role`] because being beaten is not a job —
-    /// he may or may not also be the man who fetches the ball, and either
-    /// way he is the one player on the pitch whose reaction to the goal is
-    /// worth drawing. See [`Role::stillness_ms`].
-    beaten_id: Option<u32>,
     /// The conceding side is now behind. Decides whether the ball is walked
     /// back or sprinted back.
     chasing: bool,
 }
 
 impl GoalCelebration {
-    /// The huddle breaks up here and everybody starts walking back, in ms of
-    /// match clock.
+    /// When the scoring side breaks up the huddle.
     const HUDDLE_MS: u64 = 12_000;
 
     /// How long the ball is left in the net before anybody goes for it.
@@ -71,17 +62,6 @@ impl GoalCelebration {
     /// tuned ones.
     const RUN: f32 = 0.48; // 6 m/s
     const JOG: f32 = 0.26; // 3.25 m/s
-    /// 0.875 m/s. You have just conceded, and you are not in a hurry.
-    ///
-    /// ⚠ Was 0.09 — **1.125 m/s**, which is within a fiftieth of the
-    /// replay viewer's own walk/run threshold (`Actors::MOVING`, 1.1 m/s).
-    /// That threshold is what decides whether a figure is drawn facing the
-    /// way he is going or facing the ball, so an entire conceding eleven
-    /// walked back oscillating across it and pivoted between the two —
-    /// reported as players "spinning round". A speed that sits on a
-    /// consumer's threshold is a bug even when the number itself is
-    /// defensible.
-    const TRUDGE: f32 = 0.07;
 
     /// Close enough to the ball to pick it up (75 cm).
     const COLLECT_DISTANCE: f32 = 6.0;
@@ -154,17 +134,6 @@ impl GoalCelebration {
         let stations = KickoffShape::walk_back(&field.players, kickoff_side, taker, centre);
         let focus = Self::party_spot(field, conceding_side);
 
-        let beaten_id = field
-            .players
-            .iter()
-            .find(|p| {
-                p.side == Some(conceding_side)
-                    && !p.off_pitch
-                    && p.tactical_position.current_position.position_group()
-                        == PlayerFieldPositionGroup::Goalkeeper
-            })
-            .map(|p| p.id);
-
         let mut cast = Vec::with_capacity(field.players.len());
         for player in field.players.iter().filter(|p| !p.off_pitch) {
             let is_keeper = player.tactical_position.current_position.position_group()
@@ -181,12 +150,16 @@ impl GoalCelebration {
                     Role::Mob
                 }
             } else {
-                Role::Dejected
+                Role::regroup(player.id, context.total_match_time, chasing, is_keeper)
             };
             cast.push(CastMember {
                 id: player.id,
                 role,
                 anchor: player.position,
+                station: stations
+                    .iter()
+                    .find(|s| s.player_id == player.id)
+                    .map_or(player.start_position, |s| s.position),
             });
         }
 
@@ -206,8 +179,6 @@ impl GoalCelebration {
             pickup_from: Vector3::zeros(),
             pickup_at_ms: 0,
             put_down_ms: None,
-            stations,
-            beaten_id,
             chasing,
         }
     }
@@ -342,49 +313,53 @@ impl GoalCelebration {
         }
     }
 
+    /// Ease into the first stride over 0.6 s. The ordinary steering limit
+    /// alone gets a player up to walking speed in a fraction of a step.
+    /// Longer returns build into a jog independently of the scorers' huddle.
+    fn return_pace(&self, walking_ms: u64, walk: f32) -> f32 {
+        let stroll = if self.chasing { 4_000 } else { 6_000 };
+        if walking_ms < 600 {
+            let t = walking_ms as f32 / 600.;
+            walk * t * t * (3. - 2. * t)
+        } else if walking_ms < stroll + 2_000 {
+            let ramp = walking_ms.saturating_sub(stroll) as f32 / 2_000.;
+            walk + (Self::JOG - walk) * ramp
+        } else {
+            Self::JOG
+        }
+    }
+
     fn move_cast(&self, field: &mut MatchField, elapsed: u64, tick: u64) {
         let field_width = field.size.width as f32;
         let field_height = field.size.height as f32;
         let ball = field.ball.position;
         let centre = Vector3::new(field_width * 0.5, field_height * 0.5, 0.0);
-        // Once the huddle breaks, everybody is heading for the same place
-        // they would have been teleported to at the whistle.
         let walking_back = elapsed >= Self::HUDDLE_MS;
         // …and the man fetching the ball is bending down for it until here.
         let pickup_over = self.pickup_at_ms.saturating_sub(self.started_ms) + Self::PICKUP_MS;
 
-        // Players outside, cast inside: the roster is the thing being
-        // mutated, and it keeps the whole pass linear in the roster rather
-        // than doing a `find` over it per cast member.
         for (index, player) in field.players.iter_mut().enumerate() {
             let Some(part) = self.cast.iter().find(|member| member.id == player.id) else {
                 continue;
             };
-            let (role, anchor) = (&part.role, part.anchor);
-            // The offsets below give the pile-on and the walk-back a shape,
-            // so twenty-two players don't converge on one point and stack
-            // into a single sprite. Derived from the player id, NOT from the
-            // RNG — see the module note on the shared stream.
-            let spread = Self::spread(player.id, index);
-
-            // Nobody's first reaction to a goal is to walk somewhere, and
-            // the beaten keeper's is to stay exactly where the ball left
-            // him. Ahead of the role match because it is true whatever his
-            // job in the restart turns out to be — see
-            // [`Role::stillness_ms`].
-            let beaten = Some(player.id) == self.beaten_id;
-            if elapsed < role.stillness_ms(beaten) {
-                Self::steer(player, player.position, 0.0, field_width, field_height);
+            let leave_ms = match part.role {
+                Role::Regroup { leave_ms, .. } => leave_ms,
+                Role::Retriever => self.fetch_at_ms,
+                _ => 0,
+            };
+            if elapsed < leave_ms {
+                if player.tactical_position.current_position.is_goalkeeper() {
+                    Self::steer(player, player.position, 0., field_width, field_height);
+                } else {
+                    Self::brake(player, field_width, field_height);
+                }
                 continue;
             }
 
-            let station = self
-                .stations
-                .iter()
-                .find(|s| s.player_id == player.id)
-                .map_or(player.start_position, |s| s.position);
+            let station = part.station;
             let sprint = player.max_speed_with_condition_cached().max(Self::JOG);
-            let (target, speed) = match role {
+            let (target, speed) = match part.role {
+                Role::Regroup { walk, .. } => (station, self.return_pace(elapsed - leave_ms, walk)),
                 // He is bending down for it. Nobody sets off with a ball on
                 // the tick his fingers reach it, and the ball is still on
                 // its way into his hands — see `PICKUP_MS`.
@@ -403,8 +378,6 @@ impl GoalCelebration {
                 Role::Retriever if self.collected => {
                     (centre, if self.chasing { Self::RUN } else { Self::JOG })
                 }
-                // Leave it in the net a moment first — see `FETCH_AFTER_MS`.
-                Role::Retriever if elapsed < self.fetch_at_ms => (player.position, 0.0),
                 Role::Retriever => (ball, if self.chasing { sprint } else { Self::JOG }),
                 _ if walking_back => (station, Self::JOG),
                 Role::Hero => {
@@ -419,26 +392,18 @@ impl GoalCelebration {
                         (self.focus, sprint)
                     }
                 }
-                Role::Mob => (self.focus + spread * 14.0, sprint),
+                Role::Mob => (self.focus + Self::spread(player.id, index) * 14.0, sprint),
                 Role::DistantJoy => {
                     // He sets off for the pile-on, covers a fifth of the
                     // ground, and settles for celebrating where he is. The
                     // fraction is of HIS OWN distance, so the keeper gets
                     // twenty metres up the pitch and the far full-back gets
                     // ten — which is what each of them actually does.
-                    let toward = anchor + (self.focus - anchor) * 0.2;
+                    let toward = part.anchor + (self.focus - part.anchor) * 0.2;
+                    let spread = Self::spread(player.id, index);
                     (
                         Vector3::new(toward.x, toward.y + spread.y * 8.0, 0.0),
                         Self::RUN,
-                    )
-                }
-                Role::Dejected => {
-                    // Back toward their own shape, heads down, taking their
-                    // time about it.
-                    let drift = anchor + (player.start_position - anchor) * 0.5;
-                    (
-                        Vector3::new(drift.x, drift.y + spread.y * 6.0, 0.0),
-                        Self::TRUDGE,
                     )
                 }
             };

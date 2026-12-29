@@ -21,6 +21,7 @@ use crate::{Club, Player, Team, TeamType};
 pub(crate) struct SideAssignment {
     pub(crate) player_id: u32,
     pub(crate) team_id: u32,
+    pub(crate) ordinary: Option<u32>,
 }
 
 pub(crate) struct MatchdayAssignmentPass<'a> {
@@ -33,6 +34,7 @@ pub(crate) struct MatchdayAssignmentPass<'a> {
     taken: FxHashSet<u32>,
     /// Sides already sent a goalkeeper for the day.
     sent_a_keeper: FxHashSet<u32>,
+    pinned_keepers: usize,
     assignments: Vec<SideAssignment>,
 }
 
@@ -66,16 +68,36 @@ impl<'a> MatchdayAssignmentPass<'a> {
             held: FxHashSet::default(),
             taken: FxHashSet::default(),
             sent_a_keeper: FxHashSet::default(),
+            pinned_keepers: 0,
             assignments: Vec::new(),
         }
     }
 
-    pub(crate) fn run(mut self) -> Vec<SideAssignment> {
+    pub(crate) fn run(self) -> Vec<SideAssignment> {
+        let (club, day) = (self.club, self.day);
+        let mut decisions = self.allocate(true);
+        // Only clubs with pins need the fallback decisions. A later edit
+        // can remove the pin without cancelling an independent call-up.
+        if decisions.iter().any(|d| d.ordinary.is_none()) {
+            let ordinary = Self::new(club, day).allocate(false);
+            for claim in decisions.iter_mut().filter(|d| d.ordinary.is_none()) {
+                claim.ordinary = ordinary
+                    .iter()
+                    .find(|d| d.player_id == claim.player_id)
+                    .map(|d| d.team_id);
+            }
+        }
+        decisions
+    }
+
+    fn allocate(mut self, pins: bool) -> Vec<SideAssignment> {
         if self.sides.is_empty() {
             return self.assignments;
         }
         self.held = self.held_by_the_first_team();
-        self.pin_force_selected();
+        if pins {
+            self.pin_force_selected();
+        }
         self.assign_senior_keepers();
         self.find_keepers();
         self.offer_trial();
@@ -97,11 +119,24 @@ impl<'a> MatchdayAssignmentPass<'a> {
         let Some(family) = main.fixture_window.competes_on(self.day) else {
             return;
         };
-        for player in self.club.teams.pinned_outside(main.id) {
-            if self.taken.contains(&player.id) || !Self::can_play(player, Some(family)) {
-                continue;
+        for (_, player) in self
+            .club
+            .teams
+            .players_by_side()
+            .filter(|(_, p)| p.is_force_match_selection)
+        {
+            // A claim prevents a second sheet. It grants no clearance
+            // and an unavailable keeper cannot count as keeper cover.
+            self.taken.insert(player.id);
+            if player.positions.is_goalkeeper() && Self::can_play(player, Some(family)) {
+                self.pinned_keepers += 1;
+                self.sent_a_keeper.insert(main.id);
             }
-            self.assign(player, main);
+            self.assignments.push(SideAssignment {
+                player_id: player.id,
+                team_id: main.id,
+                ordinary: None,
+            });
         }
     }
 
@@ -122,7 +157,6 @@ impl<'a> MatchdayAssignmentPass<'a> {
                 !self.taken.contains(&p.id)
                     && !p.positions.is_goalkeeper()
                     && Self::can_play(p, Some(family))
-                    && !p.player_attributes.is_banned
             })
             .filter_map(|p| {
                 let trial = p.mind.career.history.home.trial?;
@@ -242,6 +276,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
         self.assignments.push(SideAssignment {
             player_id: player.id,
             team_id: side.id,
+            ordinary: Some(side.id),
         });
     }
 
@@ -250,8 +285,8 @@ impl<'a> MatchdayAssignmentPass<'a> {
     fn can_play(player: &Player, family: Option<CompetitionFamily>) -> bool {
         !player.player_attributes.is_injured
             && !player.statuses.is_on_international_duty()
-            && !player.move_is_agreed()
-            && family.is_none_or(|family| !player.is_suspended_in(family))
+            && !player.immediate_departure()
+            && family.is_none_or(|family| !player.banned_for(family))
     }
 
     fn free_keepers(&self, team: &'a Team, family: Option<CompetitionFamily>) -> Vec<&'a Player> {
@@ -273,7 +308,7 @@ impl<'a> MatchdayAssignmentPass<'a> {
             .club
             .keeper_selection_brief(self.day)
             .unwrap_or_default();
-        let mut have = self.free_keepers(main, Some(family)).len();
+        let mut have = self.free_keepers(main, Some(family)).len() + self.pinned_keepers;
         let desired = [brief.nominated, brief.number_one, brief.deputy, brief.third];
         for id in desired.into_iter().flatten() {
             if self.taken.contains(&id) || !self.held.contains(&id) {
@@ -541,8 +576,7 @@ impl Club {
         }) {
             for p in donor.players.iter().filter(|p| {
                 !excluded.contains(&p.id)
-                    && !p.is_force_match_selection
-                    && !p.player_attributes.is_banned
+                    && !p.banned_for(CompetitionFamily::Domestic)
                     && p.player_attributes.days_since_last_match >= 21
                     && MatchdayAssignmentPass::can_play(p, None)
                     && side.team_type.can_register_guest(p.birth_date, date)

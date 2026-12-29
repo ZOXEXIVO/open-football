@@ -32,7 +32,8 @@ use crate::r#match::shared_states::{
 };
 use crate::r#match::{
     ConditionContext, GameTickContext, MatchContext, MatchField, MatchPlayer,
-    MatchPlayerCollection, PlayerSide, StateProcessingContext, StateProcessingHandler,
+    MatchPlayerCollection, MatchPlayerLite, PlayerSide, StateProcessingContext,
+    StateProcessingHandler,
 };
 use nalgebra::Vector3;
 use std::fs::read_dir;
@@ -191,18 +192,39 @@ fn a_two_second_rate_keeps_its_window() {
     assert!((compounded - rate).abs() < 1e-4, "got {compounded}");
 }
 
+struct MarkingPair {
+    defender: MatchPlayer,
+    runner: MatchPlayerLite,
+}
+
+impl MarkingPair {
+    fn place(field: &mut MatchField, gap: f32) -> Self {
+        let defender = field
+            .players
+            .iter()
+            .find(|p| p.team_id == 1 && p.tactical_position.current_position.is_defender())
+            .expect("a home defender")
+            .clone();
+        let runner = field
+            .players
+            .iter_mut()
+            .find(|p| p.team_id == 2 && !p.tactical_position.current_position.is_goalkeeper())
+            .unwrap();
+        runner.position = defender.position + Vector3::x() * gap;
+        Self {
+            defender,
+            runner: MatchPlayerLite::from(&*runner),
+        }
+    }
+}
+
 /// The same time in contact is the same exposure, however many states it
 /// was spent across. Its old modulo restarted at every state entry, so a
 /// marker who changed state every second was never exposed at all.
 #[test]
 fn a_state_change_leaves_a_markers_foul_exposure_where_it_was() {
-    let (field, context) = pitch();
-    let defender = field
-        .players
-        .iter()
-        .find(|p| p.team_id == 1 && p.tactical_position.current_position.is_defender())
-        .expect("a home defender")
-        .clone();
+    let (mut field, context) = pitch();
+    let MarkingPair { defender, runner } = MarkingPair::place(&mut field, 6.0);
     let tick_context = GameTickContext::new(&field, &context.players);
     let hazard_at = |in_state_time: u64| {
         let ctx = StateProcessingContext {
@@ -211,7 +233,7 @@ fn a_state_change_leaves_a_markers_foul_exposure_where_it_was() {
             context: &context,
             tick_context: &tick_context,
         };
-        ContactFoul::hazard(ContactFoul::probability(&ctx, 6.0, true))
+        ContactFoul::hazard(ContactFoul::probability(&ctx, &runner, true))
     };
     let exposure_over = |spells: &[u64]| {
         let mut survives = 1.0f32;
@@ -231,13 +253,8 @@ fn a_state_change_leaves_a_markers_foul_exposure_where_it_was() {
 /// Out of contact there is nothing to foul with, so there is nothing to draw.
 #[test]
 fn a_marker_out_of_contact_range_has_no_foul_exposure() {
-    let (field, context) = pitch();
-    let defender = field
-        .players
-        .iter()
-        .find(|p| p.team_id == 1 && p.tactical_position.current_position.is_defender())
-        .expect("a home defender")
-        .clone();
+    let (mut field, context) = pitch();
+    let MarkingPair { defender, runner } = MarkingPair::place(&mut field, 500.0);
     let tick_context = GameTickContext::new(&field, &context.players);
     let ctx = StateProcessingContext {
         in_state_time: 0,
@@ -245,7 +262,7 @@ fn a_marker_out_of_contact_range_has_no_foul_exposure() {
         context: &context,
         tick_context: &tick_context,
     };
-    assert_eq!(ContactFoul::probability(&ctx, 500.0, true), 0.0);
+    assert_eq!(ContactFoul::probability(&ctx, &runner, true), 0.0);
 }
 
 fn tired_defender(field: &MatchField) -> MatchPlayer {
@@ -323,13 +340,8 @@ fn a_challenge_has_exactly_one_outcome() {
 /// the contact model exactly where his temperament puts it.
 #[test]
 fn nerves_cost_contact_fouls() {
-    let (field, mut context) = pitch();
-    let defender = field
-        .players
-        .iter()
-        .find(|p| p.team_id == 1 && p.tactical_position.current_position.is_defender())
-        .expect("a home defender")
-        .clone();
+    let (mut field, mut context) = pitch();
+    let MarkingPair { defender, runner } = MarkingPair::place(&mut field, 6.0);
     let foul = |context: &MatchContext| {
         let tick_context = GameTickContext::new(&field, &context.players);
         let ctx = StateProcessingContext {
@@ -338,7 +350,7 @@ fn nerves_cost_contact_fouls() {
             context,
             tick_context: &tick_context,
         };
-        ContactFoul::probability(&ctx, 6.0, true)
+        ContactFoul::probability(&ctx, &runner, true)
     };
     let unseeded = foul(&context);
     context

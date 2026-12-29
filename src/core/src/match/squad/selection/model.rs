@@ -8,6 +8,8 @@ use crate::continent::competitions::ContinentalSquad;
 use crate::country::rules::registration::DomesticSheet;
 use crate::{MatchTacticType, Player, Team, TrainingFocus};
 use chrono::NaiveDate;
+use rustc_hash::FxHashSet;
+use std::sync::Arc;
 
 use super::helpers::PlayerAvailability;
 use super::{SelectionCompetition, SelectionContext};
@@ -235,11 +237,21 @@ pub struct FixtureEligibility {
     pub team_slug: String,
     /// The selecting team, as the club's assignments name it.
     pub team_id: u32,
+    /// A competitive first-team fixture reserves the club's pins for that side.
+    pub first_team_claim: Option<u32>,
+    /// Players already named in an earlier batch on this date, including the bench.
+    pub named_earlier: Option<Arc<FxHashSet<u32>>>,
 }
 
 impl FixtureEligibility {
-    fn suspended(&self, player: &Player) -> bool {
-        if player.is_suspended_in(self.family) {
+    pub(crate) fn assignment(&self, player: &Player, date: NaiveDate) -> Option<u32> {
+        self.first_team_claim
+            .filter(|_| player.is_force_match_selection)
+            .or_else(|| player.assigned_side_on(date))
+    }
+
+    pub(crate) fn suspended(&self, player: &Player) -> bool {
+        if player.banned_for(self.family) {
             return true;
         }
         let edition = match self.family {
@@ -465,7 +477,9 @@ impl MatchSelectionGameModel {
             .players
             .players()
             .iter()
-            .filter(|p| PlayerAvailability::is_available(p, ctx.is_friendly))
+            .filter(|p| {
+                PlayerAvailability::fit(p) && (ctx.is_friendly || !ctx.eligibility.suspended(p))
+            })
             .count();
 
         let mut model = MatchSelectionGameModel::build(ctx, staff, available_len);
@@ -708,9 +722,13 @@ impl EligibilityEvaluator {
         {
             return blocked(EligibilityReason::LoanClause);
         }
-        if player
-            .assigned_side_on(date)
-            .is_some_and(|side| side != fixture.team_id)
+        if fixture
+            .named_earlier
+            .as_ref()
+            .is_some_and(|ids| ids.contains(&player.id))
+            || fixture
+                .assignment(player, date)
+                .is_some_and(|side| side != fixture.team_id)
         {
             return blocked(EligibilityReason::WithAnotherSide);
         }

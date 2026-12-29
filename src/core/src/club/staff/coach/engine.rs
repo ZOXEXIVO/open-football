@@ -395,10 +395,9 @@ impl<'a> CoachDecisionEngine<'a> {
     /// Returns a small additive nudge on the existing sub_off_score.
     pub fn sub_off_adjustment(&self, player_id: u32, live: &CoachLiveMatchContext) -> f32 {
         let a = self.assess_live_substitution(player_id, live);
-        // Tighten the live nudge: memory steers the close call,
-        // existing scorer makes the final decision.
-        ((a.sub_off_urgency - 0.5) * 2.0 * AssessmentMath::LIVE_SCALE)
-            .clamp(-AssessmentMath::LIVE_SCALE, AssessmentMath::LIVE_SCALE)
+        // Urgency starts at zero. No concerns leave the ordinary fatigue
+        // and tactical case intact. The pair scorer already protects stars.
+        a.sub_off_urgency * AssessmentMath::LIVE_SCALE
     }
 
     /// Compact sub-in adjustment.

@@ -466,6 +466,27 @@ fn a_marked_man_is_marked_from_every_state() {
 const MS: f32 = 12.5;
 
 #[test]
+fn the_near_midfielder_tracks_an_incoming_runner_before_backing_up_the_press() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(AWAY_MCL, 184.0, 311.0)
+        .stand(MCR, 178.0, 316.0)
+        .stand(MCL, 183.0, 343.0)
+        .stand(AWAY_FL, 175.0, 345.0)
+        .on_the_ball(AWAY_MCL);
+    pitch.field.get_player_mut(AWAY_FL).unwrap().velocity = Vector3::new(-0.45, -0.1, 0.0);
+    pitch.plan(AWAY);
+    assert_eq!(pitch.context.defence_home.presser(), Some(MCR));
+    assert_eq!(pitch.context.defence_home.mark_of(MCL), Some(AWAY_FL));
+    assert_eq!(pitch.one_answer(MCL), MidfielderState::Guarding);
+    assert!(pitch.velocity(MCL, MidfielderState::Guarding).x < 0.0);
+
+    pitch.field.get_player_mut(AWAY_FL).unwrap().velocity.x = 0.45;
+    pitch.plan(AWAY);
+    assert_eq!(pitch.context.defence_home.cover(), Some(MCL));
+}
+
+#[test]
 fn a_marker_brakes_relative_to_the_runner_without_stopping_the_run() {
     let mut pitch = Pitch::new();
     pitch.stand(MCL, 95.0, 272.0);

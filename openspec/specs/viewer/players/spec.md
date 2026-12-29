@@ -103,15 +103,30 @@ The keeper's head SHALL track the incoming ball relative to his turning shoulder
 - **AND** the lower the shot, the further he lowers his hips while keeping a supporting foot on the turf
 
 ### Requirement: Goals trigger a shared, time-limited team reaction
-When a goal is registered in the fixture's goal list and the playhead has passed its recorded time, the viewer SHALL apply an elated reaction to every player on the scoring side and a dejected reaction to every player on the conceding side, holding at full strength for a fixed duration and then fading out.
+The viewer SHALL use the latest goal at or before the playhead and the side credited with it to time both teams' reactions. The scoring side's celebration SHALL hold for a fixed interval and then fade. A conceding outfielder who pauses SHALL show disappointment briefly while standing upright and release the gesture as he turns to walk. A save, landing, recovery or ball carry SHALL take priority over the reaction.
 
 #### Scenario: The playhead moves just past a goal's recorded time
 - **WHEN** the current match clock is at or just after a goal event's time and no goal follows it
-- **THEN** players on the side the goal belongs to are drawn as elated and players on the other side are drawn as despairing, both at full strength
+- **THEN** the side credited with the goal begins celebrating, including for an own goal
+- **AND** conceding players finish their last movement before reacting individually
 
 #### Scenario: The playhead is far from any goal
 - **WHEN** the current match clock has no goal in the fixture's list at or before it, or the reaction window for the most recent goal has fully faded
 - **THEN** no player on the pitch is drawn with any elation or despair from this system
+
+#### Scenario: Outfielders pause after conceding
+- **WHEN** conceding outfielders come to rest during the celebration
+- **THEN** their reactions vary between hands on head, hands on hips, a head shake and a lowered chin
+- **AND** the gestures end even if players remain stationary and the scoring side is still celebrating
+
+#### Scenario: A defender starts walking back
+- **WHEN** a defender leaves his standing position after conceding
+- **THEN** his torso stays upright with the natural lean of his stride and his arms swing freely
+- **AND** he neither holds a standing reaction nor walks with his hands on his knees
+
+#### Scenario: A save attempt or ball retrieval overlaps the reaction
+- **WHEN** the goalkeeper is landing or getting up, or a player picks up and carries the ball
+- **THEN** the reaction preserves the support needed to rise and the hand positions needed to hold the ball
 
 ### Requirement: Squad members are visually individualized
 Each player's build, stride length, running cadence, arm carriage, stance at rest, and reaction style SHALL be derived deterministically from that player's own identifier, so that a squad does not read as one animation repeated twenty-two times, while consecutive player ids do not produce visibly correlated appearances.
@@ -197,7 +212,7 @@ The same rule SHALL hold at every pace and in every direction of movement, for o
 - **THEN** the striking foot follows its swing, and only the standing foot is held to the grass
 
 ### Requirement: Outfielders keep the play in view at moderate pace
-An outfielder's body SHALL face a direction between his direction of travel and the ball. One continuous rule SHALL set the weight between the two, from two inputs: his pace, and the angle between the two directions.
+During live play, an outfielder's body SHALL face a direction between his direction of travel and the ball. The balance SHALL vary continuously with his pace and the angle between the two directions.
 - At walking pace, he SHALL face the ball.
 - As his pace rises, he SHALL turn toward where he runs.
 - He SHALL make that turn at a lower pace when moving across the ball's line than when moving directly away from it.
@@ -206,8 +221,10 @@ There SHALL be no single pace at which his facing flips between the two.
 
 His legs SHALL step in the direction he actually travels. He backpedals or shuffles sideways under a body that faces the play.
 
+After conceding, a returning outfielder SHALL turn smoothly toward his next recorded step and face along his path even at a slow walk. Only continuous movement within the current clip SHALL guide this turn.
+
 #### Scenario: A defender retreats at jogging pace
-- **WHEN** an outfielder moves directly away from the ball at about 2.5 m/s
+- **WHEN** an outfielder moves directly away from the ball at about 2.5 m/s during live play
 - **THEN** his body faces the ball and his legs backpedal with a running cycle
 
 #### Scenario: A player sprints away from the ball
@@ -215,7 +232,7 @@ His legs SHALL step in the direction he actually travels. He backpedals or shuff
 - **THEN** he faces where he runs
 
 #### Scenario: A player shuffles across the play
-- **WHEN** an outfielder moves across the ball's line at walking to jogging pace
+- **WHEN** an outfielder moves across the ball's line at walking to jogging pace during live play
 - **THEN** his body faces the ball, his legs side-step, and he turns to face where he runs as his pace rises
 
 #### Scenario: Pace hovering around the old switching pace
@@ -225,6 +242,19 @@ His legs SHALL step in the direction he actually travels. He backpedals or shuff
 #### Scenario: Running at the ball
 - **WHEN** an outfielder moves toward the ball
 - **THEN** he faces where he runs at every pace
+
+#### Scenario: A slow walk away from the net in an older recording
+- **WHEN** a defender faces the net, pauses for 1.6 seconds after conceding and then walks away at 0.875 m/s
+- **THEN** he begins turning during the pause and faces the direction of travel by the first step
+- **AND** he walks forward along the recorded path at the recorded pace without turning back to watch the ball
+
+#### Scenario: Seeking into the walk
+- **WHEN** playback jumps into the middle of the return walk
+- **THEN** the first frame shows the player facing along his recorded path in a walking pose without replaying the standing reaction
+
+#### Scenario: A placement or cut follows the pause
+- **WHEN** the next change of position is a restart placement or belongs to another clip
+- **THEN** the player does not anticipate the jump by turning or stepping toward the new position
 
 ### Requirement: The stride stays readable at fast playback
 The drawn leg cycle SHALL NOT advance by more than a quarter of a stride between two drawn frames. When playback speed, frame rate and a player's pace together would need more than that, his legs SHALL cycle at that limit, and his feet are allowed to fall behind the ground he covers.

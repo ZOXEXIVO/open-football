@@ -55,9 +55,8 @@ const COVER_SCAN: f32 = 240.0;
 pub struct PenaltyRisk;
 
 impl PenaltyRisk {
-    /// True when a foul by this player would be given as a penalty —
-    /// the ball is inside the area his own team is defending. This is the
-    /// referee's exact test, mirrored from `award_restart_for_foul`.
+    /// Risk for a challenge on the ball. A marker also knows the position
+    /// of the runner he could foul, even when the ball is elsewhere.
     pub fn applies(ctx: &StateProcessingContext) -> bool {
         Self::own_box(ctx).contains(&ctx.tick_context.positions.ball.position)
     }
@@ -235,7 +234,7 @@ impl TacticalFoul {
             desperation,
             minute,
             ctx.player.yellow_cards > 0,
-        ) * ContactFoul::box_restraint(ctx);
+        ) * ContactFoul::box_restraint(ctx, carrier);
         p > 0.0
             && ctx
                 .context
@@ -1315,34 +1314,58 @@ impl ContactFoul {
     /// as he is. Anything that lengthens engagements raises the fouls here.
     const BASE: f32 = 0.016;
 
-    /// Restraint when a foul here would award a penalty. A mark away
-    /// from the ball has its own restraint below.
+    /// A foul on a runner in the area can concede a penalty at any ball distance.
     const BOX_PENALTY_RESTRAINT: f32 = 0.085;
-    /// Restraint when the player is in his own area but the ball is not
-    /// yet — marking a runner at the back post, tracking into the box.
-    /// Careful, but not the catastrophic case. Re-fitted with the one above.
+    /// Marking in the area before the ball arrives.
     const BOX_POSITION_RESTRAINT: f32 = 0.12;
 
-    /// Nobody grabs a shirt when the downside is a penalty, and real
-    /// defenders visibly stop doing it. Graded, because "would this be a
-    /// penalty" and "am I standing in the box" are different questions with
-    /// different answers — see `PenaltyRisk`. The professional foul reads
-    /// the same restraint.
-    pub(crate) fn box_restraint(ctx: &StateProcessingContext) -> f32 {
-        if PenaltyRisk::applies(ctx) {
+    /// The restart is taken from the foul on the opponent. In particular a
+    /// marker just outside the line can hold a runner already inside it.
+    pub(crate) fn box_restraint(ctx: &StateProcessingContext, opponent: Vector3<f32>) -> f32 {
+        let area = PenaltyRisk::own_box(ctx);
+        if area.contains(&opponent) || area.contains(&ctx.tick_context.positions.ball.position) {
             Self::BOX_PENALTY_RESTRAINT
-        } else if PenaltyRisk::in_own_box(ctx) {
+        } else if area.contains(&ctx.player.position) {
             Self::BOX_POSITION_RESTRAINT
         } else {
             1.0
         }
     }
 
+    /// While the ball is outside, use the usual in-area marking rate
+    /// even if only the runner has crossed the line. A pass to him or
+    /// play within ten metres keeps that urgency. A distant runner
+    /// poses little immediate threat, even when the ball has entered
+    /// the far side of the area.
+    fn marking_restraint(ctx: &StateProcessingContext, runner: &MatchPlayerLite) -> f32 {
+        let area = PenaltyRisk::own_box(ctx);
+        let ball = ctx.tick_context.positions.ball.position;
+        if !area.contains(&runner.position) || runner.has_ball(ctx) {
+            return Self::box_restraint(ctx, runner.position);
+        }
+        let nearby = if area.contains(&ball) {
+            Self::BOX_PENALTY_RESTRAINT
+        } else {
+            Self::BOX_POSITION_RESTRAINT
+        };
+        if ctx.tick_context.ball.pass_target == Some(runner.id) {
+            return nearby;
+        }
+        let metres =
+            (runner.position - ball).xy().norm() * 105.0 / ctx.context.field_size.width as f32;
+        let distant = 0.5 * Self::BOX_PENALTY_RESTRAINT;
+        nearby + (distant - nearby) * ((metres - 10.0) / 20.0).clamp(0.0, 1.0)
+    }
+
     /// Whether this engagement becomes a foul on this AI tick. A hazard on
     /// the time spent in contact, so nothing about the marker's state can
     /// reset, delay or repeat it.
-    pub fn commits_now(ctx: &StateProcessingContext, gap: f32, losing_him: bool) -> bool {
-        let p = Self::probability(ctx, gap, losing_him);
+    pub fn commits_now(
+        ctx: &StateProcessingContext,
+        opponent: &MatchPlayerLite,
+        losing_him: bool,
+    ) -> bool {
+        let p = Self::probability(ctx, opponent, losing_him);
         p > 0.0 && ctx.context.rng.bernoulli(Self::hazard(p))
     }
 
@@ -1354,11 +1377,13 @@ impl ContactFoul {
 
     /// Probability this engagement becomes a foul now.
     ///
-    /// `gap` is the distance to the man being engaged. `losing_him` is
-    /// true when he is pulling away — which is when a beaten defender
-    /// actually grabs, and the single biggest driver of this kind of
-    /// foul.
-    pub fn probability(ctx: &StateProcessingContext, gap: f32, losing_him: bool) -> f32 {
+    /// `losing_him` is true when the runner is pulling away.
+    pub fn probability(
+        ctx: &StateProcessingContext,
+        opponent: &MatchPlayerLite,
+        losing_him: bool,
+    ) -> f32 {
+        let gap = opponent.distance(ctx);
         if gap > Self::CONTACT_RANGE {
             return 0.0;
         }
@@ -1382,7 +1407,7 @@ impl ContactFoul {
         let proximity = TackleEngagement::proximity(gap, Self::CONTACT_RANGE);
         let closeness = 0.55 + proximity * 0.90;
 
-        let box_restraint = Self::box_restraint(ctx);
+        let box_restraint = Self::marking_restraint(ctx, opponent);
 
         // His head scales what is left: a nervous marker grabs more.
         ActionLapse::scaled(

@@ -20,6 +20,32 @@ The match clock SHALL advance in fixed increments for the duration of each timed
 - **WHEN** two otherwise-identical periods differ only in that one contains two substitutions and an injury treatment
 - **THEN** the busier period's stoppage time is strictly greater than the other's
 
+### Requirement: The conceding side regroups for kick-off
+During the goal stoppage, the engine SHALL give each outfielder regrouping for the conceding side an individual pause and walking pace. These players SHALL head directly for their assigned kick-off positions. The goalkeeper SHALL have time to recover, and the player collecting the ball SHALL follow the retrieval sequence. The engine SHALL preserve the scheduled restart and the sequence of random draws used for play.
+
+#### Scenario: Defenders are running when the goal goes in
+- **WHEN** several defenders are chasing the ball toward their goal and a teammate will retrieve it
+- **THEN** they slow down along their existing paths, stopping at the goal line if necessary
+- **AND** they pause, set off at different times and build up to their respective walking speeds over the first stride
+
+#### Scenario: A player is already in position
+- **WHEN** a player assigned to regroup is stationary at his kick-off position when his side concedes
+- **THEN** he stays there throughout the stoppage
+
+#### Scenario: A player has a long way back
+- **WHEN** an outfielder still has ground to cover after the initial walk
+- **THEN** he builds into a jog toward the same position and slows as he arrives
+- **AND** he can make this transition while the scoring side is still celebrating
+
+#### Scenario: The goalkeeper and the player retrieving the ball
+- **WHEN** the goalkeeper has just been beaten and an outfielder is fetching the ball
+- **THEN** the keeper stays at the site of the save attempt to recover while the outfielder goes to the net
+- **AND** the rest of the side can return to their positions independently of the collection
+
+#### Scenario: The same goal is simulated again
+- **WHEN** the same players concede at the same match time under the same conditions
+- **THEN** the pauses and paces repeat, the next random draw for play is unchanged and kick-off remains scheduled for the same time
+
 ### Requirement: Match result recording
 The result SHALL preserve the goals and their details for this match, each team's total after any extra time, the outcome of this fixture and any separate shootout tally. A single-match decider SHALL use the shootout winner when level. For a two-leg tie the result SHALL distinguish the score on the night, the aggregate and the team advancing. Each kick and its outcome SHALL belong to the team that took it regardless of home order or kicking order.
 

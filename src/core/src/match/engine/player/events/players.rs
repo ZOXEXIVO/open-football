@@ -1969,7 +1969,6 @@ impl PlayerEventDispatcher {
                 delivery: PassBlock::technique(passer, minute, was_cross),
                 defending_side: side.opposite(),
             };
-            let field_width = context.field_size.width as f32;
             let price = field
                 .players
                 .iter()
@@ -1980,7 +1979,7 @@ impl PlayerEventDispatcher {
                         position: p.position,
                         tactical_positions: p.tactical_position.current_position,
                     };
-                    PassBlock::priced(&line, &lite, p, minute, field_width)
+                    PassBlock::priced(&line, pass_target, &lite, p, minute, context)
                 })
                 .fold(0.0_f32, f32::max);
             field.ball.strike_origin = Some(StrikeOrigin::pass(

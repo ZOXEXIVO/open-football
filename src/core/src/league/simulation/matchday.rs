@@ -15,6 +15,7 @@ use crate::r#match::squad::selection::helpers::{KeeperAvailability, PlayerAvaila
 use crate::r#match::squad::selection::model::{
     EligibilityDecision, EligibilityEvaluator, SeniorTrial,
 };
+use crate::r#match::squad::selection::trace::SelectionTrace;
 use crate::r#match::{
     CompetitionKind, FixtureContext, Match, MatchResult, MatchSquad, SelectionCompetition,
     SelectionContext,
@@ -25,6 +26,7 @@ use log::debug;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
+use std::sync::Arc;
 
 /// Per-matchday snapshot of clubs and teams indexed by id. Built once
 /// at the top of `play_scheduled_matches` so `build_match` and friends
@@ -511,6 +513,8 @@ impl League {
         let away_team = away_side.team;
         let mut home_ctx = home_side.selection_context();
         let mut away_ctx = away_side.selection_context();
+        commitments.apply(home_side, &mut home_ctx);
+        commitments.apply(away_side, &mut away_ctx);
         // Scheduled development leagues use rotation and friendly statistics, but
         // their team sheets still observe competition eligibility and forced starts.
         home_ctx.is_friendly = false;
@@ -780,6 +784,8 @@ impl League {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct MatchdayCommitments {
     teams: FxHashSet<u32>,
+    competitive: FxHashSet<u32>,
+    named_earlier: Option<Arc<FxHashSet<u32>>>,
     date: NaiveDate,
 }
 
@@ -788,13 +794,57 @@ impl MatchdayCommitments {
         schedules: impl IntoIterator<Item = &'s Schedule>,
         date: NaiveDate,
     ) -> Self {
-        MatchdayCommitments {
-            teams: schedules
-                .into_iter()
-                .flat_map(|s| s.teams_playing_on(date))
-                .collect(),
+        let teams: FxHashSet<_> = schedules
+            .into_iter()
+            .flat_map(|s| s.teams_playing_on(date))
+            .collect();
+        Self {
+            competitive: teams.clone(),
+            teams,
             date,
+            named_earlier: None,
         }
+    }
+
+    pub(crate) fn include_development(&mut self, schedule: &Schedule) {
+        self.teams.extend(schedule.teams_playing_on(self.date));
+    }
+
+    pub(crate) fn reconcile(&mut self, club: &mut Club, continental: bool) {
+        if continental && let Some(main) = club.teams.main_team_id() {
+            self.teams.insert(main);
+            self.competitive.insert(main);
+        }
+        if club.teams.iter().any(|t| self.plays(t.id)) {
+            club.reconcile_first_team_claims(self.date, self.claim(club), |side| self.plays(side));
+        }
+    }
+
+    pub(crate) fn record_sheets<'a>(&mut self, games: impl Iterator<Item = &'a MatchResult>) {
+        let named = games
+            .filter_map(|game| game.details.as_ref())
+            .filter(|raw| raw.fixture.is_none_or(|f| f.date == self.date))
+            .flat_map(|raw| [&raw.left_team_players, &raw.right_team_players])
+            .flat_map(|side| {
+                side.dressing_room()
+                    .chain(side.substitutes_used.iter().copied())
+            })
+            .collect();
+        self.named_earlier = Some(Arc::new(named));
+    }
+
+    fn claim(&self, club: &Club) -> Option<u32> {
+        club.teams
+            .main_team_id()
+            .filter(|id| self.competitive.contains(id))
+    }
+
+    fn apply(&self, side: &MatchdaySide<'_>, ctx: &mut SelectionContext) {
+        let rules = &mut ctx.eligibility;
+        rules.first_team_claim = rules
+            .first_team_claim
+            .or_else(|| side.club.and_then(|c| self.claim(c)));
+        rules.named_earlier = self.named_earlier.clone();
     }
 
     pub(crate) fn plays(&self, team_id: u32) -> bool {
@@ -809,9 +859,13 @@ impl MatchdayCommitments {
         team_id: u32,
     ) -> impl Iterator<Item = &'a Player> + use<'a> {
         let date = self.date;
-        club.teams
-            .players_outside(team_id)
-            .filter(move |p| p.assigned_side_on(date) == Some(team_id))
+        let claim = self.claim(club);
+        club.teams.players_outside(team_id).filter(move |p| {
+            claim
+                .filter(|_| p.is_force_match_selection)
+                .or_else(|| p.assigned_side_on(date))
+                == Some(team_id)
+        })
     }
 
     /// The club's players the assembling side may not borrow today: those
@@ -836,14 +890,23 @@ impl MatchdayCommitments {
         // The age-eligible supplement pool must respect tomorrow's senior
         // commitments too. The assignment pass has already settled explicit
         // releases and any competition-specific absences.
+        let claim = self.claim(club);
         sides
             .players_by_side()
-            .filter(|(t, p)| match p.assigned_side_on(self.date) {
-                Some(side) => side != assembling_team_id,
-                None => {
-                    t.id != assembling_team_id
-                        && (outranked || self.plays(t.id) || held.contains(&p.id))
-                }
+            .filter(|(t, p)| {
+                self.named_earlier
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains(&p.id))
+                    || match claim
+                        .filter(|_| p.is_force_match_selection)
+                        .or_else(|| p.assigned_side_on(self.date))
+                    {
+                        Some(side) => side != assembling_team_id,
+                        None => {
+                            t.id != assembling_team_id
+                                && (outranked || self.plays(t.id) || held.contains(&p.id))
+                        }
+                    }
             })
             .map(|(_, p)| p.id)
             .collect()
@@ -870,11 +933,18 @@ impl MatchdayPool {
         side: &MatchdaySide<'_>,
         commitments: &MatchdayCommitments,
     ) -> MatchSquad {
-        let ctx = side.selection_context();
+        let mut ctx = side.selection_context();
+        commitments.apply(side, &mut ctx);
+        let trace = SelectionTrace::begin(side.club, side.team, &ctx, side.opponent.id, side.home);
         let reserves = side.club.map_or_else(Vec::new, |club| {
             Self::offer(club, side.team, &ctx, commitments)
         });
-        Self::select_with_callups(side.team, &reserves, ctx, Team::get_enhanced_match_squad)
+        let sheet =
+            Self::select_with_callups(side.team, &reserves, ctx, Team::get_enhanced_match_squad);
+        if let Some(trace) = trace {
+            trace.finish(&sheet);
+        }
+        sheet
     }
 
     fn select_with_callups(
@@ -908,6 +978,13 @@ impl MatchdayPool {
         select(team, &confirmed, &ctx)
     }
 
+    fn can_offer(p: &Player, ctx: &SelectionContext) -> bool {
+        !matches!(
+            EligibilityEvaluator::evaluate(p, &ctx.eligibility, ctx.date, ctx.is_friendly),
+            EligibilityDecision::HardBlocked { .. }
+        )
+    }
+
     fn offer<'a>(
         club: &'a Club,
         team: &Team,
@@ -916,19 +993,19 @@ impl MatchdayPool {
     ) -> Vec<&'a Player> {
         let team_id = team.id;
         let for_main_team = team.team_type == TeamType::Main;
-        let is_friendly = ctx.is_friendly;
         let spoken_for = commitments.spoken_for(club, team_id);
 
-        let mut reserves: Vec<_> = commitments.assigned_to(club, team_id).collect();
-
-        let available = |p: &&Player| {
-            League::is_player_available(p, is_friendly) && ctx.eligibility.registered(p, ctx.date)
-        };
+        let available = |p: &&Player| Self::can_offer(p, ctx);
+        let mut reserves: Vec<_> = commitments
+            .assigned_to(club, team_id)
+            .filter(available)
+            .collect();
         if let Some(squad) = &ctx.eligibility.continental {
             for p in club
                 .teams
                 .players_outside(team_id)
                 .filter(|p| squad.covers(p))
+                .filter(available)
             {
                 if !spoken_for.contains(&p.id) && reserves.iter().all(|other| other.id != p.id) {
                     reserves.push(p);
@@ -988,13 +1065,13 @@ enum KeeperCover {
 
 impl KeeperCover {
     fn for_fixture(player: &Player, ctx: &SelectionContext) -> Option<Self> {
-        if !KeeperAvailability::is_fallback_available(player, ctx.is_friendly) {
+        if !KeeperAvailability::fit(player) {
             return None;
         }
         match EligibilityEvaluator::evaluate(player, &ctx.eligibility, ctx.date, ctx.is_friendly) {
             EligibilityDecision::HardBlocked { .. } => None,
             EligibilityDecision::Withheld { .. } => Some(Self::Withheld),
-            _ if PlayerAvailability::is_available(player, ctx.is_friendly) => Some(Self::Available),
+            _ if PlayerAvailability::fit(player) => Some(Self::Available),
             _ => Some(Self::LowCondition),
         }
     }
@@ -1038,9 +1115,7 @@ impl YouthSeniorCallUp {
             if p.positions.is_goalkeeper() {
                 continue;
             }
-            if !League::is_player_available(p, ctx.is_friendly)
-                || !ctx.eligibility.registered(p, ctx.date)
-            {
+            if !MatchdayPool::can_offer(p, ctx) {
                 continue;
             }
             if spoken_for.contains(&p.id) || reserves.iter().any(|r| r.id == p.id) {
@@ -1111,18 +1186,6 @@ impl YouthSeniorCallUp {
 struct MatchdayShortfall;
 
 impl MatchdayShortfall {
-    /// The selector's own availability read, not the matchday one.
-    ///
-    /// This sweep exists to answer "will the selector be able to name
-    /// eighteen", so it has to count the players the selector will count:
-    /// [`League::is_player_available`] knows nothing about the hard condition
-    /// floor that drops a man on an empty tank, and counting him would leave
-    /// the bench short by exactly the number of walking wounded on the
-    /// roster.
-    fn fit(player: &Player, is_friendly: bool) -> bool {
-        PlayerAvailability::is_available(player, is_friendly)
-    }
-
     /// Borrowing order: the oldest academy tier first, U18 last.
     const TIERS: [TeamType; 5] = [
         TeamType::U23,
@@ -1145,7 +1208,7 @@ impl MatchdayShortfall {
             return;
         };
         let selectable = |p: &&Player| {
-            Self::fit(p, is_friendly)
+            PlayerAvailability::fit(p)
                 && !matches!(
                     EligibilityEvaluator::evaluate(p, &ctx.eligibility, ctx.date, is_friendly),
                     EligibilityDecision::HardBlocked { .. } | EligibilityDecision::Withheld { .. }
@@ -2406,6 +2469,286 @@ mod tests {
         };
         assert!(!named(&build(1, 3)), "his own side does not name him");
         assert!(named(&build(2, 4)), "the side he was released to does");
+    }
+
+    #[test]
+    fn selection_trace_includes_a_filtered_visitor_and_the_setting_at_kickoff() {
+        use crate::transfers::pipeline::TransferTrace;
+        let mut youth = md_team(2, 100, TeamType::U20, md_full_squad(200, 90));
+        let p = youth.players.find_mut(210).unwrap();
+        p.is_force_match_selection = true;
+        p.record_registration(999, 1, md_date());
+        let mut clubs = vec![
+            md_club(100, vec![md_first_team(1, 100, 5000), youth]),
+            md_club(300, vec![md_first_team(3, 300, 5000)]),
+        ];
+        let league = md_league(LeagueTable::default(), 10);
+        let build = |clubs: &[Club]| {
+            TransferTrace::capture(210, || {
+                md_build(clubs, &md_fixture(1, 3, None), &league, false)
+            })
+            .1
+        };
+        let blocked = build(&clubs);
+        let [line] = blocked.as_slice() else {
+            panic!("{blocked:?}");
+        };
+        for fact in [
+            "selection fixture=",
+            "regular=2",
+            "assigned=Some(1)",
+            "force=true",
+            "offered=false",
+            "pool=false",
+            "outcome=absent",
+            "reason=Unregistered",
+        ] {
+            assert!(line.contains(fact), "{line}");
+        }
+        let p = clubs[0]
+            .teams
+            .find_mut(2)
+            .unwrap()
+            .players
+            .find_mut(210)
+            .unwrap();
+        p.record_registration(100, 1, md_date());
+        let start = build(&clubs);
+        assert!(
+            start[0].contains("outcome=start reason=forced_start"),
+            "{start:?}"
+        );
+        clubs[0]
+            .teams
+            .find_mut(2)
+            .unwrap()
+            .players
+            .find_mut(210)
+            .unwrap()
+            .is_force_match_selection = false;
+        let off = build(&clubs);
+        assert!(off[0].contains("force=false") && off[0].contains("reason=setting_off"));
+    }
+
+    #[test]
+    fn selection_trace_reports_a_competing_keeper_once_after_both_passes() {
+        use crate::transfers::pipeline::TransferTrace;
+        let mut main = md_first_team(1, 100, 5000);
+        main.players
+            .players
+            .retain(|p| !p.positions.is_goalkeeper());
+        let mut starter = md_player(100, PlayerPositionType::Goalkeeper, 175);
+        starter.is_force_match_selection = true;
+        main.players.add(starter);
+        let mut visitor = md_player(210, PlayerPositionType::Goalkeeper, 70);
+        visitor.is_force_match_selection = true;
+        let youth = md_team(2, 100, TeamType::U20, vec![visitor]);
+        let clubs = vec![
+            md_club(100, vec![main, youth]),
+            md_club(300, vec![md_first_team(3, 300, 5000)]),
+        ];
+        let league = md_league(LeagueTable::default(), 10);
+        let (game, lines) = TransferTrace::capture(210, || {
+            md_build(&clubs, &md_fixture(1, 3, None), &league, false)
+        });
+        assert!(
+            game.home_squad.substitutes.iter().any(|p| p.id == 210),
+            "{lines:?}"
+        );
+        let [line] = lines.as_slice() else {
+            panic!("{lines:?}");
+        };
+        assert!(
+            line.contains("pins=2 places=1 passes=2 outcome=bench reason=excess_pins"),
+            "{line}"
+        );
+    }
+
+    #[test]
+    fn a_late_pin_wins_both_orders_and_preserves_the_independent_release() {
+        const RELEASED: u32 = 117;
+        let mut main = md_first_team(1, 100, 5000);
+        let player = main.players.find_mut(RELEASED).unwrap();
+        player.on_matchday_assigned(md_date(), 2);
+        player.is_force_match_selection = true;
+        let second = md_team(2, 100, TeamType::Second, md_full_squad(200, 90));
+        let mut clubs = vec![
+            md_club(100, vec![main, second]),
+            md_club(300, vec![md_first_team(3, 300, 5000)]),
+            md_club(400, vec![md_first_team(4, 400, 5000)]),
+        ];
+        let mut day = md_commitments(&[1, 2]);
+        let league = md_league(LeagueTable::default(), 10);
+        let ctx = GlobalContext::new(SimulationContext::new(
+            md_date().and_hms_opt(0, 0, 0).unwrap(),
+        ));
+        for reconcile in [false, true] {
+            if reconcile {
+                day.reconcile(&mut clubs[0], false);
+            }
+            for order in [[1, 2], [2, 1]] {
+                for (knockout, cup) in [(false, false), (true, true), (true, false)] {
+                    for home in order {
+                        let senior = home == 1;
+                        let fixture =
+                            md_fixture(home, home + 2, (senior && knockout).then_some((1, 3)));
+                        let sheet = League::build_match(
+                            &fixture,
+                            &clubs,
+                            &MatchdayLookup::build(&clubs),
+                            &ctx,
+                            &league.table,
+                            &league.table_stakes(),
+                            !senior,
+                            senior && knockout,
+                            senior && cup,
+                            league.regulations.bench_size,
+                            &day,
+                        )
+                        .home_squad;
+                        assert_eq!(sheet.main_squad.iter().any(|p| p.id == RELEASED), senior);
+                        assert!(sheet.substitutes.iter().all(|p| p.id != RELEASED));
+                    }
+                }
+            }
+        }
+        clubs[0]
+            .teams
+            .main_mut()
+            .unwrap()
+            .players
+            .find_mut(RELEASED)
+            .unwrap()
+            .is_force_match_selection = false;
+        day.reconcile(&mut clubs[0], false);
+        assert!(reserve_has(&md_reserves(&clubs[0], 2, &day), RELEASED));
+    }
+
+    #[test]
+    fn a_moved_first_team_fixture_releases_the_youth_pin_until_the_new_day() {
+        use crate::club::team::fitness::fixture_window::FixtureRun;
+        use chrono::Duration;
+        let date = md_date();
+        let mut main = md_first_team(1, 100, 5000);
+        main.fixture_window.domestic = FixtureRun::dated(&[date], &[], 0.6);
+        let mut youth = md_team(2, 100, TeamType::U20, md_full_squad(200, 90));
+        youth
+            .players
+            .find_mut(210)
+            .unwrap()
+            .is_force_match_selection = true;
+        let mut club = md_club(100, vec![main, youth]);
+        club.assign_matchday_sides(date - Duration::days(1));
+        let assigned = |club: &Club, day| {
+            club.teams
+                .by_id(2)
+                .players
+                .find(210)
+                .unwrap()
+                .assigned_side_on(day)
+        };
+        assert_eq!(assigned(&club, date), Some(1));
+        // A second player was independently called up to the same game.
+        // His ordinary call-up also expires when the fixture moves.
+        let other = club
+            .teams
+            .find_mut(2)
+            .unwrap()
+            .players
+            .find_mut(211)
+            .unwrap();
+        other.on_matchday_assigned(date, 1);
+        other.is_force_match_selection = true;
+        md_commitments(&[2]).reconcile(&mut club, false);
+        assert_eq!(assigned(&club, date), None);
+        assert_eq!(
+            club.teams
+                .by_id(2)
+                .players
+                .find(211)
+                .unwrap()
+                .assigned_side_on(date),
+            None
+        );
+        let mut moved = md_commitments(&[1, 2]);
+        moved.date = date + Duration::days(1);
+        moved.reconcile(&mut club, false);
+        assert_eq!(assigned(&club, moved.date), Some(1));
+        club.teams
+            .find_mut(2)
+            .unwrap()
+            .players
+            .find_mut(210)
+            .unwrap()
+            .is_force_match_selection = false;
+        moved.reconcile(&mut club, false);
+        assert_eq!(assigned(&club, moved.date), None);
+    }
+
+    #[test]
+    fn a_continental_claim_respects_earlier_sheets_and_tomorrows_assignment() {
+        use crate::continent::competitions::ChampionsLeague;
+        use chrono::Duration;
+        let date = md_date();
+        let tomorrow = date + Duration::days(1);
+        let mut youth = md_team(2, 100, TeamType::U20, md_full_squad(200, 90));
+        let player = youth.players.find_mut(210).unwrap();
+        player.is_force_match_selection = true;
+        let mut club = md_club(100, vec![md_first_team(1, 100, 5000), youth]);
+        let mut day = md_commitments(&[2]);
+        day.reconcile(&mut club, true);
+        assert!(day.spoken_for(&club, 2).contains(&210));
+        let player = club
+            .teams
+            .find_mut(2)
+            .unwrap()
+            .players
+            .find_mut(210)
+            .unwrap();
+        assert_eq!(player.assigned_side_on(date), Some(1));
+        player.on_matchday_assigned(tomorrow, 2);
+        let clubs = [club, md_club(300, vec![md_first_team(3, 300, 5000)])];
+        let mut competition = ChampionsLeague::new();
+        let mut tie = md_continental_tie(100, 300, CompetitionStage::GroupStage);
+        tie.date = date;
+        competition.matches.push(tie);
+        let by_id = clubs.iter().map(|c| (c.id, c)).collect();
+        let mut later = md_commitments(&[2]);
+        let first = competition.prepare_matchday(&by_id, date, &later);
+        assert!(
+            first.matches[0]
+                .home_squad
+                .main_squad
+                .iter()
+                .any(|p| p.id == 210)
+        );
+        let mut result = first.matches.into_iter().next().unwrap().play();
+        let raw = result.details.as_mut().unwrap();
+        raw.left_team_players.team_id = 2;
+        raw.left_team_players.main = vec![110];
+        raw.left_team_players.substitutes = vec![210];
+        raw.left_team_players.substitutes_used.clear();
+        raw.right_team_players = Default::default();
+        later.record_sheets([&result].into_iter());
+        let after = competition.prepare_matchday(&by_id, date, &later);
+        let sheet = &after.matches[0].home_squad;
+        assert!(
+            sheet
+                .main_squad
+                .iter()
+                .chain(&sheet.substitutes)
+                .all(|p| ![110, 210].contains(&p.id))
+        );
+        assert_eq!(
+            clubs[0]
+                .teams
+                .by_id(2)
+                .players
+                .find(210)
+                .unwrap()
+                .assigned_side_on(tomorrow),
+            Some(2)
+        );
     }
 
     #[test]

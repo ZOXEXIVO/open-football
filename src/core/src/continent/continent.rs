@@ -2,8 +2,8 @@ use crate::Country;
 use crate::context::GlobalContext;
 use crate::continent::national::{NationalCompetitionConfig, NationalTeamCompetitions};
 use crate::continent::{
-    ContinentalCompetitions, ContinentalQualification, ContinentalRankings, ContinentalRegulations,
-    EconomicZone,
+    ContinentalCommitments, ContinentalCompetitions, ContinentalQualification, ContinentalRankings,
+    ContinentalRegulations, EconomicZone,
 };
 use crate::country::tick::CountryMatchdayResults;
 use crate::country::{CountryPendingState, CountryResult};
@@ -182,7 +182,7 @@ impl Continent {
     /// off their continental nights, and knockout ties off each side's other
     /// fixtures — before anybody names a team for them. Ties just played still count: a
     /// Sunday game two days after one is no rest.
-    fn rearrange_for_rest(&mut self, today: NaiveDate) {
+    fn rearrange_for_rest(&mut self, today: NaiveDate) -> ContinentalCommitments {
         let commitments = self.continental_competitions.commitments(
             today - Duration::days(FixtureRest::MIN_REST_DAYS),
             today + Duration::days(Self::CONTINENTAL_HORIZON_DAYS),
@@ -190,6 +190,7 @@ impl Continent {
         self.countries
             .par_iter_mut()
             .for_each(|country| country.rearrange_for_rest(&commitments, today));
+        commitments
     }
 
     pub fn is_europe(&self) -> bool {
@@ -219,7 +220,7 @@ impl Continent {
     pub fn simulate<'gc>(
         &mut self,
         ctx: GlobalContext<'gc>,
-        world: WorldSnapshot<'_>,
+        _world: WorldSnapshot<'_>,
     ) -> ContinentBuildOutput<'gc> {
         let continent_name = self.name.clone();
         debug!(
@@ -228,7 +229,7 @@ impl Continent {
             self.countries.len()
         );
 
-        self.rearrange_for_rest(ctx.simulation.date.date());
+        let continental = self.rearrange_for_rest(ctx.simulation.date.date());
 
         // National-team competition matches and the related call-up /
         // release flow run at the world level (see
@@ -313,7 +314,7 @@ impl Continent {
             .map(|(country, country_ctx)| {
                 let stage = SimulationProfiler::stage_scope("Prepare country fixtures", 1)
                     .labelled(|| country.name.clone());
-                let output = country.simulate_build(country_ctx, world);
+                let output = country.build_with_commitments(country_ctx, Some(&continental));
                 drop(stage);
                 output
             })

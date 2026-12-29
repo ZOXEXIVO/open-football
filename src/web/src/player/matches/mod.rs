@@ -1,5 +1,8 @@
+mod appearances;
 pub mod collector;
 pub mod routes;
+#[cfg(test)]
+mod tests;
 
 use crate::player::matches::collector::PlayerMatchCollector;
 use crate::player::{PlayerPageChrome, PlayerPageColors};
@@ -68,7 +71,29 @@ pub struct PlayerMatchItem {
     pub opponent_name: String,
     pub is_home: bool,
     pub competition_name: String,
+    pub minutes: Option<u32>,
+    pub goals: Option<u16>,
     pub result: Option<PlayerMatchResult>,
+}
+
+impl PlayerMatchItem {
+    fn contribution_text(&self, i18n: &I18n) -> String {
+        let count = |value: Option<u64>, forms: &str, unknown: &str| match value {
+            Some(n) => i18n.plural(forms, n).replace("{n}", &n.to_string()),
+            None => i18n.t(unknown).to_owned(),
+        };
+        let minutes = count(
+            self.minutes.map(u64::from),
+            "match_minutes_count",
+            "match_minutes_unknown",
+        );
+        let goals = count(
+            self.goals.map(u64::from),
+            "match_goals_count",
+            "match_goals_unknown",
+        );
+        format!("{minutes}, {goals}")
+    }
 }
 
 pub struct PlayerMatchResult {

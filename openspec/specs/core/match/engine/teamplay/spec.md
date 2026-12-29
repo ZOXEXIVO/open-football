@@ -8,9 +8,22 @@ Owns team-level tactical organization — the coach who manages each side and th
 ### Requirement: Marking and defensive shape
 Defending players SHALL track and mark opposing attackers based on the game state (zonal or player-oriented marking implied by role and phase), and a marked attacker SHALL have a reduced but not eliminated chance of shaking off close marking through evasive movement.
 
+When the defending side can close the carrier, it SHALL assign one closer. Before assigning cover for that closer it SHALL use available markers within reach to pick up off-ball attackers in its area, nearby runners projected to enter it within one second at their current velocity, and nearby cutback receivers up to 3 m beyond the front edge while the ball is inside. The projection and the cutback exception SHALL apply only within marking range of the ball.
+
+When two players can meet the carry at nearly the same time, the side SHALL prefer to keep the marker with such a runner. A marker who is the only player able to meet an uncontained carry SHALL still be available to close it.
+
 #### Scenario: Tightly marked attacker attempts evasion
 - **WHEN** an attacking player is closely marked and attempts to create separation
 - **THEN** the evasion attempt's success is influenced by both the attacker's and marker's relevant attributes rather than always succeeding or always failing
+
+#### Scenario: A second closer would leave a runner free
+- **WHEN** a teammate can contain the carrier and a midfielder can follow an opponent about to enter the area or provide cover for the closer
+- **THEN** the midfielder takes the runner before the side assigns cover
+- **AND** the side can assign cover again when the runner turns away outside the area and ceases to threaten a cutback
+
+#### Scenario: The defence keeps a marker for a cutback
+- **WHEN** the carrier is inside the area and his nearby teammate checks back across its front edge by less than 3 m
+- **THEN** the defending side keeps a reachable marker on the receiver while the closer continues to contain the carrier
 
 ### Requirement: The closer stands across the line of the carrier's delivery
 A defending player closing an opposing ball carrier SHALL steer for a position a stride off the carrier, goal-side of him, on the line from the carrier toward the danger in the defending side's box: its goal and the carrier's team-mates inside the box.

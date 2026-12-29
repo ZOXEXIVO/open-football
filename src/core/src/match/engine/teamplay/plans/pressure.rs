@@ -5,7 +5,7 @@ use super::duties::DutyAssigner;
 use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::passing::FlankPlay;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
-use crate::r#match::shared_states::{ClosingPoint, TackleEngagement};
+use crate::r#match::shared_states::{ClosingPoint, MarkEngagement, TackleEngagement};
 use crate::r#match::{MatchPlayer, MovementEffort};
 use nalgebra::Vector3;
 #[cfg(all(test, feature = "match-logs"))]
@@ -223,7 +223,15 @@ impl DutyAssigner<'_> {
                 .mark_of(id)
                 .filter(|&man| man != carrier.id)
                 .and_then(|man| self.field.get_player(man))
-                .is_some_and(|man| !man.off_pitch && area.contains(&man.position));
+                .is_some_and(|man| {
+                    !man.off_pitch
+                        && MarkEngagement::box_threat(
+                            area,
+                            ball.position,
+                            man.position,
+                            man.velocity,
+                        )
+                });
             let score = (
                 at + (u32::from(!retained) + u32::from(guarding_box)) * Self::RETENTION_TICKS,
                 !retained,

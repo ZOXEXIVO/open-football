@@ -321,6 +321,37 @@ fn one_stops_the_cross_and_the_other_stays_with_the_cutback() {
 }
 
 #[test]
+fn the_cutback_mark_survives_a_step_out_of_the_area() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(DL, 350.0, 40.0)
+        .stand(DR, 350.0, 500.0)
+        .stand(DCL, 80.0, 340.0)
+        .stand(DCR, 116.0, 307.0)
+        .stand(AWAY_FL, 88.0, 344.0)
+        .stand(AWAY_FR, 128.0, 304.0)
+        .on_the_ball(AWAY_FL)
+        .plan(AWAY);
+    assert_eq!(pitch.context.defence_home.mark_of(DCR), Some(AWAY_FR));
+
+    // The receiver checks back to 17.7 m. His marker must be able to
+    // follow him instead of dropping three metres behind the ball.
+    pitch.stand(AWAY_FR, 142.0, 304.0).plan(AWAY);
+    assert_eq!(pitch.context.defence_home.presser(), Some(DCL));
+    assert_eq!(pitch.context.defence_home.mark_of(DCR), Some(AWAY_FR));
+    assert_eq!(pitch.one_answer(DCR), DefenderState::Marking);
+    assert!(
+        pitch
+            .with_ctx(DCR, DefensiveRecovery::depth_override)
+            .is_none()
+    );
+    assert!(pitch.velocity(DCR, DefenderState::Marking).x > 0.0);
+
+    pitch.stand(AWAY_FR, 200.0, 304.0).plan(AWAY);
+    assert_eq!(pitch.context.defence_home.cover(), Some(DCR));
+}
+
+#[test]
 fn a_midfielder_pressing_in_the_area_leaves_both_backs_on_their_men() {
     let mut pitch = Pitch::new();
     pitch

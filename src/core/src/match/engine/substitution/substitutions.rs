@@ -723,8 +723,8 @@ impl Substitutions {
             // fussy he is about which change it is. A manager three
             // down with twenty minutes left takes a swap he would have
             // turned down at 1-1 on the hour.
-            let conviction = pressure.conviction_at(used, &opportunity);
-            let (protection_dampening, threshold) = Self::pair_requirements(&pressure, conviction);
+            let (protection_dampening, threshold) =
+                Self::pair_requirements(&pressure, used, &opportunity);
 
             let chosen = Self::best_discretionary_pair_with_coach(
                 field,
@@ -772,15 +772,22 @@ impl Substitutions {
     /// scorer keeps nine-tenths of his protection, which is the behaviour
     /// `process_substitutions_removes_tired_winger_over_high_rated_scorer`
     /// exists to hold.
-    fn pair_requirements(pressure: &BenchPressure, conviction: f32) -> (f32, f32) {
+    fn pair_requirements(
+        pressure: &BenchPressure,
+        used: u8,
+        opportunity: &ChangeOpportunity,
+    ) -> (f32, f32) {
         let comfort = pressure.close_out_share();
         let protection_dampening = (1.0 - 0.65 * comfort * comfort).clamp(0.35, 1.0);
-        // What the (out, in) pair has to be worth. Slides between a fussy
-        // manager and a desperate one across the same span the old fixed
-        // ladder covered, but driven by the situation rather than by the
-        // minute hand.
-        let threshold = Self::PAIR_BAR_RELUCTANT
+        let conviction = pressure.conviction_at(used, opportunity);
+        let mut threshold = Self::PAIR_BAR_RELUCTANT
             - (Self::PAIR_BAR_RELUCTANT - Self::PAIR_BAR_DESPERATE) * conviction;
+        // Once pressure warrants a change, the value of saving the entire
+        // bench falls with the time left to use it. Even a medical or
+        // half-time change restores the usual standard for the next pair.
+        if used == 0 {
+            threshold = threshold.min(opportunity.match_left);
+        }
         (protection_dampening, threshold)
     }
 }
@@ -807,10 +814,8 @@ impl Substitutions {
     /// worth making on its merits alone.
     const PAIR_BAR_RELUCTANT: f32 = 0.88;
 
-    /// Pair score a manager will settle for when he needs *something* to
-    /// change. Below this the swap is worse than the player it replaces on
-    /// every axis the scorer can see, and desperation is not a reason to
-    /// make the team worse.
+    /// Usual minimum pair score under high pressure. Only a first change
+    /// late in the game can clear a lower bar.
     const PAIR_BAR_DESPERATE: f32 = 0.42;
 
     /// Read this side's appetite for a change.
@@ -865,6 +870,38 @@ impl Substitutions {
         )
     }
 
+    /// Check the whole exchange before recording a departure. The replay
+    /// can discard a departing player long before the next stoppage.
+    fn can_exchange(
+        field: &MatchField,
+        context: &MatchContext,
+        out: &MatchPlayer,
+        incoming: u32,
+        reason: SubstitutionReason,
+    ) -> bool {
+        if !context.can_substitute(out.team_id) || field.get_player(incoming).is_some() {
+            return false;
+        }
+        if reason == SubstitutionReason::Discretionary
+            && !Self::can_rotate(out, Self::started(field, out), context.total_match_time)
+        {
+            return false;
+        }
+        if context.substitutions.iter().any(|change| {
+            change.player_out_id == out.id
+                || change.player_out_id == incoming
+                || change.player_in_id == incoming
+                || (change.player_in_id == out.id && change.match_time == context.total_match_time)
+        }) {
+            return false;
+        }
+        field
+            .substitutes
+            .iter()
+            .find(|p| p.id == incoming)
+            .is_some_and(|p| p.team_id == out.team_id && !p.off_pitch)
+    }
+
     /// Execute a single substitution: save stats, swap players, update
     /// context, and open the window the change is PLAYED OUT in.
     ///
@@ -883,31 +920,21 @@ impl Substitutions {
         player_in_id: u32,
         reason: SubstitutionReason,
     ) -> bool {
-        // The slot the man replacing him is inheriting, read before the swap
-        // consumes him and needed only to draw the change.
-        let departure = field.get_player(player_out_id).map(|p| p.start_position);
-        let dawdle = field.get_player(player_out_id).map_or(0, |p| {
-            context.time_wasting_delay_ms(
-                team_id,
-                p.skills.mental.aggression,
-                TimeWastingRestart::Substitution,
-            )
-        });
-
         let Some(outgoing) = field
             .get_player(player_out_id)
             .filter(|p| p.team_id == team_id && !p.off_pitch)
         else {
             return false;
         };
-        if !context.can_substitute(team_id)
-            || !field
-                .substitutes
-                .iter()
-                .any(|p| p.id == player_in_id && p.team_id == team_id)
-        {
+        if !Self::can_exchange(field, context, outgoing, player_in_id, reason) {
             return false;
         }
+        let departure = outgoing.start_position;
+        let dawdle = context.time_wasting_delay_ms(
+            team_id,
+            outgoing.skills.mental.aggression,
+            TimeWastingRestart::Substitution,
+        );
         context.record_departure(outgoing, ExitReason::Substitution);
 
         // Where he stands and waits, if the change is being played out: his
@@ -1002,13 +1029,13 @@ impl Substitutions {
         // changed; the two men have not moved yet. Open a window if this is
         // the first change of the stoppage — a double change on the same
         // whistle shares one — and put the pair in it.
-        if let (Some(slot), Some(gate)) = (departure, waits_at) {
+        if let Some(gate) = waits_at {
             let now = context.total_match_time;
             if context.substitution_break.is_none() {
                 context.substitution_break = Some(SubstitutionBreak::open(now));
             }
             if let Some(window) = context.substitution_break.as_mut() {
-                window.stage(is_home, player_out_id, player_in_id, gate, slot);
+                window.stage(is_home, player_out_id, player_in_id, gate, departure);
                 // Play stops until the window closes, which is when the last
                 // man is on — the pause is armed for the ceiling and pulled
                 // back by `close`. Same field the post-goal pause uses, and
@@ -1164,6 +1191,26 @@ impl Substitutions {
         }
     }
 
+    /// A change of ends or role never changes the kickoff eleven. Some
+    /// standalone evaluations have only the players' entry times.
+    fn started(field: &MatchField, player: &MatchPlayer) -> bool {
+        field
+            .left_side_players
+            .iter()
+            .chain(&field.right_side_players)
+            .find(|side| side.team_id == player.team_id)
+            .map_or(player.entry_match_time_ms == 0, |side| {
+                side.main.contains(&player.id)
+            })
+    }
+
+    /// Routine changes rotate starters. Hurt players who are playing on
+    /// diminished still need the coach's assessment after settling in.
+    fn can_rotate(player: &MatchPlayer, started: bool, now: u64) -> bool {
+        started
+            || (player.is_hurt() && player.minutes_played_at(now) >= SubScoring::STINT_SETTLES_BY)
+    }
+
     /// Score every legal `(out, in)` pair and return the highest-
     /// scoring one that clears the threshold. Goalkeepers, force-
     /// selected starters, sent-off players, and substitutes that
@@ -1238,47 +1285,36 @@ impl Substitutions {
         min_threshold: f32,
         coach: Option<&CoachDecisionEngine<'_>>,
     ) -> Option<(u32, u32)> {
-        let outfield_starters: Vec<&MatchPlayer> = field
+        let outfielders = field
             .players
             .iter()
             .filter(|p| p.team_id == team_id)
             .filter(|p| !p.off_pitch)
             .filter(|p| !p.is_force_match_selection)
-            .filter(|p| {
-                p.tactical_position.current_position.position_group()
-                    != PlayerFieldPositionGroup::Goalkeeper
-            })
-            .collect();
-
-        if outfield_starters.is_empty() {
-            return None;
-        }
+            .filter(|p| !p.tactical_position.current_position.is_goalkeeper());
 
         let bench: Vec<&MatchPlayer> = field
             .substitutes
             .iter()
-            .filter(|p| p.team_id == team_id)
-            .filter(|p| {
-                p.tactical_position.current_position.position_group()
-                    != PlayerFieldPositionGroup::Goalkeeper
-            })
+            .filter(|p| p.team_id == team_id && !p.off_pitch)
+            .filter(|p| !p.tactical_position.current_position.is_goalkeeper())
+            .filter(|p| p.player_attributes.condition >= Self::SPENT_CONDITION)
+            .filter(|p| !p.needs_replacing() && !YouthProtection::is_candidate(p, today))
             .collect();
 
         if bench.is_empty() {
             return None;
         }
 
-        let live_snapshots: Vec<LiveSubstitutionStats> = outfield_starters
-            .iter()
-            .map(|p| {
-                LiveSubstitutionStats::from_player(p, total_match_time_ms, own_goals, opp_goals)
-            })
-            .collect();
-
         let mut best: Option<(u32, u32, f32)> = None;
 
-        for (out_idx, out) in outfield_starters.iter().enumerate() {
-            let live = &live_snapshots[out_idx];
+        for out in outfielders {
+            let started = Self::started(field, out);
+            if !Self::can_rotate(out, started, total_match_time_ms) {
+                continue;
+            }
+            let live =
+                &LiveSubstitutionStats::from_player(out, total_match_time_ms, own_goals, opp_goals);
 
             let local_dampening = if live.errors_leading_to_goal >= 1 || live.red_cards >= 1 {
                 0.0
@@ -1290,7 +1326,7 @@ impl Substitutions {
                 .map(|c| {
                     c.sub_off_adjustment(
                         out.id,
-                        &CoachLiveAdapter::live_ctx(out, live, true, today),
+                        &CoachLiveAdapter::live_ctx(out, live, started, today),
                     )
                 })
                 .unwrap_or(0.0);
@@ -2483,6 +2519,152 @@ mod tests {
         (field, context)
     }
 
+    fn after_half_time_change() -> (MatchField, MatchContext) {
+        let (mut field, mut context) = make_match_context(0, 2, 45 * 60_000);
+        context.substitution_windows.open_interval();
+        assert!(Substitutions::execute_substitution(
+            &mut field,
+            &mut context,
+            1,
+            105,
+            201,
+            SubstitutionReason::Discretionary,
+        ));
+        context.substitution_windows.restart();
+        field.swap_squads();
+        context.players.change_ends();
+        (field, context)
+    }
+
+    #[test]
+    fn a_healthy_substitute_cannot_be_rotated_even_in_extra_time() {
+        use crate::r#match::MatchState;
+
+        let (mut field, mut context) = after_half_time_change();
+        for player in &mut field.players {
+            player.is_force_match_selection = player.id != 201;
+        }
+        field
+            .get_player_mut(201)
+            .unwrap()
+            .player_attributes
+            .condition = 2500;
+        context.state.match_state = MatchState::ExtraTimeSecond;
+        context.total_match_time = 115 * 60_000;
+        Substitutions::process(&mut field, &mut context, 3, today());
+
+        assert_eq!(context.subs_used_by_team(1), 1);
+        assert_eq!(context.substitution_windows.spent(true), 0);
+        assert!(context.can_substitute(1));
+        assert!(context.substitution_break.is_none());
+        assert!(field.get_player(201).is_some());
+    }
+
+    #[test]
+    fn repeat_change_attempts_leave_the_original_exchange_intact() {
+        let (mut field, mut context) = after_half_time_change();
+        let participation = context.participation.clone();
+        assert!(!Substitutions::execute_substitution(
+            &mut field,
+            &mut context,
+            1,
+            201,
+            202,
+            SubstitutionReason::Exhaustion,
+        ));
+
+        context.total_match_time = 80 * 60_000;
+        field.settle_touchline(60_000);
+        assert!(field.departed.is_empty());
+        // Even a stale bench listing cannot put a departed or active player back on.
+        for id in [105, 201] {
+            field.substitutes.push(build_player(
+                id,
+                1,
+                adult_birth(),
+                PlayerPositionType::MidfielderLeft,
+                9000,
+            ));
+        }
+        let bench: Vec<_> = field.substitutes.iter().map(|p| p.id).collect();
+        for (out, incoming) in [(105, 202), (106, 105), (106, 201), (201, 202)] {
+            assert!(!Substitutions::execute_substitution(
+                &mut field,
+                &mut context,
+                1,
+                out,
+                incoming,
+                SubstitutionReason::Discretionary,
+            ));
+        }
+        assert_eq!(
+            bench,
+            field.substitutes.iter().map(|p| p.id).collect::<Vec<_>>()
+        );
+        assert!(field.get_player(105).is_none());
+        assert!(field.get_player(106).is_some());
+        assert!(field.get_player(201).is_some());
+        assert!(field.departed.is_empty());
+        assert!(context.substitution_break.is_none());
+        assert_eq!(context.substitution_windows.spent(true), 0);
+        assert_eq!(context.subs_used_by_team(1), 1);
+        assert_eq!(context.substituted_out_stats.len(), 1);
+        assert_eq!(context.substituted_out_physical_snapshots.len(), 1);
+        assert_eq!(context.participation, participation);
+    }
+
+    #[test]
+    fn only_a_hurt_substitute_can_be_considered_after_settling() {
+        use crate::r#match::engine::player::injury::InjuryGrade;
+
+        for (grade, minutes, replaced) in [
+            (InjuryGrade::Knock, 22, false),
+            (InjuryGrade::Hurt, 14, false),
+            (InjuryGrade::Hurt, 15, true),
+        ] {
+            let (mut field, mut context) = after_half_time_change();
+            for player in &mut field.players {
+                player.is_force_match_selection = player.id != 201;
+            }
+            let sub = field.get_player_mut(201).unwrap();
+            sub.player_attributes.condition = 3000;
+            sub.on_injury(grade, context.total_match_time + 60_000);
+            context.total_match_time += minutes * 60_000;
+            Substitutions::process(&mut field, &mut context, 1, today());
+            assert_eq!(
+                field.get_player(201).is_none(),
+                replaced,
+                "{grade:?}, {minutes}'"
+            );
+        }
+    }
+
+    #[test]
+    fn a_serious_injury_ends_a_substitutes_stint_once() {
+        use crate::r#match::engine::player::injury::InjuryGrade;
+
+        let (mut field, mut context) = after_half_time_change();
+        context.total_match_time += 4 * 60_000;
+        field
+            .get_player_mut(201)
+            .unwrap()
+            .on_injury(InjuryGrade::Serious, context.total_match_time);
+        Substitutions::process_medical(&mut field, &mut context);
+        Substitutions::process_medical(&mut field, &mut context);
+
+        assert_eq!(context.subs_used_by_team(1), 2);
+        let second = &context.substitutions[1];
+        assert_eq!((second.player_out_id, second.player_in_id), (201, 202));
+        assert_eq!(second.reason, SubstitutionReason::CriticalInjury);
+        assert_eq!(context.substitution_windows.spent(true), 1);
+        assert_eq!(context.participation.duration_ms(1, 201), Some(4 * 60_000));
+        assert_eq!(context.substituted_out_stats[1].1.minutes_played, 4);
+        let snapshot = &context.substituted_out_physical_snapshots[1];
+        assert_eq!(snapshot.player_id, 201);
+        assert_eq!(snapshot.minutes_played, 4.0);
+        assert_eq!(snapshot.injury, Some(InjuryGrade::Serious));
+    }
+
     #[test]
     fn the_real_bench_treats_the_keeper_first_and_takes_care_of_the_tired_teenager() {
         use crate::r#match::engine::player::injury::InjuryGrade;
@@ -2760,17 +2942,20 @@ mod tests {
 
     #[test]
     fn process_substitutions_uses_bench_late_despite_modest_fatigue_and_weak_bench() {
-        // Regression for the production "team finishes with an untouched
-        // bench" report (match 2026-08-15_1525_1529: the home side led
-        // 1-0 from the 19th minute to the 83rd and made zero subs). A
-        // leading team whose starters carry only NORMAL late-match
-        // fatigue (76% condition, modest drop from a sub-100% kickoff
-        // tank) and whose bench is materially weaker than the XI never
-        // cleared the static 0.85 discretionary threshold in any
-        // window — so the bench went unused for the whole match. The
-        // late-match urgency decay must let at least one routine
-        // fatigue sub fire by the 80th minute.
+        use crate::club::staff::perception::RoleReading;
+        use crate::club::staff::{
+            CoachMatchSnapshot, CoachMemoryStore, CoachProfile, CoachStrategy,
+        };
+        // In 2026-08-15_1525_1529 the home side led 1-0 from the 19th
+        // minute to the 83rd and made zero changes. Exercise the coach
+        // and the reserve ratings the live pair scorer actually uses.
         let (mut field, mut context) = make_match_context(1, 0, 80 * 60_000);
+        field.home_coach_snapshot = Some(CoachMatchSnapshot::new(
+            CoachMemoryStore::new(),
+            CoachProfile::neutral(),
+            CoachStrategy::WinNow,
+            today(),
+        ));
 
         for p in field.players.iter_mut() {
             if p.team_id == 1
@@ -2783,15 +2968,14 @@ mod tests {
                 p.player_attributes.condition = 7600;
             }
         }
-        // Production benches hold the players who did NOT make the XI —
-        // materially lower ability than the starters they replace.
-        for p in field.substitutes.iter_mut() {
-            if p.team_id == 1 {
-                p.player_attributes.current_ability = 100;
-            }
+        for p in field.substitutes.iter_mut().filter(|p| p.team_id == 1) {
+            p.bench_assessment.duties.fill(Some(RoleReading {
+                level: 50.0,
+                confidence: 0.8,
+            }));
         }
 
-        Substitutions::process(&mut field, &mut context, 5, d(2025, 1, 1));
+        Substitutions::process(&mut field, &mut context, 5, today());
 
         assert!(
             context.subs_used_by_team(1) >= 1,
@@ -2799,6 +2983,50 @@ mod tests {
              bench must still use its bench by the 80th minute; subs used = {}",
             context.subs_used_by_team(1)
         );
+    }
+
+    #[test]
+    fn only_the_first_change_gets_easier_as_time_runs_out() {
+        let (field, context) = make_match_context(1, 0, 85 * 60_000);
+        let pressure = Substitutions::bench_pressure(&field, &context, 1, 1);
+        let threshold = |minute, used| {
+            let opportunity = ChangeOpportunity::new(minute, false, false, 0, 5 - used);
+            Substitutions::pair_requirements(&pressure, used, &opportunity).1
+        };
+        assert!(threshold(85, 0) < threshold(75, 0));
+        assert!(threshold(85, 0) < Substitutions::PAIR_BAR_DESPERATE);
+        assert!(threshold(85, 1) >= Substitutions::PAIR_BAR_DESPERATE);
+        assert!(threshold(45, 0) >= Substitutions::PAIR_BAR_DESPERATE);
+    }
+
+    #[test]
+    fn late_pressure_cannot_force_an_unusable_reserve_onto_the_pitch() {
+        use crate::r#match::engine::player::injury::InjuryGrade;
+
+        let (mut field, mut context) = make_match_context(0, 2, 89 * 60_000);
+        field.substitutes.retain(|p| p.team_id == 1);
+        for p in &mut field.substitutes {
+            match p.id {
+                200 => {} // The reserve keeper is fit.
+                201 => p.player_attributes.condition = 1500,
+                202 => p.on_injury(InjuryGrade::Serious, context.total_match_time),
+                203 => {
+                    p.birth_date = d(2009, 1, 1);
+                    p.player_attributes.jadedness = 9000;
+                }
+                _ => unreachable!(),
+            }
+        }
+        Substitutions::process(&mut field, &mut context, 5, today());
+        assert!(context.substitutions.is_empty());
+        assert_eq!(context.substitution_windows.spent(true), 0);
+
+        // With a fit outfielder available the same side would make a change.
+        let reserve = field.substitutes.iter_mut().find(|p| p.id == 201).unwrap();
+        reserve.player_attributes.condition = 9000;
+        Substitutions::process(&mut field, &mut context, 5, today());
+        assert_eq!(context.substitutions.len(), 1);
+        assert_eq!(context.substitutions[0].player_in_id, 201);
     }
 
     #[test]

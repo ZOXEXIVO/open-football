@@ -33,7 +33,7 @@ use crate::club::team::tactics::MatchTacticType;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, PassOriginRestart, RestartQuiet};
 use crate::r#match::engine::context::SubstitutionWindows;
 use crate::r#match::engine::engine::FootballEngine;
-use crate::r#match::engine::result::{Score, SubstitutionReason};
+use crate::r#match::engine::result::{Score, SubstitutionReason, TeamScore};
 use crate::r#match::engine::substitutions::Substitutions;
 use crate::r#match::engine::touchline::{Bench, SubstitutionBreak};
 use crate::r#match::result::ResultMatchPositionData;
@@ -623,6 +623,47 @@ fn a_double_change_is_one_pan_and_the_men_go_together() {
         spent >= SubstitutionBreak::window_ms(order.len()),
         "the window closed after {spent} ms with the shot still on"
     );
+}
+
+#[test]
+fn a_second_double_change_leaves_the_first_two_substitutes_on_the_pitch() {
+    let (mut field, mut context) = kickoff();
+    let today = context.today;
+    field.substitutes.retain(|p| p.team_id == 1);
+    injure(&mut field, PlayerPositionType::MidfielderCenterLeft, 120.0);
+    injure(&mut field, PlayerPositionType::MidfielderCenterRight, 700.0);
+    Substitutions::process(&mut field, &mut context, 2, today);
+    assert_eq!(context.substitutions.len(), 2);
+    assert_eq!(context.substitution_windows.spent(true), 1);
+    play_out_the_window(&mut field, &mut context);
+    context.substitution_windows.restart();
+
+    // Both substitutes now have a full score for fatigue. Give them a stronger
+    // case than the two starters who can also make way for fresh legs.
+    context.total_match_time = 82 * 60_000;
+    context.score.away_team = TeamScore::new_with_score(2, 2);
+    for change in &context.substitutions {
+        let player = field.get_player_mut(change.player_in_id).unwrap();
+        player.player_attributes.condition = 2200;
+    }
+    for id in [105, 108] {
+        let player = field.get_player_mut(id).unwrap();
+        player.player_attributes.condition = 5500;
+        player.starting_condition = 5500;
+    }
+    Substitutions::process(&mut field, &mut context, 2, today);
+
+    let mut off: Vec<_> = context.substitutions[2..]
+        .iter()
+        .map(|s| s.player_out_id)
+        .collect();
+    off.sort_unstable();
+    assert_eq!(off, [105, 108]);
+    assert_eq!(context.substitution_windows.spent(true), 2);
+    for first in &context.substitutions[..2] {
+        assert!(field.get_player(first.player_in_id).is_some());
+        assert!(field.get_player(first.player_out_id).is_none());
+    }
 }
 
 #[test]

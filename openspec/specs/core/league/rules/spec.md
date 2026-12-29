@@ -46,6 +46,10 @@ Only an opted-in competition with jurisdiction SHALL assess each participating c
 ### Requirement: A suspension is served in the competitions it was given in
 A sanction SHALL state the competitions and editions in which it applies. Each missed eligible fixture in that scope SHALL discharge one match, once. Postponements, friendlies outside the scope and unrelated matches SHALL discharge none. Concurrent sanctions, transfers, appeals and season boundaries SHALL preserve the policy for each offence.
 
+A player who serves a first-team suspension SHALL receive credit for a completed first-team fixture he misses within its scope when his current club spell and the competition's registration rules permit service. This includes a player based with another side of the club. An internal squad change, absence from the coach's shortlist or the state of Force Match Selection SHALL have no effect on service. A restriction on playing in the fixture due to the suspension itself SHALL NOT prevent service.
+
+Only the qualifying side's fixture SHALL reduce the outstanding term. The issuing match, a fixture for which the player lacks the required playing registration, a different side's unrelated appearance and repeated processing of the same match SHALL NOT reduce it. A competition change or season rollover SHALL preserve any unserved term required by the rules. A fully served suspension SHALL cease to block selection.
+
 #### Scenario: Sent off in a continental tie
 - **WHEN** a player receives a continental-only suspension on Wednesday
 - **THEN** he can play on Saturday in the domestic league and misses his next continental tie
@@ -57,3 +61,27 @@ A sanction SHALL state the competitions and editions in which it applies. Each m
 #### Scenario: A ban in each
 - **WHEN** a player holds a league-only ban and a continental ban and represents his country
 - **THEN** the international is unaffected and neither ban is reduced
+
+#### Scenario: A U20 player serves a senior league suspension
+
+- **WHEN** a midfielder registered with the U20s incurs a one-match caution suspension playing for the first team, remains registered for the league and misses the next completed first-team league game
+- **THEN** that game reduces the suspension from one match to zero, even if he was absent from the candidate pool
+- **AND** the same qualifying absence serves the same term with Force Match Selection on or off
+
+#### Scenario: The following season opens with a cup tie
+
+- **WHEN** the midfielder ends the season with one match to serve in that league, the rules carry the suspension forward, and his first team then plays a domestic cup tie and two fixtures in that league
+- **THEN** the suspension permits the cup tie and remains outstanding until he misses the first qualifying league fixture
+- **AND** he is free of that suspension for the second league fixture
+
+#### Scenario: A player moves squads between team selection and result processing
+
+- **WHEN** the senior side completes a qualifying match without a suspended player, and the club moves him between its senior and reserve squads before applying the result
+- **THEN** one match is served, regardless of the squad that holds his registration when the result is applied
+- **AND** a simultaneous development match and a repeated copy of the senior result serve no further matches
+
+#### Scenario: Admission is pending
+
+- **WHEN** a suspended youth player has no place or exemption on a required senior list and misses a league game, then gains admission and misses the next qualifying game
+- **THEN** only the fixture after admission counts towards his suspension
+- **AND** a stayed or overturned sanction consumes no matches during the stay or after the ruling

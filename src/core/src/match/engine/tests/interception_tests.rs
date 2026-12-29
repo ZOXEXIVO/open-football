@@ -21,7 +21,7 @@ use super::substitution_break_tests::kickoff;
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::ball::events::BallEvent;
 use crate::r#match::engine::ball::ball::contest::pass_block::{
-    BlockGeometry, PassBlock, PassBlockCommit, StrikeLine,
+    BlockGeometry, PassBlock, PassBlockCommit, PassZone, StrikeLine,
 };
 use crate::r#match::engine::ball::ball::{
     FlightProtection, GROUND_FRICTION, LOOSE_CLAIM_DISTANCE, PlayerReach,
@@ -227,6 +227,42 @@ fn forced_release_uses_a_clear_onside_outlet_over_a_screened_forward() {
         MidfielderRunningState::release_outlet(&ctx),
         Some((107, false))
     );
+}
+
+#[test]
+fn a_forced_release_in_the_box_needs_room_to_receive() {
+    let outlet = |gap: f32, marked: bool, support: bool| {
+        let (mut field, context) = flight(0., 0, |p| {
+            p.position = match p.id {
+                PASSER => Vector3::new(740., 272., 0.),
+                RECEIVER => Vector3::new(740. + gap, 272., 0.),
+                107 if support => Vector3::new(680., 328., 0.),
+                DEFENDER if marked => Vector3::new(740. + gap, 278., 0.),
+                DEFENDER | SECOND => Vector3::new(815., 140., 0.),
+                _ => Vector3::new(5., 5., 0.),
+            };
+            p.side = Some(if p.team_id == 1 {
+                PlayerSide::Left
+            } else {
+                PlayerSide::Right
+            });
+        });
+        field.ball.position = field.get_player(PASSER).unwrap().position;
+        field.ball.current_owner = Some(PASSER);
+        field.ball.pass_target_player_id = None;
+        let tick = GameTickContext::new(&field, &context.players);
+        let ctx = StateProcessingContext {
+            in_state_time: 100,
+            player: field.get_player(PASSER).unwrap(),
+            context: &context,
+            tick_context: &tick,
+        };
+        MidfielderRunningState::release_outlet(&ctx)
+    };
+    assert_eq!(outlet(2., false, true), Some((107, false)));
+    assert_eq!(outlet(32., true, true), Some((107, false)));
+    assert_eq!(outlet(32., false, true), Some((RECEIVER, true)));
+    assert_eq!(outlet(2., false, false), None);
 }
 
 #[test]
@@ -780,7 +816,7 @@ fn the_passer_prices_a_block_he_cannot_intercept() {
             position: defender.position,
             tactical_positions: defender.tactical_position.current_position,
         };
-        let block = PassBlock::priced(&line, &lite, defender, 0, 840.0);
+        let block = PassBlock::priced(&line, target, &lite, defender, 0, &context);
         (risk, block)
     };
 
@@ -795,6 +831,113 @@ fn the_passer_prices_a_block_he_cannot_intercept() {
     );
     let (clear, _) = price(272.0 + 30.0);
     assert_eq!(clear, 0.0, "nobody within reach of the line is no risk");
+}
+
+// Solari to Saus, Spartak v Baltika, 81:07.24. The marker was nearly a
+// metre off the lane five metres out, then crossed it at his feet.
+#[test]
+fn a_box_marker_can_step_across_a_low_pass_before_spending_his_block() {
+    let mut blocks = 0;
+    for seed in 0..100 {
+        let (mut field, mut context) = flight(0.9, 100, |p| match p.id {
+            DEFENDER => p.position = Vector3::new(780.0, 280.0, 0.0),
+            RECEIVER => p.position = Vector3::new(810.0, 272.0, 0.0),
+            _ => {}
+        });
+        let bit = slot_of(&field, DEFENDER);
+        context.rng = MatchRng::from_seed(seed);
+        let ball = &mut field.ball;
+        ball.last_release_position = Vector3::new(715.0, 272.0, 0.0);
+        ball.position = Vector3::new(740.0, 272.0, 0.0);
+        let mut events = EventCollection::new();
+        for step in 0..48 {
+            let marker = field.players.iter_mut().find(|p| p.id == DEFENDER).unwrap();
+            marker.position.y = 280.0 - (step as f32 * 0.18).min(7.2);
+            ball.try_block_pass(&context, &field.players, &mut events);
+            if ball.position.x < 780.0 - LOOSE_CLAIM_DISTANCE {
+                assert_eq!(ball.pass_block_rolled & bit, 0);
+            }
+            if ball.last_touch_player_id == Some(DEFENDER) {
+                assert!((780.0..781.0).contains(&ball.position.x));
+                assert_eq!(ball.pass_target_player_id, None);
+                blocks += 1;
+                break;
+            }
+            ball.position += ball.velocity;
+            ball.current_tick_cached += 1;
+        }
+        assert_ne!(ball.pass_block_rolled & bit, 0);
+    }
+    assert!((75..100).contains(&blocks), "{blocks} blocks in 100 passes");
+}
+
+#[test]
+fn a_short_through_ball_gives_the_crossing_marker_time_to_get_a_foot_in() {
+    // Fernandes to Ugalde, 87th minute. Approximate the first 250 ms
+    // of the pass and Titkov's crossing run, mirrored to attack right.
+    let from = Vector3::new(648.8, 304.6, 0.0);
+    let aim = Vector3::new(729.5, 312.8, 0.0);
+    let step = Vector3::new(0.83, 0.096, 0.0);
+    let mut blocks = 0;
+    for seed in 0..100 {
+        let (mut field, mut context) = flight(step.norm(), 0, |p| match p.id {
+            PASSER => p.position = from,
+            RECEIVER => p.position = aim,
+            DEFENDER => p.position = Vector3::new(664.4, 314.7, 0.0),
+            _ => {}
+        });
+        let bit = slot_of(&field, DEFENDER);
+        context.rng = MatchRng::from_seed(seed);
+        let ball = &mut field.ball;
+        ball.position = from;
+        ball.velocity = step;
+        ball.last_release_position = from;
+        ball.pending_pass_aim = Some(aim);
+        let mut events = EventCollection::new();
+        for tick in 0..26 {
+            ball.try_block_pass(&context, &field.players, &mut events);
+            if tick < 14 {
+                assert_eq!(ball.pass_block_rolled & bit, 0);
+            }
+            if ball.last_touch_player_id == Some(DEFENDER) {
+                assert!((22..=24).contains(&tick));
+                assert_eq!(ball.pass_target_player_id, None);
+                blocks += 1;
+                break;
+            }
+            let marker = field.players.iter_mut().find(|p| p.id == DEFENDER).unwrap();
+            marker.position += Vector3::new(0.11, -0.19, 0.0);
+            ball.position += ball.velocity;
+            ball.current_tick_cached += 1;
+        }
+        assert_ne!(ball.pass_block_rolled & bit, 0);
+    }
+    assert!((30..100).contains(&blocks), "{blocks} blocks in 100 passes");
+}
+
+#[test]
+fn the_short_block_window_only_applies_to_low_exchanges_in_or_into_the_area() {
+    let waits = |origin: f32, at: f32, aim: f32, height: f32| {
+        let (mut field, context) = flight(1.0, 60, |p| {
+            if p.id == DEFENDER {
+                p.position = Vector3::new(at + 16.0, 272.0, 0.0);
+            }
+        });
+        let bit = slot_of(&field, DEFENDER);
+        let ball = &mut field.ball;
+        ball.position = Vector3::new(at, 272.0, height);
+        ball.last_release_position = Vector3::new(origin, 272.0, 0.0);
+        ball.pending_pass_aim = Some(Vector3::new(aim, 272.0, 0.0));
+        ball.try_block_pass(&context, &field.players, &mut EventCollection::new());
+        ball.pass_block_rolled & bit == 0
+    };
+    assert!(waits(720.0, 770.0, 810.0, 0.1));
+    assert!(waits(640.0, 680.0, 740.0, 0.1));
+    assert!(!waits(640.0, 680.0, 702.0, 0.1));
+    assert!(!waits(560.0, 610.0, 740.0, 0.1));
+    assert!(!waits(640.0, 680.0, 740.0, 1.4));
+    assert!(!waits(720.0, 770.0, 810.0, 1.4));
+    assert!(!waits(490.0, 540.0, 590.0, 0.1));
 }
 
 /// **One chance per man per flight** — a man whose block has been rolled
@@ -973,12 +1116,13 @@ fn the_striker_and_the_contest_measure_one_geometry() {
     field.ball.last_release_tick = field.ball.current_tick_cached;
     let defender = field.players.iter().find(|p| p.id == DEFENDER).unwrap();
 
-    let priced = BlockGeometry::at_strike(&line, defender.position, 840.0).unwrap();
+    let priced = BlockGeometry::at_strike(&line, defender.position, 840.0, PassZone::Open).unwrap();
     let measured = BlockGeometry::in_flight(
         &field.ball,
         defender.position,
         pace,
         PassBlock::danger(from.x, PlayerSide::Right, 840.0),
+        PassZone::Open,
     );
     for (a, b) in [
         (priced.perp, measured.perp),

@@ -228,10 +228,16 @@ impl ContinentResult {
 
         // Domestic fixtures dated today were played in the morning's batch;
         // a squad playing one lends nobody to a continental tie.
-        let commitments = MatchdayCommitments::gather(
+        let mut commitments = MatchdayCommitments::gather(
             continent.countries.iter().flat_map(|c| c.schedules()),
             date,
         );
+        commitments.record_sheets(self.countries.iter().flat_map(|country| {
+            country
+                .processed_match_results
+                .iter()
+                .flat_map(|(_, games)| games)
+        }));
 
         // Every competition builds today's ties from the same club state,
         // then the continent plays all of them in one dispatch: a Thursday

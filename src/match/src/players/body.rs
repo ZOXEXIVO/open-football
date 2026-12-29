@@ -3060,35 +3060,12 @@ pub struct Gait {
     /// …and where the boot meets it, in his own frame: `x` across him, `y`
     /// ahead, metres. See `Kick::at`.
     pub trap_at: Vec2,
-    /// 0..1: he has just conceded.
-    ///
-    /// The only thing in this rig that is not derived from the position track,
-    /// and it cannot be: eleven men standing still because they are sick and
-    /// eleven standing still because they are waiting look identical from
-    /// above. See [`Aftermath`](crate::players::aftermath::Aftermath) for where
-    /// the signal comes from.
-    ///
-    /// Drives a slump — head down, shoulders forward, and the hands either
-    /// on the head or on the hips. Nobody in football reacts to conceding by
-    /// standing normally, and until this existed everybody did.
+    /// Brief standing reaction to conceding. The chin drops while the
+    /// player is stationary. The normal stride takes over as he turns.
     pub despair: f32,
-    /// …and 0..1 for the other eleven, who are sprinting to a corner flag
-    /// with their arms up. Held apart rather than signed into one number
-    /// because they are not opposites: one is a collapse and the other is an
-    /// extension, and blending through zero would put a man who has just
-    /// scored briefly into the pose of a man who has just conceded.
+    /// The scoring side can celebrate at a sprint.
     pub elation: f32,
-    /// **Hands on the head**, 0..1 — and it is the whole weight, mood
-    /// included, not a selector that only means anything multiplied by
-    /// [`Self::despair`].
-    ///
-    /// One of FOUR things a man does when the ball hits his net, and they do
-    /// not blend into one another: the interpolation between hands on the
-    /// head and arms hanging is a man holding them out sideways, which is
-    /// neither. So the reaction is picked per player and the rest stay at
-    /// zero — see [`Self::hands_on_hips`] and [`Self::doubled_over`], and
-    /// the arms simply hanging, which is what is left when all three are
-    /// zero.
+    /// Weight of the hands-to-head gesture, including its timing.
     pub hands_to_head: f32,
     /// **Hands on the hips**, 0..1 — the other half of how a beaten player
     /// stands, and what a goalkeeper does for most of a match.
@@ -3104,9 +3081,7 @@ pub struct Gait {
     /// plane the elbow bends in without moving the upper arm at all. See
     /// [`Joint::HIPS_TURN`].
     pub hands_on_hips: f32,
-    /// **Bent double with his hands on his knees**, 0..1 — the third, and
-    /// the one that reads from furthest away, because it changes the
-    /// silhouette rather than the arms.
+    /// Hands on knees while resting during play.
     pub doubled_over: f32,
     /// **A goalkeeper with nothing to do**, 0..1: gloves up in front of him,
     /// clapping, shouting his back four up the pitch.
@@ -4053,31 +4028,10 @@ impl Joint {
     const JUMP_SHOULDER: f32 = -0.62;
     const JUMP_SPREAD: f32 = 0.52;
     const JUMP_ELBOW: f32 = -0.50;
-    /// **The slump.** A man who has just conceded, in FOUR variants.
-    ///
-    /// All of them fold the trunk forward and drop the chin; what differs is
-    /// what the arms do, which is the whole read at broadcast distance.
-    ///
-    /// **Hands to the head** is the one everybody pictures: upper arms up
-    /// past the ears, forearms folded back so the gloves come onto the
-    /// crown. **Limp** is arms simply hanging, shoulders rolled in, head
-    /// down, walking. **Hands on the hips** is the commonest of the four in
-    /// life and was missing from this rig entirely — see [`Self::HIPS_TURN`]
-    /// for what changed. **Doubled over**, hands on the knees, is the one
-    /// that reads from furthest away, because it is a different silhouette
-    /// rather than a different pair of arms.
-    ///
-    /// One reaction per player, picked off his own hash and held for the
-    /// match. They are NOT blended: the interpolation between a man with his
-    /// hands on his head and a man bent double is a man doing neither, and
-    /// eleven players caught halfway between two reactions is exactly the
-    /// crowd-waiting-for-a-bus this whole layer exists to stop being.
-    ///
-    /// Sign convention as everywhere else here: negative X at the shoulder
-    /// carries the hand forward and up; negative X at the elbow folds the
-    /// forearm toward the front of the upper arm.
-    const SLUMP_STOOP: f32 = 0.36;
-    const SLUMP_HEAD_DOWN: f32 = 0.40;
+    /// The standing reaction comes mostly from the neck. A larger bend
+    /// here compounds the natural lean of the pivot into the first step.
+    const SLUMP_STOOP: f32 = 0.075;
+    const SLUMP_HEAD_DOWN: f32 = 0.28;
     const SLUMP_KNEE: f32 = 0.22;
     /// …and the height that knee costs, in metres. Same bookkeeping as
     /// [`Self::SET_DROP`], scaled off it by how much less the knee bends:
@@ -4498,12 +4452,7 @@ impl Joint {
         // side. Zero for everybody not kicking, which leaves both halves equal
         // and every term below at rest.
         let striking = self.side * gait.foot;
-        // Which of the four ways he took it, split rather than blended — see
-        // [`Gait::hands_to_head`]. All four are zero for every player for all
-        // but the few seconds after a goal, so every layer they drive
-        // short-circuits inside [`Self::held`]. `limp` is what is left over,
-        // which makes "arms hanging" the default reaction rather than a
-        // fourth thing to pick.
+        // A touch or a landing takes priority over standing gestures.
         let free = 1.0
             - kicking
                 .max(trapping)
@@ -4836,10 +4785,7 @@ impl Joint {
                     // Heading a ball is the one thing a footballer does with
                     // his head that is not looking at something.
                     * Quat::from_rotation_x(Self::through(Self::NOD_NECK, gait.swing) * heading)
-                    // Chin on the chest, or up at the sky. On top of the
-                    // trunk's own fold above, which the head inherits by
-                    // hanging off it — together they come to about forty
-                    // degrees, which is a man looking at the grass.
+                    // Lower the chin independently of the chest.
                     * Quat::from_rotation_x(
                         Self::SLUMP_HEAD_DOWN * (gait.despair - gait.doubled_over).max(0.0)
                             // …and OUT of the fold when he is bent over his
@@ -6654,7 +6600,6 @@ pub(crate) mod skeleton {
         gait
     }
 
-    /// …and the other two ways of taking it.
     pub fn on_his_hips() -> Gait {
         let mut gait = still();
         gait.despair = 1.0;
@@ -6664,7 +6609,6 @@ pub(crate) mod skeleton {
 
     pub fn doubled_over() -> Gait {
         let mut gait = still();
-        gait.despair = 1.0;
         gait.doubled_over = 1.0;
         gait
     }
@@ -8514,16 +8458,8 @@ mod tests {
         }
     }
 
-    /// **The four reactions are four pictures**, which is the whole reason
-    /// they are picked rather than blended: the interpolation between a man
-    /// with his hands on his head and one bent over his knees is a man doing
-    /// neither.
     #[test]
-    fn conceding_has_four_different_answers() {
-        // The WRIST and the ELBOW together, because half of what separates
-        // these is where the elbows are: a man with his hands on his hips
-        // has his wrists barely a hand's width from where they would hang
-        // anyway, and the picture is the two triangles either side of him.
+    fn standing_and_resting_arm_poses_are_distinct() {
         let arm = |gait: Gait| {
             let shoulder = Vec3::new(Physique::SHOULDER_SPREAD, Physique::SHOULDER, 0.0);
             let elbow = (step(Limb::Torso, 0.0, Vec3::new(0.0, Physique::HIP, 0.0), gait)
@@ -9135,23 +9071,12 @@ mod tests {
     fn scoring_and_conceding_are_opposite_pictures() {
         let up = cheering();
         let down = slumped(1.0);
-        // The head is the read at distance, and a fold at the hip carries
-        // it FORWARD far more than it lowers it — a 20° stoop is a quarter
-        // of a metre of travel and four centimetres of height. So the
-        // discriminator is where the crown is over the boots, not how high
-        // it is: one man is bent over his own toes and the other is leaning
-        // back off his heels.
+        let nod = crown(down).z - crown(still()).z;
         assert!(
-            crown(down).z - crown(up).z > 0.35,
-            "the two reactions carry the head in the same place: {:?} vs {:?}",
-            crown(up),
-            crown(down)
+            (0.05..0.18).contains(&nod),
+            "chin drop moved the crown {nod} m"
         );
-        assert!(
-            crown(down).z > crown(still()).z + 0.20,
-            "a man who has conceded is not standing up straight: {:?}",
-            crown(down)
-        );
+        assert!(crown(down).z - crown(up).z > 0.20);
         // Arms up in both — the difference is the head and the elbows, so
         // check the thing that actually separates them at distance.
         assert!(

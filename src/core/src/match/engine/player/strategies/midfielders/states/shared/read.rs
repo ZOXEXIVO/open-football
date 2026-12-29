@@ -16,9 +16,7 @@ use crate::r#match::player::strategies::shared::team::{ShapeStation, WideChannel
 use crate::r#match::shared_states::{
     Interception, MarkEngagement, RecoveryChallenge, TackleEngagement,
 };
-use crate::r#match::{
-    DefensiveDuty, MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext,
-};
+use crate::r#match::{DefensiveDuty, MatchPlayerLite, StateChangeResult, StateProcessingContext};
 
 /// The rungs of the read, highest door first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -202,18 +200,16 @@ impl MidfielderRead {
         // through its release radius and close the intended receiver or
         // a runner in the area as soon as the plan identifies him.
         let assigned = ctx.team().my_mark().is_some();
-        let in_area = ctx
-            .context
-            .penalty_area(ctx.player.side == Some(PlayerSide::Left))
-            .contains(&man.position);
+        let box_runner = ctx.team().is_box_runner(&man);
         let receiving = ctx.tick_context.ball.pass_target == Some(man.id);
         // The first touch on a distant pass should not send a midfielder
         // chasing an unrelated runner nearly twenty metres away. Close
         // early near the ball, in the box or on the actual receiver.
         let near_play = ctx.ball().distance() <= Self::COMMIT_RANGE;
-        let reach = if assigned && (in_area || receiving || (near_play && ctx.ball().is_owned())) {
+        let reach = if assigned && (box_runner || receiving || (near_play && ctx.ball().is_owned()))
+        {
             MarkEngagement::ENGAGE
-        } else if in_area || receiving || (assigned && ctx.ball().is_owned()) {
+        } else if box_runner || receiving || (assigned && ctx.ball().is_owned()) {
             Self::COMMIT_RANGE
         } else if assigned {
             Self::COMMIT_RANGE * 0.6
@@ -290,11 +286,7 @@ impl MidfielderRead {
         if !ctx.ball().on_own_side() && ctx.ball().distance() > Self::BALL_GONE - margin {
             return true;
         }
-        let in_own_area = ctx
-            .context
-            .penalty_area(ctx.player.side == Some(PlayerSide::Left))
-            .contains(&man.position);
-        !in_own_area && ctx.team().distance_from_anchor() > Self::BOUND - margin
+        !ctx.team().is_box_runner(man) && ctx.team().distance_from_anchor() > Self::BOUND - margin
     }
 
     /// Out of his place with no job that keeps him out: the recovery run

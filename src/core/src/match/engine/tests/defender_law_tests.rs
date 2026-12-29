@@ -26,8 +26,8 @@ use crate::r#match::shared_states::{
 use crate::r#match::team::ShapeDiscipline;
 use crate::r#match::{
     DefenceRefreshInputs, DefensivePlan, GameTickContext, MatchContext, MatchField,
-    MatchPlayerCollection, MatchRng, PlayerSide, ResultMatchPositionData, StateProcessingContext,
-    StateProcessor,
+    MatchPlayerCollection, MatchPlayerLite, MatchRng, PlayerSide, ResultMatchPositionData,
+    StateProcessingContext, StateProcessor,
 };
 use nalgebra::Vector3;
 
@@ -287,7 +287,10 @@ fn not_in_his_own_area() {
         field.ball.position = Vector3::new(x, 272.0, 0.0);
         field.ball.current_owner = Some(carrier);
         let tick = GameTickContext::new(field, &context.players);
-        ContactFoul::box_restraint(&ctx_for(field, &context, &tick, defender))
+        ContactFoul::box_restraint(
+            &ctx_for(field, &context, &tick, defender),
+            field.ball.position,
+        )
     };
     let outside = restraint_at(&mut field, W - 220.0);
     let inside = restraint_at(&mut field, W - 80.0);
@@ -296,6 +299,42 @@ fn not_in_his_own_area() {
         inside < 0.1,
         "a professional foul in his own area is held back only to {inside}"
     );
+}
+
+#[test]
+fn the_marker_respects_a_runner_inside_the_area_before_the_ball_arrives() {
+    let (mut field, context) = kickoff();
+    let far = Vector3::new(W / 2.0, 272.0, 0.0);
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        let marker = outfielders(&field, side)[0];
+        let edge = if side == PlayerSide::Left {
+            132.0
+        } else {
+            W - 132.0
+        };
+        let step = Vector3::x() * (4.0 * side.forward_dir_x());
+        let line = Vector3::new(edge, 272.0, 0.0);
+        place(&mut field, marker, line + step);
+        let opponent = outfielders(&field, side.opposite())[0];
+        let mut risk = |spot, target, ball| {
+            place(&mut field, opponent, spot);
+            field.ball.position = ball;
+            field.ball.pass_target_player_id = target;
+            let tick = GameTickContext::new(&field, &context.players);
+            let ctx = ctx_for(&field, &context, &tick, marker);
+            let runner = MatchPlayerLite::from(field.get_player(opponent).unwrap());
+            ContactFoul::probability(&ctx, &runner, true)
+        };
+        let inside = risk(line - step, None, far);
+        let outside = risk(line + step * 3.0, None, far);
+        assert!(inside > 0.0 && inside < outside * 0.1);
+        let receiving = risk(line - step, Some(opponent), far);
+        assert!(inside < receiving && receiving < outside * 0.15);
+        assert_eq!(risk(line - step, None, line + step * 10.0), receiving);
+        let arriving = risk(line - step, None, line - step * 10.0);
+        assert!(inside < arriving && arriving < receiving);
+        assert_eq!(risk(line + step * 5.0, None, far), 0.0);
+    }
 }
 
 // ── 3.4: a foul the referee lets go ─────────────────────────────────────

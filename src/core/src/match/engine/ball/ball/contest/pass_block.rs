@@ -14,6 +14,12 @@
 //!   and only in front of his own goal: [`PassBlock::danger`] ramps it from
 //!   nothing upfield to full on the goal line.
 //!
+//! For a low exchange inside the area or a short pass into it,
+//! wait until the last stride to see whether a defender has crossed
+//! the lane. Inside the area a defender with time to react commits
+//! fully to the lunge. A ball struck at his feet can still hit him
+//! if he misses.
+//!
 //! Each man is rolled once per flight. Skill enters as a duel
 //! ([`InterceptionDuel`]) against the passer's delivery, so at parity the
 //! rate is the same at every level.
@@ -43,7 +49,9 @@ use crate::r#match::engine::ball::ball::diagnostics::strike_diag::GrantPath;
 use crate::r#match::engine::ball::ball::flight::motion::Carrier;
 use crate::r#match::engine::ball::ball::{
     AerialReach, Ball, BlockContact, CONTROL_DISTANCE, FlightProtection, GRAVITY_PER_TICK,
+    LOOSE_CLAIM_DISTANCE,
 };
+use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::events::EventCollection;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::TakeRule;
@@ -70,6 +78,45 @@ pub(crate) struct StrikeLine {
     pub defending_side: PlayerSide,
 }
 
+/// A marker can step across a short pass into the area before it
+/// reaches him. Reserve the full last-ditch lunge for play inside it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PassZone {
+    Open,
+    Entry,
+    Inside,
+}
+
+impl PassZone {
+    fn read(
+        area: PenaltyArea,
+        from: Vector3<f32>,
+        at: Vector3<f32>,
+        aim: Option<Vector3<f32>>,
+    ) -> Self {
+        if area.contains(&from) {
+            return if area.contains(&at) {
+                Self::Inside
+            } else {
+                Self::Open
+            };
+        }
+        // The aim stays fixed in flight. A delivery longer than the
+        // depth of the area keeps its ordinary block window.
+        if let Some(target) = aim
+            && area.contains(&target)
+            && (target - from).xy().norm_squared() <= (area.max.x - area.min.x).powi(2)
+        {
+            return Self::Entry;
+        }
+        Self::Open
+    }
+
+    fn wait_for_last_stride(self, height: f32) -> bool {
+        self != Self::Open && height < PassBlock::LOW_BALL
+    }
+}
+
 /// Where one man stands against a ball on its way to him — everything
 /// the block rule reads except the two players' skills, measured by the
 /// contest from the live ball and by the striker from the ball he is
@@ -89,12 +136,19 @@ pub(crate) struct BlockGeometry {
     pub height: f32,
     /// [`PassBlock::danger`] where the ball is when he is rolled.
     pub danger: f32,
+    zone: PassZone,
 }
 
 impl BlockGeometry {
     /// Measured by the contest, from the live ball moving at `speed`
     /// across the grass, for a man at `blocker`.
-    pub(crate) fn in_flight(ball: &Ball, blocker: Vector3<f32>, speed: f32, danger: f32) -> Self {
+    pub(crate) fn in_flight(
+        ball: &Ball,
+        blocker: Vector3<f32>,
+        speed: f32,
+        danger: f32,
+        zone: PassZone,
+    ) -> Self {
         let direction = ball.velocity.xy() / speed;
         let to_blocker = (blocker - ball.position).xy();
         let along = to_blocker.dot(&direction);
@@ -109,32 +163,40 @@ impl BlockGeometry {
             ticks_to_him: since_strike + ticks,
             height: Self::height_after(ball.position.z, ball.velocity.z, ticks),
             danger,
+            zone,
         }
     }
 
     /// Priced by the striker before the strike, for a man at `blocker`,
-    /// at the point the contest will roll him: the first tick he is
-    /// inside the window — [`PassBlock::LOOKAHEAD`] short of him, or at
-    /// the strike when he is nearer than that — with the danger read
-    /// where the ball is then. `None` for a man behind the strike.
+    /// at the point the contest will roll him. Read the danger when the
+    /// ball enters his block window, or at the strike for a nearer man.
+    /// A man behind the strike has no chance to block it.
     pub(crate) fn at_strike(
         line: &StrikeLine,
         blocker: Vector3<f32>,
         field_width: f32,
+        zone: PassZone,
     ) -> Option<Self> {
         let to_blocker = (blocker - line.from).xy();
         let along = to_blocker.dot(&line.direction.xy());
         if along <= 0.0 {
             return None;
         }
-        let rolled_at = along.min(PassBlock::LOOKAHEAD);
         let ticks = along / line.pace.max(1.0e-3);
+        let height = Self::height_after(0.0, line.lift, ticks);
+        let window = if zone.wait_for_last_stride(height) {
+            LOOSE_CLAIM_DISTANCE
+        } else {
+            PassBlock::LOOKAHEAD
+        };
+        let rolled_at = along.min(window);
         Some(BlockGeometry {
+            zone,
             perp: (to_blocker - line.direction.xy() * along).norm(),
             along: rolled_at,
             speed: line.pace,
             ticks_to_him: ticks,
-            height: Self::height_after(0.0, line.lift, ticks),
+            height,
             danger: PassBlock::danger(
                 line.from.x + line.direction.x * (along - rolled_at),
                 line.defending_side,
@@ -174,7 +236,16 @@ impl BlockGeometry {
     /// Can either kind of block reach this ball at all? Callers ask this
     /// before paying for [`PassBlock::read`].
     pub(crate) fn is_live(&self) -> bool {
+        if self.along > LOOSE_CLAIM_DISTANCE && self.zone.wait_for_last_stride(self.height) {
+            return false;
+        }
         (self.reaction() > 0.0 && self.charge_down_open()) || self.lunge_open()
+    }
+
+    /// A shin is in the way of a ground ball. As the pass rises above
+    /// knee height both the obstruction and the extra lunge taper off.
+    fn low(&self) -> f32 {
+        ((PassBlock::LOW_BALL - self.height) / 0.40).clamp(0.0, 1.0)
     }
 }
 
@@ -217,6 +288,8 @@ impl PassBlock {
     /// a defender has the whole flight to get across, while a pass in a
     /// crowded box is blocked by whoever is already beside its line.
     pub(crate) const LOOKAHEAD: f32 = 40.0;
+
+    const LOW_BALL: f32 = 0.90;
     /// A ball higher than this is over the leg that would block it. 1.6 m
     /// — chest height. Deliberately lower than the shot block's 2.2 m
     /// raised-arm figure: nobody lunges at a pass with his head, that is
@@ -249,8 +322,10 @@ impl PassBlock {
                 .unwrap_or(0.22)
         })
     }
-    /// The most any one man is ever given.
+    /// Ceiling on a lunge. A low ball straight into a set defender in the
+    /// area can be harder to get past him than one he has to reach for.
     const CEILING: f32 = 0.65;
+    const SET_CEILING: f32 = 0.90;
 
     /// Overall scale on the lunge.
     ///
@@ -342,16 +417,16 @@ impl PassBlock {
     /// about to be struck along `line`, priced from where he stands now.
     /// `record` is the same man's full player record, read for his skills.
     ///
-    /// The contest rolls a man on the first tick he is inside the window
-    /// — [`Self::LOOKAHEAD`] short of him, or at the strike when he is
-    /// nearer than that — and reads the danger where the ball is then, so
-    /// the price is taken at the same point.
+    /// Estimate danger where the ball first enters his block window.
+    /// [`BlockGeometry::at_strike`] uses the same shorter window for
+    /// low exchanges in or into the area as the live contest.
     pub(crate) fn priced(
         line: &StrikeLine,
+        aim: Vector3<f32>,
         blocker: &MatchPlayerLite,
         record: &MatchPlayer,
         minute: u32,
-        field_width: f32,
+        context: &MatchContext,
     ) -> f32 {
         if MatchContext::box_defence_off()
             || !record.can_play_ball()
@@ -359,7 +434,10 @@ impl PassBlock {
         {
             return 0.0;
         }
-        match BlockGeometry::at_strike(line, blocker.position, field_width) {
+        let area = context.penalty_area(line.defending_side == PlayerSide::Left);
+        let zone = PassZone::read(area, line.from, blocker.position, Some(aim));
+        let width = context.field_size.width as f32;
+        match BlockGeometry::at_strike(line, blocker.position, width, zone) {
             Some(geometry) if geometry.is_live() => {
                 Self::blocking_chance(&geometry, Self::read(record, minute), line.delivery)
             }
@@ -372,7 +450,8 @@ impl PassBlock {
     /// corridor near his own goal. Position only — no skill, no price.
     #[cfg(feature = "match-logs")]
     pub(crate) fn reaches(line: &StrikeLine, blocker: Vector3<f32>, field_width: f32) -> bool {
-        BlockGeometry::at_strike(line, blocker, field_width).is_some_and(|g| g.is_live())
+        BlockGeometry::at_strike(line, blocker, field_width, PassZone::Open)
+            .is_some_and(|g| g.is_live())
     }
 
     /// A ball driven directly at a set defender can hit him even if he
@@ -383,10 +462,14 @@ impl PassBlock {
         // A defender surprised by a cutback has less time to set his feet,
         // but the ball can still hit a shin. Taper at the outside of a
         // braced stance and above the knees. Wider balls need a lunge.
-        let body = (1.0 - (geometry.perp / 5.0).powi(2)).max(0.0);
-        let low = ((0.90 - geometry.height) / 0.40).clamp(0.0, 1.0);
-        let square = body * low * geometry.danger * (1.0 - 0.35 * geometry.reaction());
-        (active + (1.0 - active) * square * 0.72).min(Self::CEILING)
+        let (reach, gain, ceiling) = if geometry.zone != PassZone::Open {
+            (Self::BODY, 0.95, Self::SET_CEILING)
+        } else {
+            (LOOSE_CLAIM_DISTANCE, 0.72, Self::CEILING)
+        };
+        let body = (1.0 - (geometry.perp / reach).powi(2)).max(0.0);
+        let square = body * geometry.low() * geometry.danger * (1.0 - 0.35 * geometry.reaction());
+        (active + (1.0 - active) * square * gain).min(ceiling)
     }
 
     /// The chance for one man. Skill enters as a duel
@@ -413,7 +496,15 @@ impl PassBlock {
             let line_factor = 1.0 - (geometry.along / Self::LOOKAHEAD) * 0.45;
             // A driven ball is harder to get a foot to than a rolled one.
             let speed_penalty = 1.0 / (1.0 + geometry.speed * 0.35);
-            skill * perp_factor * line_factor * speed_penalty * geometry.danger * Self::GAIN
+            // In his own area a defender with time to read a low pass
+            // commits fully to a reachable ball. Keep the same reach,
+            // reaction, delivery and skill contest as any other lunge.
+            let commitment = if geometry.zone == PassZone::Inside {
+                Self::GAIN + (1.0 - Self::GAIN) * geometry.low()
+            } else {
+                Self::GAIN
+            };
+            skill * perp_factor * line_factor * speed_penalty * geometry.danger * commitment
         } else {
             0.0
         };
@@ -489,9 +580,20 @@ impl Ball {
         let defending_side = attacking_side.opposite();
         let field_width = context.field_size.width as f32;
         let danger = PassBlock::danger(self.position.x, defending_side, field_width);
+        let area = context.penalty_area(defending_side == PlayerSide::Left);
+        let zone = if self.pass_target_player_id.is_some() {
+            PassZone::read(
+                area,
+                self.last_release_position,
+                self.position,
+                self.pending_pass_aim,
+            )
+        } else {
+            PassZone::Open
+        };
 
         let Some((blocker_id, bit, reaction, chance)) =
-            self.best_pass_blocker(passer, players, speed, danger)
+            self.best_pass_blocker(passer, players, speed, danger, zone)
         else {
             return;
         };
@@ -555,6 +657,7 @@ impl Ball {
         players: &[MatchPlayer],
         speed: f32,
         danger: f32,
+        zone: PassZone,
     ) -> Option<(u32, u64, f32, f32)> {
         let minute = sc::minute_from_ticks(self.current_tick_cached);
         let delivery = PassBlock::technique(passer, minute, self.pending_pass_was_cross);
@@ -582,7 +685,7 @@ impl Ball {
             if Some(player.id) == self.pass_target_player_id {
                 continue;
             }
-            let geometry = BlockGeometry::in_flight(self, player.position, speed, danger);
+            let geometry = BlockGeometry::in_flight(self, player.position, speed, danger, zone);
             if !geometry.is_live() {
                 continue;
             }
@@ -894,6 +997,7 @@ mod pass_block_tests {
             ticks_to_him,
             height,
             danger,
+            zone: PassZone::Open,
         }
     }
 
@@ -937,6 +1041,29 @@ mod pass_block_tests {
                 "{shared} vs {inline} at perp {perp} along {along}"
             );
         }
+    }
+
+    #[test]
+    fn a_box_lunge_needs_time_reach_and_a_low_pass() {
+        let extra = |offset, height, ticks| {
+            let mut g = at(offset, 3.0, ticks, height, 0.85);
+            let open = PassBlock::blocking_chance(&g, 0.6, 0.6);
+            g.zone = PassZone::Inside;
+            PassBlock::blocking_chance(&g, 0.6, 0.6) - open
+        };
+        let beyond_body = PassBlock::BODY + 2.0;
+        assert!(extra(beyond_body, 0.1, PassBlock::REACTION_TICKS) > 0.0);
+        assert_eq!(extra(beyond_body, 0.1, 0.0), 0.0);
+        assert_eq!(extra(beyond_body, 1.0, PassBlock::REACTION_TICKS), 0.0);
+        assert_eq!(
+            extra(PassBlock::CORRIDOR + 0.1, 0.1, PassBlock::REACTION_TICKS),
+            0.0
+        );
+        let driven = at(0.0, PassBlock::LOOKAHEAD + 1.0, 18.0, 0.1, 0.1);
+        assert!(
+            driven.is_live(),
+            "ordinary charge-downs keep their full reach"
+        );
     }
 
     #[test]

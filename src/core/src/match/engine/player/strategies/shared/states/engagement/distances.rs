@@ -1,4 +1,6 @@
+use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::{DefensiveDuty, StateProcessingContext};
+use nalgebra::Vector3;
 
 /// Where a player's engagement with the ball carrier starts, where the
 /// challenge actually goes in, and where he lets the carrier go.
@@ -230,4 +232,26 @@ impl MarkEngagement {
     /// …and far enough that he has genuinely lost him (~25 m). Strictly
     /// outside `ENGAGE`, so the hand-off is one-way.
     pub const RELEASE: f32 = 200.0;
+
+    /// Give a nearby runner his marker before a second player closes
+    /// the ball. At the top of the area a cutback receiver can check
+    /// back a few steps without losing that marker.
+    pub(crate) fn box_threat(
+        area: PenaltyArea,
+        ball: Vector3<f32>,
+        man: Vector3<f32>,
+        velocity: Vector3<f32>,
+    ) -> bool {
+        if area.contains(&man) {
+            return true;
+        }
+        if (ball - man).xy().norm_squared() > Self::ENGAGE.powi(2) {
+            return false;
+        }
+        const RUN_TICKS: f32 = 100.0; // one second at the current pace
+        let at_edge = (man.x - man.x.clamp(area.min.x, area.max.x)).abs()
+            <= TackleEngagement::DISENGAGE
+            && (area.min.y..=area.max.y).contains(&man.y);
+        (at_edge && area.contains(&ball)) || area.contains(&(man + velocity * RUN_TICKS))
+    }
 }

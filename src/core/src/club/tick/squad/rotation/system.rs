@@ -24,8 +24,15 @@ impl RotationApply {
         {
             match assignments.iter().find(|a| a.player_id == player.id) {
                 Some(found) => {
-                    if player.assigned_side_on(day) != Some(found.team_id) {
+                    if player.assigned_side_on(day) != Some(found.team_id)
+                        || player
+                            .matchday_assignment
+                            .is_some_and(|a| a.ordinary != found.ordinary)
+                    {
                         player.on_matchday_assigned(day, found.team_id);
+                        if let Some(assignment) = &mut player.matchday_assignment {
+                            assignment.ordinary = found.ordinary;
+                        }
                         changes += 1;
                     }
                 }
@@ -102,6 +109,23 @@ impl ClubSystem for RotationSystem {
 }
 
 impl Club {
+    /// After today's schedules open, the actual first-team fixture takes
+    /// precedence over yesterday's prediction. Keep later decisions intact.
+    pub(crate) fn reconcile_first_team_claims(
+        &mut self,
+        day: NaiveDate,
+        main: Option<u32>,
+        plays: impl Fn(u32) -> bool,
+    ) {
+        for player in self.teams.players_mut() {
+            let today = player.matchday_assignment.filter(|a| a.date == day);
+            if player.is_force_match_selection || today.is_some() {
+                let ordinary = today.and_then(|a| a.ordinary).filter(|&side| plays(side));
+                player.settle_matchday_claim(day, main, ordinary);
+            }
+        }
+    }
+
     #[cfg_attr(
         not(test),
         expect(

@@ -504,12 +504,26 @@ For rows tied on season and unaffected by continuing loans, the most recent qual
 
 ### Requirement: Player match log page
 The system SHALL provide, for a player and an optional season filter, a chronological list of every match they
-appeared in across their career (not merely their current team's schedule), with opponent, competition, home/away
-and result. Each match SHALL be filed under a season as follows:
-- a league, youth sub-league, domestic cup or playoff match under its own competition's season calendar;
-- a continental tie under the season calendar of the domestic league of the club the player represented in it;
-- an international under the same season as the player's nearest preceding club match, else the nearest following
+appeared in across their career (not merely their current team's schedule), with opponent, competition, home/away,
+minutes played, goals credited to the player and result. The system SHALL keep the existing season assignments.
+
+- League, youth sub-league, domestic cup and playoff matches use their own competition's season calendar.
+- Continental ties use the season calendar of the domestic league of the club the player represented in the tie.
+- An international uses the season of the player's nearest preceding club match, else the nearest following
   one, else the season calendar of their national team's country's top division.
+
+For every listed appearance, a single localized column immediately between **Competition** and **Result** SHALL
+show one white football icon per goal credited to the player, a thin vertical divider, and the player's whole
+minutes with a prime (′). The count SHALL include goals from penalties during play and exclude own goals, shootout
+kicks and other players' goals. The column heading and each row's visible minute-and-goal content SHALL be
+horizontally centred within the column. When there are no icons, the cell SHALL omit the divider and centre the
+minutes in the column.
+
+The log SHALL retain each confirmed appearance when details are incomplete. It SHALL show the known figures for
+that fixture independently, use an em dash (—) for unavailable minutes and omit unsupported icons. It SHALL
+distinguish missing figures from recorded zeroes in the accessible text. The column SHALL keep the minutes and
+icons legible and the score separate on narrow screens. The existing season controls, links and empty state
+SHALL remain available as before.
 
 #### Scenario: Requesting the full match log
 - **WHEN** a user requests the matches page for a player with no season filter
@@ -543,6 +557,51 @@ and result. Each match SHALL be filed under a season as follows:
 - **WHEN** a player's club plays in a calendar-year domestic league and they appear in a continental tie in March
   2027
 - **THEN** the tie SHALL appear under the `2027` stop, alongside that club's 2027 league campaign
+
+#### Scenario: Two goals in a home win
+- **WHEN** a player records 74 minutes and two of the home team's three goals in a 3–1 win
+- **THEN** the cell immediately after Competition shows exactly two white football icons to the left of a thin divider and `74′` to its right
+- **AND** the adjacent Result still links to the available match report with the same home and away score
+
+#### Scenario: Column heading and contents are centred
+- **WHEN** a reader views the matches page in any supported language
+- **THEN** the Minutes & goals column heading and each row's visible goals-and-minutes content are horizontally
+  centred within the column
+- **AND** a scoring row keeps its football icons left of the divider and its minutes right of it, while a
+  minutes-only row centres its lone minutes
+
+#### Scenario: A short substitute appearance
+- **WHEN** the player comes on for 18 minutes without scoring in an away match in which a teammate scores
+- **THEN** the cell shows only `18′`, centred in the column without icons or a divider
+- **AND** a different fixture in which the player stayed on the bench has no row
+
+#### Scenario: Extra time and penalties
+- **WHEN** the player records 120 minutes, converts a penalty during play, scores an own goal and converts a shootout kick
+- **THEN** the cell shows `120′` with one football icon
+
+#### Scenario: A late entry with no completed minute
+- **WHEN** a substitute has a recorded appearance of zero whole minutes and zero goals
+- **THEN** the row shows `0′` without a football icon
+
+#### Scenario: Older appearances after a transfer
+- **WHEN** a previous season includes three confirmed appearances without available match reports
+- **AND** the first retains 61 minutes and one goal, the second retains only one goal, and the third has no individual figures
+- **THEN** the first shows `61′` and one ball, the second shows `—` and one ball, and the third shows only `—`
+- **AND** all three rows retain their original scores without broken match links
+
+#### Scenario: International and youth matches
+- **WHEN** the selected season contains an academy appearance of 47 minutes and a senior or U21 international of 23 minutes with one goal
+- **THEN** the academy row shows `47′` and the international row shows `23′` with one football
+- **AND** both remain in their existing chronological positions and season
+
+#### Scenario: A hat-trick on a narrow screen
+- **WHEN** a reader views a 90-minute hat-trick in any supported language at a narrow viewport
+- **THEN** all three footballs, `90′` and the separate score are readable without overlap or clipping, using the table's horizontal scrolling where needed
+- **AND** a screen reader receives one localized description of the minutes and goal count without announcing each decorative icon
+
+#### Scenario: No recorded appearances
+- **WHEN** the player has no match history
+- **THEN** the existing localized empty state appears without an empty table or a fabricated appearance
 
 ### Requirement: Player relations page
 The system SHALL provide, for a player, an ego-centered social graph showing that player plus every teammate in

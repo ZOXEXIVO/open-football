@@ -3,6 +3,7 @@ use crate::Tactics;
 use crate::r#match::player::diagnostics::motion_diag::POSSESSION_CENSUS;
 use crate::r#match::player::strategies::players::ops::skill::traits_bias::TraitBias;
 use crate::r#match::player::strategies::shared::players::ops::box_movement::BoxMovement;
+use crate::r#match::shared_states::MarkEngagement;
 use crate::r#match::{
     AttackPlan, BoxSlot, DefensiveDuty, DefensivePlan, Flank, GamePhase, MatchCoach, MatchContext,
     MatchPlayerLite, PlayerSide, StateProcessingContext, TeamShape, TeamTacticalState, WidePlan,
@@ -183,14 +184,19 @@ impl<'b> TeamOperationsImpl<'b> {
     /// Keep a runner available for a cutback covered even when the ball
     /// goes beyond him. Possession can change between plan refreshes.
     pub fn has_box_mark(&self) -> bool {
-        self.my_mark().is_some_and(|man| {
-            !man.has_ball(self.ctx)
-                && self
-                    .ctx
+        self.my_mark().is_some_and(|man| self.is_box_runner(&man))
+    }
+
+    pub fn is_box_runner(&self, man: &MatchPlayerLite) -> bool {
+        !man.has_ball(self.ctx)
+            && MarkEngagement::box_threat(
+                self.ctx
                     .context
-                    .penalty_area(self.ctx.player.side == Some(PlayerSide::Left))
-                    .contains(&man.position)
-        })
+                    .penalty_area(self.ctx.player.side == Some(PlayerSide::Left)),
+                self.ctx.tick_context.positions.ball.position,
+                man.position,
+                man.velocity(self.ctx),
+            )
     }
 
     /// The opponent with this id, resolved to a live position. `None`

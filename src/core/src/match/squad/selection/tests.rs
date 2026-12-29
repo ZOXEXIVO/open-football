@@ -1954,6 +1954,110 @@ fn a_pinned_visiting_keeper_starts_for_the_first_team_only() {
 }
 
 #[test]
+fn a_visiting_pin_uses_the_actual_competition_on_the_pitch_and_the_bench() {
+    use super::model::EligibilityEvaluator;
+    use crate::club::player::events::discipline::CompetitionFamily;
+    let staff = generate_test_staff();
+    let team = cup_team(two_keeper_roster());
+    let mut ctx = league_ctx(0.9);
+    ctx.eligibility.team_id = team.id;
+    ctx.eligibility.club_id = Some(team.club_id);
+    let mut visitor = make_test_player(
+        500,
+        &[(PlayerPositionType::MidfielderCenter, 18)],
+        120,
+        ctx.date,
+    );
+    visitor.is_force_match_selection = true;
+    visitor.on_next_fixture_family(CompetitionFamily::Continental);
+    visitor.on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Continental);
+    assert!(visitor.player_attributes.is_banned);
+    for family in [CompetitionFamily::Domestic, CompetitionFamily::Continental] {
+        ctx.eligibility.family = family;
+        let admitted = family == CompetitionFamily::Domestic;
+        let sheet = SquadSelector::select_with_context(&team, &staff, &[&visitor], &ctx);
+        assert_eq!(
+            sheet.main_squad.iter().any(|p| p.id == visitor.id),
+            admitted
+        );
+        assert!(sheet.substitutes.iter().all(|p| p.id != visitor.id));
+        assert_eq!(
+            EligibilityEvaluator::loan_opportunity(&visitor, &ctx.eligibility, ctx.date, false),
+            admitted
+        );
+    }
+    let short = cup_team(gk_outfield(10));
+    let mut keeper = make_test_player(501, &[(PlayerPositionType::Goalkeeper, 18)], 100, ctx.date);
+    keeper.on_next_fixture_family(CompetitionFamily::Continental);
+    keeper.on_match_disciplinary_result(0, 1, 5, CompetitionFamily::Continental);
+    keeper.player_attributes.condition = 50;
+    for family in [CompetitionFamily::Domestic, CompetitionFamily::Continental] {
+        ctx.eligibility.family = family;
+        let sheet = SquadSelector::select_with_context(&short, &staff, &[&keeper], &ctx);
+        assert_eq!(
+            starting_goalkeeper_id(&sheet) == Some(501),
+            family == CompetitionFamily::Domestic
+        );
+    }
+}
+
+#[test]
+fn a_pinned_prospect_with_a_future_agreement_still_starts_only_for_his_current_club() {
+    use crate::club::player::transfer::PreContractAgreement;
+    let staff = generate_test_staff();
+    let team = cup_team(paired_cup_roster());
+    let mut ctx = league_ctx(0.9);
+    ctx.eligibility.team_id = team.id;
+    ctx.eligibility.club_id = Some(team.club_id);
+    let mut p = make_cup_player(
+        500,
+        PlayerPositionType::MidfielderCenter,
+        12,
+        PlayerSquadStatus::DecentYoungster,
+        19,
+        10,
+        0,
+        0.,
+    );
+    p.is_force_match_selection = true;
+    p.stage_pre_contract(
+        PreContractAgreement {
+            mandate: None,
+            signing_reason: None,
+            request_id: None,
+            pitch: None,
+            pitch_eligible: None,
+            playing_time: None,
+            to_club_id: 200,
+            to_country_id: 1,
+            annual_wage: 80000,
+            contract_years: 2,
+            promised_status: None,
+            agreed_on: ctx.date,
+        },
+        ctx.date,
+    );
+    assert!(p.move_is_agreed() && !p.immediate_departure());
+    let starts = |p: &Player, ctx: &SelectionContext| {
+        SquadSelector::select_with_context(&team, &staff, &[p], ctx)
+            .main_squad
+            .iter()
+            .any(|s| s.id == p.id)
+    };
+    assert!(starts(&p, &ctx));
+    ctx.eligibility.club_id = Some(200);
+    assert!(!starts(&p, &ctx));
+    ctx.eligibility.club_id = Some(team.club_id);
+    p.player_attributes.condition = 100;
+    assert!(!starts(&p, &ctx));
+    p.player_attributes.condition = 9800;
+    p.clear_pre_contract();
+    p.statuses.add(ctx.date, PlayerStatusType::Bid);
+    assert!(p.immediate_departure());
+    assert!(!starts(&p, &ctx));
+}
+
+#[test]
 fn unavailable_force_selected_players_stay_excluded() {
     // Hard availability beats the pin: injured / banned / international-duty
     // pinned players never make the squad.

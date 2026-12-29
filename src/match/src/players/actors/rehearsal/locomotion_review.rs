@@ -996,6 +996,109 @@ fn locomotion_pause_freezes_all_movement_state() {
 }
 
 #[test]
+fn conceding_players_turn_before_the_first_step_even_on_slow_recordings() {
+    // The ball stays in the net. The player faces it, stops for 1.6 s,
+    // then walks away below the ordinary 1.1 m/s facing threshold.
+    for (fps, speed, direction) in [(30., 1., 1.), (60., 2., -1.), (120., 0.5, 1.)] {
+        let mut tracks = ReplayTracks::default();
+        let sample = |t, distance| Sample {
+            t,
+            x: if direction > 0. {
+                distance
+            } else {
+                840. - distance
+            },
+            y: 272.5,
+            z: 0.,
+        };
+        tracks.ball.merge(vec![sample(0, -5.), sample(7200, -5.)]);
+        let mut track = Track::default();
+        track.merge(
+            (0..=240)
+                .map(|i| {
+                    let t = i * 30;
+                    let walk = (t as f32 - 3600.).clamp(0., 2400.) * 0.007;
+                    sample(t, 90. + (walk * 10.).round() / 10.)
+                })
+                .collect(),
+        );
+        tracks.players.insert(7, track);
+        let home = direction > 0.;
+        let mut game = Rehearsal::from_tracks(tracks, 0., 7200., &[], &HashMap::from([(7, home)]));
+        game.at_fps(fps);
+        game.at_speed(speed);
+        game.seek(0.);
+        let mut last = game.actor(7).unwrap().heading;
+        assert!(last.sin() * direction < -0.99);
+        let mut reacted = false;
+        while game.now() < 7000. {
+            let now = game.now() + game.frame_ms * f64::from(speed);
+            game.squad.aftermath = Aftermath::goal(!home, now - 2000.);
+            game.tick();
+            let actor = game.actor(7).unwrap();
+            let g = actor.pose;
+            assert_eq!(g.doubled_over, 0.);
+            reacted |= g.despair > 0.5;
+            let turn = folded(actor.heading - last).abs();
+            assert!(turn <= Actors::PIVOT_RATE.0 * speed / fps as f32 + 1e-4);
+            last = actor.heading;
+            if now >= 3600. {
+                assert!(last.sin() * direction > 0.95, "{now}: facing {last}");
+                assert_eq!(g.despair + g.hands_to_head + g.hands_on_hips, 0.);
+            }
+            if (4000.0..5900.).contains(&now) {
+                assert!(g.course.y > 0.95);
+                let torso = step(Limb::Torso, 0., origin(Limb::Torso, 0.), g);
+                assert!((torso.rotation * Vec3::Y).y > 0.96);
+            }
+        }
+        assert!(reacted);
+        game.squad.aftermath = Aftermath::goal(!home, 3100.);
+        game.seek(5100.);
+        let actor = game.actor(7).unwrap();
+        assert!(actor.heading.sin() * direction > 0.99);
+        assert_eq!(actor.pose.despair, 0.);
+    }
+}
+
+#[test]
+fn a_cut_or_placement_is_never_a_step_toward_the_restart() {
+    let mut actor = PlayerActor::new(7, false, true);
+    actor.despair = 1.;
+    actor.goal_since = Some(1.);
+    let mut track = Track::default();
+    let sample = |t, x| Sample {
+        t,
+        x,
+        y: 272.5,
+        z: 0.,
+    };
+    track.merge(vec![
+        sample(0, 90.),
+        sample(1200, 90.),
+        sample(1230, 91.),
+        sample(1260, 92.),
+        sample(1290, 420.),
+    ]);
+    let mut motion = Motion {
+        track: Some(&track),
+        bounds: (0., 1200.),
+        now: 1000.,
+        delta: 1. / 60.,
+        ball: &BallState::default(),
+        fallback_step: Vec3::ZERO,
+        unwatched: true,
+        reset: false,
+    };
+    let here = Field::to_world(90., 272.5, 0.);
+    assert_eq!(actor.next_return_step(&motion, here), Some(Vec3::ZERO));
+    motion.bounds.1 = 1260.;
+    assert!(actor.next_return_step(&motion, here).unwrap().x > 0.2);
+    motion.bounds.1 = 2000.;
+    assert!(actor.next_return_step(&motion, here).is_none());
+}
+
+#[test]
 fn locomotion_lineup_uses_ceremony_roots_even_with_loaded_tracks() {
     let mut actor = PlayerActor::new(7, false, true);
     actor.stand_to_attention(0.0);

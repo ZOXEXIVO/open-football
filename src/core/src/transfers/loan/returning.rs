@@ -146,6 +146,7 @@ impl Fixture {
                             .cloned(),
                         cup_slug: Some(tier.slug().to_owned()),
                         cup_edition: Some(year),
+                        ..Default::default()
                     },
                 });
             }

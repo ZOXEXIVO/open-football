@@ -192,7 +192,7 @@ impl ProfileFixture {
     /// `at_borrower` places the loanee in the borrowing club's squad, which
     /// the page reads as a loan-in; otherwise he sits at the parent club and
     /// the page reads the same contract as a loan-out.
-    fn world(at_borrower: bool) -> SimulatorData {
+    pub(crate) fn world(at_borrower: bool) -> SimulatorData {
         let (parent_players, borrower_players) = if at_borrower {
             (Vec::new(), vec![Self::loanee()])
         } else {

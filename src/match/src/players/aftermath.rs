@@ -1,33 +1,7 @@
-//! The seconds after the ball hits the net.
-//!
-//! # Why the viewer has to know about goals at all
-//!
-//! Everything else in this crate is derived from the recording, and the
-//! recording is positions. That works because almost everything a footballer
-//! does is legible from where he is: a stride from the ground he covers, a
-//! strike from what the ball does next, a dive from leaving the turf.
-//!
-//! A reaction is not. Twenty-two men stand still for a few seconds after a
-//! goal and eleven of them are elated and eleven are sick, and the position
-//! track says only that nobody moved. Drawn from positions alone the whole
-//! celebration reads as a crowd of people waiting for a bus — which is
-//! exactly how it was reported: the beaten goalkeeper "doesn't get upset,
-//! he just folds his arms and turns round".
-//!
-//! (The turning round was real and separate: a man below
-//! [`Actors::MOVING`](crate::players::actors::Actors) is drawn facing the BALL,
-//! and for the conceding side the ball is behind them in their own net,
-//! rattling in the mesh. So they walked backwards out of their own goal,
-//! swivelling to keep watching it. Nobody in football watches the ball after a
-//! goal; [`Aftermath`] is also what switches that rule off.)
-//!
-//! # The signal
-//!
-//! The page already hands the viewer the goals — `ViewerConfig::goals`, used
-//! until now only to put markers on the seek bar. It carries the match clock
-//! and the scorer, and `ViewerConfig::goal_belongs_to_home` already resolves
-//! own goals, so which side is celebrating and which is not is a lookup
-//! rather than an inference. Nothing new goes over the wire.
+//! The match clock and credited side determine the post-goal window.
+//! While the scorers celebrate, both sides stop tracking the ball in
+//! the net. Each conceding player times his own reaction and turn from
+//! the recording. Own goals use the same credit as the scoreboard.
 
 use crate::app::config::ViewerConfig;
 /// How the two sides are feeling at the playhead.
@@ -55,13 +29,7 @@ pub struct Aftermath {
 }
 
 impl Aftermath {
-    /// How long the reaction holds at full strength, in ms of match clock.
-    ///
-    /// Matched to the engine's own choreography: `GoalCelebration::HUDDLE_MS`
-    /// is 12 s, after which the pile-on breaks up and everybody walks back
-    /// toward the restart. Holding the slump past that would have the
-    /// conceding side trudging into position with their hands on their heads
-    /// for another forty seconds.
+    /// Match the scoring side's huddle in `GoalCelebration::HUDDLE_MS`.
     const HOLD_MS: f64 = 12_000.0;
     /// …and how long it takes to let go of it afterwards.
     const FADE_MS: f64 = 3_000.0;

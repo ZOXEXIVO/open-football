@@ -83,7 +83,6 @@ impl SquadSelector {
             ..Default::default()
         };
         if room == 0.0
-            || p.player_attributes.is_banned
             || !Self::is_selectable(p, &ctx)
             || !matches!(
                 EligibilityEvaluator::evaluate(p, &ctx.eligibility, game.date, false),
@@ -101,7 +100,7 @@ impl SquadSelector {
         let ordinary = team
             .players
             .iter()
-            .filter(|q| Self::is_selectable(q, &ctx) && !q.player_attributes.is_banned)
+            .filter(|q| Self::is_selectable(q, &ctx))
             .chain((!team.players.contains(p.id)).then_some(p))
             .collect::<Vec<_>>();
         engine.prepare(&ordinary, coach, team.club_id, team.id, day);
