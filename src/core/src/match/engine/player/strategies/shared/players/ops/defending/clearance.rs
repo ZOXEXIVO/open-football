@@ -3,7 +3,7 @@
 //!
 //! Two places call for it, read the same way:
 //!
-//! * [`ClearanceCall`]: a defender under pressure in or near his area.
+//! * [`ClearanceCall`]: an outfielder under pressure in or near his area.
 //! * [`TouchlineCall`]: anyone pinned against his own touchline in his own
 //!   half, with an opponent within a stride, puts it out up the line.
 //!   A carrier whose next touch would run into his own net also plays it
@@ -27,16 +27,23 @@
 //!   one get rid of it.
 
 use crate::r#match::defenders::states::DefenderState;
+use crate::r#match::defenders::states::shared::DefenderRead;
 use crate::r#match::engine::ball::ball::{AerialReach, Ball, BallRoll, PlayerReach};
 use crate::r#match::events::Event;
+use crate::r#match::forwarders::states::shared::ForwardRead;
 use crate::r#match::midfielders::states::shared::LaneAhead;
+use crate::r#match::midfielders::states::shared::MidfielderRead;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
+use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::strategies::defenders::states::clearing::DefenderClearingState;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag;
 use crate::r#match::player::strategies::shared::players::ops::defender_skill::DefenderSkillProfile;
 use crate::r#match::player::strategies::shared::team::KeeperVoice;
 use crate::r#match::shared_states::TackleEngagement;
-use crate::r#match::{MatchContext, MatchPlayerLite, StateChangeResult, StateProcessingContext};
+use crate::r#match::{
+    MatchContext, MatchPlayerLite, PlayerSide, StateChangeResult, StateProcessingContext,
+};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::TouchlineCallDiag;
 use nalgebra::Vector3;
@@ -57,6 +64,16 @@ pub enum DefensiveRelease {
 }
 
 impl DefensiveRelease {
+    fn pass(ctx: &StateProcessingContext, target: u32) -> Event {
+        Event::PlayerEvent(PlayerEvent::PassTo(
+            PassingEventContext::builder()
+                .with_from_player_id(ctx.player.id)
+                .with_to_player_id(target)
+                .with_reason("DEF_CLEARANCE_OUTLET")
+                .build(ctx),
+        ))
+    }
+
     /// Turn the decision into the state change it implies.
     ///
     /// On the enum rather than on each state: `Running` and `Passing`
@@ -75,13 +92,7 @@ impl DefensiveRelease {
             }
             Self::Outlet(target) => StateChangeResult::with_defender_state_and_event(
                 DefenderState::Standing,
-                Event::PlayerEvent(PlayerEvent::PassTo(
-                    PassingEventContext::builder()
-                        .with_from_player_id(ctx.player.id)
-                        .with_to_player_id(target)
-                        .with_reason("DEF_CLEARANCE_OUTLET")
-                        .build(ctx),
-                )),
+                Self::pass(ctx, target),
             ),
             Self::PutOut => StateChangeResult::with_defender_state_and_event(
                 DefenderState::Standing,
@@ -94,6 +105,107 @@ impl DefensiveRelease {
 pub struct ClearanceCall;
 
 impl ClearanceCall {
+    /// A player tracking back has the same responsibilities in the box
+    /// whatever his position on the teamsheet. Act on an actual touch
+    /// before the normal state can wait, turn or play a retention pass.
+    pub(crate) fn play_out(ctx: &StateProcessingContext) -> Option<StateChangeResult> {
+        let ball = &ctx.tick_context.ball;
+        if ball.controlled_by != Some(ctx.player.id)
+            || ball.current_owner != Some(ctx.player.id)
+            || ball.restarting_team.is_some()
+            || ball.restart_taker.is_some()
+            || ball.kickoff_taker.is_some()
+            || ball.held_in_hands
+            || matches!(ctx.player.state, PlayerState::Goalkeeper(_))
+            || !ctx.ball().in_own_penalty_area()
+            || !PlayerReach::can_strike_at(
+                ctx.tick_context.positions.ball.position,
+                ctx.player,
+                false,
+            )
+        {
+            return None;
+        }
+        let release = Self::decide(ctx)?;
+        let next = match ctx.player.state {
+            PlayerState::Defender(_) => PlayerState::Defender(DefenderRead::released(ctx)),
+            PlayerState::Midfielder(_) => PlayerState::Midfielder(MidfielderRead::released(ctx)),
+            PlayerState::Forward(_) => PlayerState::Forward(ForwardRead::released(ctx)),
+            _ => return None,
+        };
+        let event = match release {
+            DefensiveRelease::Clear => {
+                #[cfg(feature = "match-logs")]
+                ClearDiag::note(0);
+                Event::PlayerEvent(DefenderClearingState::strike(ctx))
+            }
+            DefensiveRelease::Outlet(id) => DefensiveRelease::pass(ctx, id),
+            DefensiveRelease::PutOut => TouchlineCall::put_out(ctx),
+        };
+        let mut result = StateChangeResult::with(next);
+        result.events.add(event);
+        Some(result)
+    }
+
+    fn retreating_towards_goal(ctx: &StateProcessingContext) -> bool {
+        let Some(side) = ctx.player.side else {
+            return false;
+        };
+        let goal = ctx.ball().direction_to_own_goal();
+        let here = ctx.tick_context.positions.ball.position;
+        let metre = ctx.context.field_size.width as f32 / 105.0;
+        // Without an opponent he can still turn. Do not keep retreating
+        // once he has entered the six-yard area with the ball.
+        (here.x - goal.x).abs() < 5.5 * metre
+            && (here.y - goal.y).abs() < 9.16 * metre
+            && ctx.player.velocity.x * side.forward_dir_x() < -0.10
+    }
+
+    /// Allow a short build-up to a free player moving play forward on
+    /// the same flank. Judge switches at the point they cross the middle,
+    /// since even a receiver outside the box can be across the goalmouth.
+    pub(crate) fn safe_box_pass(ctx: &StateProcessingContext, mate: &MatchPlayerLite) -> bool {
+        let Some(side) = ctx.player.side else {
+            return true;
+        };
+        let from = ctx.player.position;
+        let width = ctx.context.field_size.width as f32;
+        let metre = width / 105.0;
+        if (from.x - side.own_goal_x(width)).abs() > 16.5 * metre
+            || ctx.tick_context.ball.restarting_team.is_some()
+        {
+            return true;
+        }
+        let to = mate.position;
+        let area = ctx.context.penalty_area(side == PlayerSide::Left);
+        let mid = ctx.context.field_size.height as f32 * 0.5;
+        if (from.y - mid) * (to.y - mid) < 0.0 && (from.y - mid).abs() > 2.0 * metre {
+            let crossing = from + (to - from) * ((mid - from.y) / (to.y - from.y));
+            if area.contains(&crossing) {
+                return false;
+            }
+        }
+        if !area.contains(&to) {
+            return true;
+        }
+        let keeper = ctx
+            .player
+            .tactical_position
+            .current_position
+            .is_goalkeeper();
+        let gain = side.forward_delta(from.x, to.x);
+        let wide = (to.y - mid).abs() > 9.16 * metre;
+        gain >= 4.0 * metre
+            && (keeper || (wide && !ctx.players().opponents().exists(Self::SQUEEZE_FAR)))
+            && ctx
+                .tick_context
+                .grid
+                .opponents(mate.id, Self::OUTLET_MARKED)
+                .next()
+                .is_none()
+            && ctx.player().has_clear_pass(mate.id)
+    }
+
     /// An opponent this close is full pressure. 24u = 3 m — inside this
     /// he can reach the ball as you touch it.
     const SQUEEZE_NEAR: f32 = 24.0;
@@ -145,17 +257,10 @@ impl ClearanceCall {
             return Some(DefensiveRelease::PutOut);
         }
         let squeeze = Self::squeeze(ctx);
-        if squeeze <= 0.0 {
-            // Nobody near him. Playing out is the whole point of having
-            // defenders who can, and the ordinary build-up ladder is the
-            // right one.
+        if squeeze <= 0.0 && !Self::retreating_towards_goal(ctx) {
             return None;
         }
-        // One squeeze reading and ONE outlet search. `find_best_pass_option`
-        // draws from the match RNG, so asking twice is asking a different
-        // question the second time — `decide` could answer `Clear` on a
-        // tick where `now` had just found him a safe out.
-        let outlet = Self::outlet(ctx, squeeze);
+        let outlet = Self::outlet(ctx);
         if Self::clears(ctx, squeeze, outlet.is_some()) {
             return Some(DefensiveRelease::Clear);
         }
@@ -244,7 +349,7 @@ impl ClearanceCall {
     /// produces a pass under pressure rather than a hoof.
     pub fn now(ctx: &StateProcessingContext) -> bool {
         let squeeze = Self::squeeze(ctx);
-        Self::clears(ctx, squeeze, Self::outlet(ctx, squeeze).is_some())
+        Self::clears(ctx, squeeze, Self::outlet(ctx).is_some())
     }
 
     /// The call itself, on readings the caller has already taken.
@@ -310,30 +415,24 @@ impl ClearanceCall {
         (1.0 - depth / Self::DANGER_DEPTH).clamp(0.0, 1.0)
     }
 
-    /// The pass that is actually an alternative, if there is one.
-    ///
-    /// `find_best_pass_option_with_distance` is the evaluator every line
-    /// on the pitch uses, and it is the right search — but "the best
-    /// available pass" and "a safe pass" are different questions, and
-    /// inside your own area only the second one counts.
-    fn outlet(ctx: &StateProcessingContext, squeeze: f32) -> Option<MatchPlayerLite> {
-        let (mate, _) = ctx
-            .player()
-            .passing()
-            .find_best_pass_option_with_distance(Self::OUTLET_RANGE)?;
-
-        if !ctx.player().has_clear_pass(mate.id) {
-            return None;
-        }
-        if squeeze > 0.5 {
-            return Self::escapes_pressure(ctx, &mate, Self::OUTLET_MARKED).then_some(mate);
-        }
-        ctx.tick_context
-            .grid
-            .opponents(mate.id, Self::OUTLET_MARKED)
-            .next()
-            .is_none()
-            .then_some(mate)
+    /// A pressured player must have a way out of the area. Filter first
+    /// so a well-rated square pass cannot hide the free man up the line.
+    fn outlet(ctx: &StateProcessingContext) -> Option<MatchPlayerLite> {
+        let side = ctx.player.side?;
+        let area = ctx.context.penalty_area(side == PlayerSide::Left);
+        ctx.players()
+            .teammates()
+            .nearby(Self::OUTLET_RANGE)
+            .filter(|mate| !area.contains(&mate.position))
+            .filter(|mate| Self::escapes_pressure(ctx, mate, Self::OUTLET_MARKED))
+            .filter(|mate| Self::safe_box_pass(ctx, mate))
+            .filter_map(|mate| {
+                let odds = ctx.player().clear_pass(mate.id)?;
+                let gain = side.forward_delta(ctx.player.position.x, mate.position.x);
+                Some((mate, odds.price(1.0 + gain / Self::OUTLET_RANGE)))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(mate, _)| mate)
     }
 }
 

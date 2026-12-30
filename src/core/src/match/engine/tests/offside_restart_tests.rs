@@ -18,7 +18,8 @@
 use super::goal_celebration_tests::squad;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, OffsideSnapshot, PassOriginRestart};
 use crate::r#match::engine::result::Score;
-use crate::r#match::player::events::{PlayerEvent, PlayerEventDispatcher};
+use crate::r#match::player::events::{PassingEventContext, PlayerEvent, PlayerEventDispatcher};
+use crate::r#match::player::strategies::passing::CrossType;
 use crate::r#match::{
     MatchContext, MatchField, MatchPlayerCollection, PlayerSide, ResultMatchPositionData,
     ShotTarget, events::EventCollection,
@@ -323,6 +324,46 @@ fn gains_it(field: &mut MatchField, context: &mut MatchContext, player: u32) {
     let players = field.players.clone();
     let mut events = EventCollection::with_capacity(8);
     field.ball.update_light(context, &players, &mut events);
+}
+
+#[test]
+fn a_first_time_cross_after_a_corner_has_its_own_offside_line() {
+    let (mut field, mut context) = kickoff();
+    for p in &mut field.players {
+        p.position.x = match p.id {
+            200 => 800.,
+            109 => 750.,
+            105 => 690.,
+            _ if p.team_id == 2 => 650.,
+            _ => 250.,
+        };
+    }
+    let from = field.get_player(105).unwrap().position;
+    field.ball.kickoff_taker = None;
+    field.ball.position = from;
+    field.ball.current_owner = Some(105);
+    field.ball.pass_origin_restart = PassOriginRestart::Corner;
+    field
+        .ball
+        .note_release(108, Vector3::zeros(), context.current_tick() - 150);
+    let cross = PassingEventContext {
+        from_player_id: 105,
+        to_player_id: 109,
+        pass_target: field.get_player(109).unwrap().position,
+        pass_force: 1.0,
+        reason: "second delivery",
+        cross_type: Some(CrossType::DrivenLowCross),
+        target_is_space: false,
+    };
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::PassTo(cross),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    assert_eq!(field.ball.pass_origin_restart, PassOriginRestart::OpenPlay);
+    assert!(field.ball.offside_snapshot.is_some_and(|s| s.flags(109)));
+    assert_eq!(field.ball.check_invariants(), Ok(()));
 }
 
 #[test]

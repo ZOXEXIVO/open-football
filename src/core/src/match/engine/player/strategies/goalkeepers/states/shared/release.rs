@@ -10,6 +10,7 @@
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::StateProcessingContext;
 use crate::r#match::engine::flow::context::MATCH_TIME_INCREMENT_MS;
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 
 pub struct KeeperRelease;
 
@@ -99,6 +100,9 @@ impl KeeperRelease {
         let mut total = 0u32;
         let mut free = 0u32;
         for teammate in ctx.players().teammates().nearby(range) {
+            if !ClearanceCall::safe_box_pass(ctx, &teammate) {
+                continue;
+            }
             total += 1;
             if ctx
                 .tick_context

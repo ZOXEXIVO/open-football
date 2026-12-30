@@ -16,7 +16,10 @@ use super::synthetic_match::export;
 use crate::Tactics;
 use crate::club::team::tactics::MatchTacticType;
 use crate::r#match::engine::{MatchEngineConfig, MatchEnvironment, Pitch, Weather};
-use crate::r#match::{Ball, FootballEngine, MatchContext, MatchField, MatchResultRaw, MatchSquad};
+use crate::r#match::{
+    Ball, FootballEngine, MatchContext, MatchField, MatchPlayer, MatchResultRaw, MatchSquad,
+    PlayerSide,
+};
 use crate::utils::random::engine::RandomEngine;
 use ball::Flight;
 use chrono::NaiveDate;
@@ -45,6 +48,17 @@ pub(crate) struct Monitor {
     keeper: u64,
     contacts: u64,
     headers: u64,
+    own_box_passes: u64,
+    within_box_outfield: u64,
+    within_box_defenders: u64,
+    within_box_defenders_completed: u64,
+    #[serde(skip)]
+    defender_pass: Option<(u32, u32)>,
+    across_own_goal: u64,
+    square_in_own_box: u64,
+    own_box_interceptions: u64,
+    #[serde(skip)]
+    box_pass: Option<(u32, PlayerSide, u64)>,
     peak: f32,
     fastest: f32,
     max_lift: f32,
@@ -99,13 +113,80 @@ impl Monitor {
 
     pub(crate) fn after_events(field: &MatchField, ctx: &MatchContext) {
         Self::observe(|m| {
+            m.observe_box_passes(field, ctx);
             m.check_flight(field, ctx, false);
             m.check_state(field, true);
         });
     }
 
+    // Measure decisions separately from physical violations. A pass that
+    // really is intercepted is legal, even if it is extremely ill-advised.
+    fn observe_box_passes(&mut self, field: &MatchField, ctx: &MatchContext) {
+        let b = &field.ball;
+        if b.last_completed_pass_tick == self.tick
+            && let Some((from, to)) = self.defender_pass.take()
+            && b.last_completed_pass_passer_id == Some(from)
+            && b.last_completed_pass_receiver_id == Some(to)
+        {
+            self.within_box_defenders_completed += 1;
+        }
+        if let Some((team, side, tick)) = self.box_pass {
+            let area = ctx.penalty_area(side == PlayerSide::Left);
+            if self.tick - tick > 200 || !area.contains(&b.position) || self.restarting {
+                self.box_pass = None;
+            } else if let Some(owner) = b.current_owner.and_then(|id| field.get_player(id)) {
+                self.own_box_interceptions += u64::from(owner.team_id != team);
+                self.box_pass = None;
+            }
+        }
+        if b.pending_pass_set_tick != self.tick {
+            return;
+        }
+        self.defender_pass = None;
+        let (Some(passer), Some(from), Some(to)) = (
+            b.pending_pass_passer.and_then(|id| field.get_player(id)),
+            b.pending_pass_origin,
+            b.pending_pass_target,
+        ) else {
+            return;
+        };
+        let Some(side) = passer.side else { return };
+        let area = ctx.penalty_area(side == PlayerSide::Left);
+        if !area.contains(&from) {
+            return;
+        }
+        self.own_box_passes += 1;
+        self.box_pass = Some((passer.team_id, side, self.tick));
+        // Classify both ends at release. The match engine groups holding
+        // midfielders with defenders for state dispatch. Count backs only.
+        if let Some(mate) = b.pass_target_player_id.and_then(|id| field.get_player(id))
+            && area.contains(&mate.position)
+            && !passer.tactical_position.current_position.is_goalkeeper()
+            && !mate.tactical_position.current_position.is_goalkeeper()
+        {
+            self.within_box_outfield += 1;
+            let back = |p: &MatchPlayer| {
+                let role = p.tactical_position.current_position;
+                role.is_defender() && !role.is_defensive_midfielder()
+            };
+            if back(passer) && back(mate) {
+                self.within_box_defenders += 1;
+                self.defender_pass = Some((passer.id, mate.id));
+            }
+        }
+        let mid = ctx.field_size.height as f32 * 0.5;
+        if area.contains(&to) && (from.y - mid) * (to.y - mid) < 0.0 {
+            self.across_own_goal += 1;
+        }
+        if b.velocity.x.abs() < 1e-5 && b.velocity.y.abs() > 0.1 {
+            self.square_in_own_box += 1;
+        }
+    }
+
     pub(crate) fn dead(field: &MatchField, ctx: &MatchContext) {
         Self::observe(|m| {
+            m.box_pass = None;
+            m.defender_pass = None;
             m.tick = ctx.current_tick();
             m.check_state(field, false);
         });
@@ -220,6 +301,16 @@ impl Monitor {
         for example in m.examples {
             println!("  {example}");
         }
+        println!(
+            "  from own box={} within box outfield={} back to back={}/{} completed across goal={} square={} intercepted={}",
+            m.own_box_passes,
+            m.within_box_outfield,
+            m.within_box_defenders_completed,
+            m.within_box_defenders,
+            m.across_own_goal,
+            m.square_in_own_box,
+            m.own_box_interceptions
+        );
         m.failures.is_empty()
     }
 }

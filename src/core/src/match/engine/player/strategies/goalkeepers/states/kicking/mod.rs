@@ -5,6 +5,7 @@ use crate::r#match::goalkeepers::states::shared::{
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
     ConditionContext, MatchPlayerLite, PassEvaluator, StateChangeResult, StateProcessingContext,
@@ -141,6 +142,9 @@ impl GoalkeeperKickingState {
         let mut best_score = 0.0;
 
         for teammate in ctx.players().teammates().nearby(max_distance) {
+            if !ClearanceCall::safe_box_pass(ctx, &teammate) {
+                continue;
+            }
             // GRADUATED RECENCY PENALTY: Penalize recent passers instead of hard-skipping
             let recency_penalty = ctx.ball().passer_recency_penalty(teammate.id);
 

@@ -15,6 +15,8 @@ use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, PassOriginRestart
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::{Event, EventCollection};
+use crate::r#match::forwarders::states::ForwardState;
+use crate::r#match::midfielders::states::MidfielderState;
 use crate::r#match::midfielders::states::shared::MidfielderRead;
 use crate::r#match::passing::FlankPlay;
 use crate::r#match::player::events::{FoulSource, PlayerEvent, PlayerEventDispatcher};
@@ -355,6 +357,26 @@ fn the_cutback_mark_survives_a_step_out_of_the_area() {
 
     pitch.stand(AWAY_FR, 200.0, 304.0).plan(AWAY);
     assert_eq!(pitch.context.defence_home.cover(), Some(DCR));
+}
+
+#[test]
+fn a_cutback_in_flight_does_not_pull_the_central_marker_off_his_runner() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(DCL, 74., 312.)
+        .stand(DCR, 100., 368.)
+        .stand(DL, 220., 120.)
+        .stand(DR, 210., 420.)
+        .stand(AWAY_FL, 65., 302.)
+        .stand(AWAY_FR, 98., 362.);
+    pitch.field.ball.position = Vector3::new(77., 321., 0.);
+    pitch.field.ball.velocity = Vector3::new(-0.4, -0.7, 0.);
+    pitch.field.ball.pass_target_player_id = Some(AWAY_FL);
+    pitch.plan(AWAY);
+    assert_eq!(pitch.context.defence_home.mark_of(DCL), Some(AWAY_FL));
+    assert_eq!(pitch.context.defence_home.mark_of(DCR), Some(AWAY_FR));
+    pitch.on_the_ball(AWAY_FL).plan(AWAY);
+    assert_eq!(pitch.context.defence_home.presser(), Some(DCL));
 }
 
 #[test]
@@ -1410,6 +1432,148 @@ fn a_full_back_with_room_toward_touch_can_keep_playing() {
     pitch.stand(AWAY_FL, 146.0, 52.0);
     pitch.stand(AWAY_FR, 190.0, 50.0);
     assert_eq!(pitch.with_ctx(DL, TouchlineCall::decide), None);
+}
+
+#[test]
+fn every_outfield_role_plays_away_from_a_press_in_its_own_box() {
+    for (id, state) in [
+        (DCL, PlayerState::Defender(DefenderState::Running)),
+        (MCL, PlayerState::Midfielder(MidfielderState::Passing)),
+        (109, PlayerState::Forward(ForwardState::Running)),
+    ] {
+        let mut pitch = Pitch::new();
+        pitch.context.rng = MatchRng::from_seed(36);
+        for mate in [DL, DCL, DCR, DR] {
+            pitch.stand(mate, 400., 340.);
+        }
+        pitch
+            .stand(id, 35., 202.)
+            .stand(DCR, 65., 339.)
+            .stand(AWAY_FL, 36., 212.)
+            .on_the_ball(id)
+            .plan(HOME);
+        let p = pitch.field.get_player_mut(id).unwrap();
+        p.transition_to(state, TransitionSource::Reset);
+        p.velocity.x = -0.3;
+        // A provisional owner still has to get to the ball.
+        assert!(pitch.with_ctx(id, ClearanceCall::play_out).is_none());
+        pitch.field.ball.controlled_by = Some(id);
+        let tick = GameTickContext::new(&pitch.field, &pitch.context.players);
+        let mut result = PlayerFieldPositionGroup::decide(
+            pitch.field.get_player_mut(id).unwrap(),
+            &pitch.context,
+            &tick,
+        );
+        assert!(
+            matches!(result.events.drain().next(),
+                Some(Event::PlayerEvent(PlayerEvent::ClearBall(by, v)
+                    | PlayerEvent::MiscuedClearance(by, v))) if by == id && v.x > 0. && v.z > 0.
+            ),
+            "from {state:?}"
+        );
+    }
+}
+
+#[test]
+fn protecting_a_lead_does_not_send_the_backs_into_their_own_box() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(DCL, 53., 389.)
+        .stand(DCR, 11., 264.)
+        .stand(DL, 400., 100.)
+        .stand(DR, 500., 400.)
+        .stand(100, 19., 268.)
+        .on_the_ball(DCL);
+    let target = |p: &Pitch| {
+        p.with_ctx(DCL, |ctx| {
+            ctx.player().passing().recycling_target().map(|t| t.id)
+        })
+    };
+    assert_eq!(target(&pitch), None);
+    pitch
+        .stand(DCL, 170., 389.)
+        .stand(100, 10., 115.)
+        .stand(MCL, 210., 410.)
+        .on_the_ball(DCL);
+    assert_eq!(target(&pitch), Some(MCL));
+}
+
+#[test]
+fn a_box_outlet_beats_the_square_pass_and_must_be_free() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(DCL, 80., 237.)
+        .stand(DCR, 17., 317.)
+        .stand(DL, 395., 100.)
+        .stand(DR, 395., 400.)
+        .stand(AWAY_FL, 27., 217.)
+        .stand(MCL, 190., 180.)
+        .on_the_ball(DCL)
+        .plan(HOME);
+    assert_eq!(
+        pitch.with_ctx(DCL, ClearanceCall::decide),
+        Some(DefensiveRelease::Outlet(MCL))
+    );
+    pitch.stand(AWAY_FR, 194., 178.);
+    assert_eq!(
+        pitch.with_ctx(DCL, ClearanceCall::decide),
+        Some(DefensiveRelease::Clear)
+    );
+}
+
+#[test]
+fn the_keeper_and_backs_decline_a_marked_or_square_pass_but_can_build_wide() {
+    let mut pitch = Pitch::new();
+    let safe = |p: &Pitch, id| {
+        p.with_ctx(id, |ctx| {
+            let mate = ctx
+                .players()
+                .teammates()
+                .all()
+                .find(|m| m.id == DCR)
+                .unwrap();
+            ClearanceCall::safe_box_pass(ctx, &mate)
+        })
+    };
+    for id in [100, DCL] {
+        pitch
+            .stand(id, 49., 196.)
+            .stand(DCR, 96., 240.)
+            .stand(AWAY_FL, 145., 266.)
+            .on_the_ball(id);
+        assert!(!safe(&pitch, id));
+        pitch.stand(AWAY_FL, 480., 111.).stand(DCR, 100., 330.);
+        assert!(!safe(&pitch, id));
+        pitch.stand(DCR, 100., 160.);
+        assert!(safe(&pitch, id));
+        pitch.stand(DCR, 200., 200.);
+        assert!(safe(&pitch, id));
+    }
+}
+
+#[test]
+fn a_clearance_after_a_spill_avoids_the_keeper_at_either_end() {
+    for (id, keeper, x, sign) in [(DCL, 100, 15., 1.), (202, 200, 825., -1.)] {
+        let mut pitch = Pitch::new();
+        pitch.context.rng = MatchRng::from_seed(36);
+        pitch
+            .stand(id, x, 254.)
+            .stand(keeper, x + sign * 4., 251.)
+            .on_the_ball(id);
+        pitch.field.get_player_mut(id).unwrap().velocity.x = -0.3 * sign;
+        pitch.field.ball.controlled_by = Some(id);
+        pitch.with_ctx(id, |ctx| {
+            assert!(ClearanceCall::play_out(ctx).is_some());
+            for _ in 0..16 {
+                if let PlayerEvent::ClearBall(_, v) = DefenderClearingState::strike(ctx) {
+                    let gap = Vector3::new(sign * 4., -3., 0.);
+                    let dir = v.xy().normalize();
+                    assert!(dir.x * sign > 0.);
+                    assert!(gap.xy().dot(&dir) <= 0. || (gap.x * dir.y - gap.y * dir.x).abs() > 3.);
+                }
+            }
+        });
+    }
 }
 
 #[test]

@@ -5,6 +5,7 @@ use crate::r#match::goalkeepers::states::shared::{
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{Ball, PlayerSide};
 use crate::r#match::{
@@ -124,6 +125,9 @@ impl GoalkeeperDistributingState {
         let mut options: Vec<MatchPlayerLite> = Vec::new();
 
         for teammate in ctx.players().teammates().nearby(max_search) {
+            if !ClearanceCall::safe_box_pass(ctx, &teammate) {
+                continue;
+            }
             if teammate.tactical_positions.position_group() == PlayerFieldPositionGroup::Goalkeeper
             {
                 continue;

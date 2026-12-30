@@ -8,6 +8,7 @@ use crate::r#match::engine::ball::ball::{Ball, CONTROL_DISTANCE, ThrowIn};
 use crate::r#match::engine::chemistry::Chemistry;
 use crate::r#match::engine::psychology::Psychology;
 use crate::r#match::engine::set_pieces::{SetPieces, ThrowRoutine};
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 use crate::r#match::player::strategies::players::ops::effective_skill::ActionContext;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::strategies::players::skills::SkillCurve;
@@ -1550,7 +1551,7 @@ impl PassEvaluator {
             let pass_distance = (teammate.position - ctx.player.position).norm();
 
             // MINIMUM DISTANCE FILTER: Skip teammates that are too close unless under pressure
-            if pass_distance < min_pass_distance {
+            if pass_distance < min_pass_distance || !ClearanceCall::safe_box_pass(ctx, &teammate) {
                 continue;
             }
 

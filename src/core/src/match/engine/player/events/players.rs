@@ -1602,6 +1602,14 @@ impl PlayerEventDispatcher {
             .forward_census
             .borrow_mut()
             .note_pass_struck(pass_event_model.from_player_id);
+        // A corner keeps its tag during the first delivery. A first-time
+        // cross off that delivery is a fresh play, even if nobody trapped
+        // the ball to end the corner before this strike.
+        if field.ball.pass_origin_restart == PassOriginRestart::Corner
+            && field.ball.last_release_player_id.is_some()
+        {
+            field.ball.pass_origin_restart = PassOriginRestart::OpenPlay;
+        }
         let snapshot = Self::prepare_pass_snapshot(&pass_event_model, field, context, match_data);
         let passer_id = pass_event_model.from_player_id;
         let pass_target = pass_event_model.pass_target;
@@ -4116,7 +4124,6 @@ impl PlayerEventDispatcher {
         );
         Self::keep_pass_target_in_play(
             &mut actual_target,
-            aim.passer_position,
             aim.passer_side,
             field.size.width as f32,
         );
@@ -4169,43 +4176,18 @@ impl PlayerEventDispatcher {
         }
     }
 
-    /// SAFETY: keep pass target away from BOTH goals.
-    /// Own goal: obvious — no one passes into their own net.
-    /// Opposing goal: a pass aimed within a few yards of the opponent
-    /// goal line with even a small error scoots straight into the net
-    /// as an unowned ball → `check_goal` credits the passer → logged
-    /// as a "goal" that never involved a Shoot event. Logs showed
-    /// 10-15 of these per team per match, which was the primary
-    /// source of 20+ goal scorelines. Passes should always land in
-    /// playable space — clearances and shots have their own explicit
-    /// paths for getting the ball across a goal line.
+    /// Keep a pass in playable space at either end. Project a deep
+    /// receiver onto the margin. Using the passer's depth erased the
+    /// entire longitudinal component, turning a diagonal into a square
+    /// ball through the box, often many metres away from the receiver.
     fn keep_pass_target_in_play(
         actual_target: &mut Vector3<f32>,
-        passer_position: Vector3<f32>,
         passer_side: Option<PlayerSide>,
         field_width: f32,
     ) {
-        let goal_safety_margin = 20.0;
-        match passer_side {
-            Some(PlayerSide::Left) => {
-                // Own goal at x ≈ 0; opposing goal at x ≈ field_width.
-                if actual_target.x < goal_safety_margin {
-                    actual_target.x = passer_position.x.max(goal_safety_margin);
-                }
-                if actual_target.x > field_width - goal_safety_margin {
-                    actual_target.x = field_width - goal_safety_margin;
-                }
-            }
-            Some(PlayerSide::Right) => {
-                // Own goal at x ≈ field_width; opposing goal at x ≈ 0.
-                if actual_target.x > field_width - goal_safety_margin {
-                    actual_target.x = passer_position.x.min(field_width - goal_safety_margin);
-                }
-                if actual_target.x < goal_safety_margin {
-                    actual_target.x = goal_safety_margin;
-                }
-            }
-            _ => {}
+        if passer_side.is_some() {
+            let margin = 20.0_f32.min(field_width * 0.5);
+            actual_target.x = actual_target.x.clamp(margin, field_width - margin);
         }
     }
 
@@ -9404,10 +9386,23 @@ impl PlayerEventDispatcher {
 #[cfg(test)]
 mod pass_ballistics_tests {
     use super::{PassSkills, PlayerEventDispatcher, TrajectoryType};
+    use crate::r#match::PlayerSide;
     use crate::r#match::engine::ball::ball::Ball;
     use crate::r#match::engine::environment::EnvModifiers;
     use crate::r#match::engine::flow::rng::MatchRng;
     use nalgebra::Vector3;
+
+    #[test]
+    fn a_deep_receiver_keeps_his_depth_at_the_goal_line_margin() {
+        for (side, x, margin) in [
+            (PlayerSide::Left, 19., 20.),
+            (PlayerSide::Right, 823., 820.),
+        ] {
+            let mut to = Vector3::new(x, 317., 0.);
+            PlayerEventDispatcher::keep_pass_target_in_play(&mut to, Some(side), 840.);
+            assert_eq!(to, Vector3::new(margin, 317., 0.));
+        }
+    }
 
     /// A competent but unremarkable passer, so the execution jitter is
     /// small and the assertions read the model rather than the dice.

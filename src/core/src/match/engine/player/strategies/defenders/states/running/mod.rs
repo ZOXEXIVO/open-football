@@ -182,6 +182,9 @@ impl BuildUp {
     /// Score one candidate. `None` when the ball cannot or should not go
     /// there.
     fn score(&self, ctx: &StateProcessingContext, teammate: &MatchPlayerLite) -> Option<f32> {
+        if !ClearanceCall::safe_box_pass(ctx, teammate) {
+            return None;
+        }
         if teammate.tactical_positions.is_goalkeeper() && !self.under_heavy_press {
             // GK is only a valid outlet under pressure — recycling
             // to the keeper in open play kills tempo.
@@ -823,7 +826,7 @@ impl DefenderRunningState {
         let mut best: Option<(MatchPlayerLite, f32)> = None;
 
         for t in ctx.players().teammates().nearby(200.0) {
-            if t.tactical_positions.is_goalkeeper() {
+            if t.tactical_positions.is_goalkeeper() || !ClearanceCall::safe_box_pass(ctx, &t) {
                 continue;
             }
 
@@ -974,6 +977,9 @@ impl DefenderRunningState {
         let mut best: Option<(MatchPlayerLite, f32)> = None;
 
         for teammate in ctx.players().teammates().nearby(250.0) {
+            if !ClearanceCall::safe_box_pass(ctx, &teammate) {
+                continue;
+            }
             // The keeper is an OUTLET, not an exclusion.
             //
             // Skipping him outright meant a defender with his back to

@@ -41,6 +41,33 @@ impl StateProcessingHandler for DefenderClearingState {
 
         let mut state = StateChangeResult::with(PlayerState::Defender(DefenderRead::released(ctx)));
 
+        state.events.add_player_event(Self::strike(ctx));
+
+        Some(state)
+    }
+
+    fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let ball_position = ctx.tick_context.positions.ball.position;
+        Some(
+            SteeringBehavior::Arrive {
+                target: ball_position,
+                slowing_distance: 5.0,
+            }
+            .calculate(ctx.player)
+            .velocity,
+        )
+    }
+
+    fn process_conditions(&self, ctx: ConditionContext) {
+        // Clearing involves powerful kicking action - explosive effort
+        DefenderCondition::new(ActivityIntensity::VeryHigh).process(ctx);
+    }
+}
+
+impl DefenderClearingState {
+    /// Any outfielder may be the last player back. Use the same aim,
+    /// range and risk of mishitting the clearance in every position.
+    pub(crate) fn strike(ctx: &StateProcessingContext) -> PlayerEvent {
         // Get ball's current position
         let ball_position = ctx.tick_context.positions.ball.position;
 
@@ -107,7 +134,7 @@ impl StateProcessingHandler for DefenderClearingState {
             z_velocity,
             ball_position.z,
         ));
-        let aim = self.aim(ctx, is_left_side, reach);
+        let aim = Self::aim(ctx, is_left_side, reach);
 
         // Execution error, across the line of the kick rather than
         // always toward the centre of the pitch.
@@ -128,34 +155,13 @@ impl StateProcessingHandler for DefenderClearingState {
 
         let ball_velocity = Vector3::new(horizontal_velocity.x, horizontal_velocity.y, z_velocity);
 
-        state.events.add_player_event(if poor_clearance {
+        if poor_clearance {
             PlayerEvent::MiscuedClearance(ctx.player.id, ball_velocity)
         } else {
             PlayerEvent::ClearBall(ctx.player.id, ball_velocity)
-        });
-
-        Some(state)
+        }
     }
 
-    fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
-        let ball_position = ctx.tick_context.positions.ball.position;
-        Some(
-            SteeringBehavior::Arrive {
-                target: ball_position,
-                slowing_distance: 5.0,
-            }
-            .calculate(ctx.player)
-            .velocity,
-        )
-    }
-
-    fn process_conditions(&self, ctx: ConditionContext) {
-        // Clearing involves powerful kicking action - explosive effort
-        DefenderCondition::new(ActivityIntensity::VeryHigh).process(ctx);
-    }
-}
-
-impl DefenderClearingState {
     /// How wide of straight-upfield the fan of candidate directions
     /// reaches, and how many of them there are.
     const FAN_SPREAD: f32 = 1.31; // 75 degrees
@@ -185,13 +191,22 @@ impl DefenderClearingState {
     /// ignored where anybody was standing. Score a fan of forward
     /// directions on the four things that make a clearance safe, and
     /// take the best.
-    fn aim(&self, ctx: &StateProcessingContext, is_left_side: bool, reach: f32) -> Vector3<f32> {
+    fn aim(ctx: &StateProcessingContext, is_left_side: bool, reach: f32) -> Vector3<f32> {
         let ball = ctx.tick_context.positions.ball.position;
         let own_goal = ctx.ball().direction_to_own_goal();
         let field_width = ctx.context.field_size.width as f32;
         let field_height = ctx.context.field_size.height as f32;
         let forward = if is_left_side { 1.0 } else { -1.0 };
         let probe = reach.max(30.0);
+        // After a spill the keeper may still be between the defender
+        // and the pitch. The ball can hit him before it has risen.
+        let keeper = ctx
+            .players()
+            .teammates()
+            .all()
+            .find(|mate| mate.tactical_positions.is_goalkeeper())
+            .map(|mate| mate.position - ball)
+            .filter(|gap| gap.xy().norm() < 16.0);
         // A throw gives the line time to recover. When the clearance
         // is forced, that can be safer than playing straight to a
         // waiting opponent, even if the ball travels less far.
@@ -218,6 +233,10 @@ impl DefenderClearingState {
         for step in -Self::FAN_STEPS..=Self::FAN_STEPS {
             let angle = Self::FAN_SPREAD * step as f32 / Self::FAN_STEPS as f32;
             let dir = Vector3::new(forward * angle.cos(), angle.sin(), 0.0);
+            let blocked = keeper.is_some_and(|gap| {
+                gap.dot(&dir) > 0.0 && (gap.x * dir.y - gap.y * dir.x).abs() < 4.0
+            });
+            let keeper_cost = if blocked { 1.5 } else { 0.0 };
             let target = ball + dir * probe;
             if target.x < 0.0 || target.x > field_width {
                 continue;
@@ -234,6 +253,7 @@ impl DefenderClearingState {
                 let out = ball + dir * ((line - ball.y) / dir.y);
                 let from_danger = ((out - own_goal).magnitude() / field_width).clamp(0.0, 1.0);
                 let score = 0.40 * from_danger + 0.10 + 0.20 * relief
+                    - keeper_cost
                     - 0.35 * Self::block_risk(ctx, ball, dir, (out - ball).xy().norm());
                 if score > best_score {
                     best_score = score;
@@ -269,6 +289,7 @@ impl DefenderClearingState {
                 + 0.30 * opponent_margin
                 + 0.20 * teammate_recovery
                 + 0.10 * touchline
+                - keeper_cost
                 - 0.35 * Self::block_risk(ctx, ball, dir, probe);
             if score > best_score {
                 best_score = score;

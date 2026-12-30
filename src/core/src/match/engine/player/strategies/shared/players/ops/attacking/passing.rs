@@ -1,6 +1,7 @@
 use crate::PlayerFieldPositionGroup;
 use crate::r#match::engine::ball::ball::OffsideLine;
 use crate::r#match::engine::goal::GOAL_WIDTH;
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 use crate::r#match::{MatchPlayerLite, PassEvaluator, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
 use std::cmp::Ordering;
@@ -45,6 +46,14 @@ impl<'p> PassingOperationsImpl<'p> {
     pub fn recycling_target(&self) -> Option<MatchPlayerLite> {
         let ctx = self.ctx;
         let from = ctx.player.position;
+        // Slowing a game down rewards a deeper option. Stop doing that
+        // in our box and let the normal build-up find a way out.
+        let area = ctx
+            .context
+            .penalty_area(ctx.player.side? == PlayerSide::Left);
+        if area.contains(&from) {
+            return None;
+        }
         let goal = ctx.ball().direction_to_own_goal();
         let defender = ctx.player.tactical_position.current_position.is_defender();
         let mut best: Option<(MatchPlayerLite, f32)> = None;
@@ -54,6 +63,9 @@ impl<'p> PassingOperationsImpl<'p> {
                 continue;
             }
             let group = teammate.tactical_positions.position_group();
+            if group != PlayerFieldPositionGroup::Goalkeeper && area.contains(&to) {
+                continue;
+            }
             if group == PlayerFieldPositionGroup::Goalkeeper
                 && (Self::through_own_goal(from, to, goal)
                     || ctx
@@ -170,6 +182,7 @@ impl<'p> PassingOperationsImpl<'p> {
             .players()
             .teammates()
             .nearby(max_distance)
+            .filter(|t| ClearanceCall::safe_box_pass(self.ctx, t))
             .filter(|t| !self.is_teammate_under_pressure(t))
             .filter_map(|t| {
                 let odds = self.ctx.player().clear_pass(t.id)?;

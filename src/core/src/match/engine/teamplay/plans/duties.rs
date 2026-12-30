@@ -233,10 +233,16 @@ impl DutyAssigner<'_> {
 
         let area = PenaltyArea::on_pitch(&self.field.size, side == PlayerSide::Left);
         let threats = self.rank_threats(plan, own_goal, area, &mut _census);
-        // Close the carrier first, then pick up the runners before
-        // committing a second player to back up the press.
+        // A cutback in flight has no carrier to tackle. Keep the markers
+        // goal-side of the receivers and send a spare player to the ball.
+        // As soon as someone controls it, closing him comes first again.
+        let ball = &self.field.ball;
+        let protect_runners = carrier.is_none()
+            && ball.pass_target_player_id.is_some()
+            && area.contains(&ball.position);
         for (duty, urgent) in [(DefensiveDuty::Press, true), (DefensiveDuty::Cover, false)] {
-            if let Some(point) = point_of_attack {
+            let mark_first = protect_runners && urgent;
+            if !mark_first && let Some(point) = point_of_attack {
                 self.assign_pressure(plan, &unit, &mut taken, point, previous, duty, &mut _census);
             }
             self.assign_marks(
@@ -248,6 +254,9 @@ impl DutyAssigner<'_> {
                 forward,
                 &mut _census,
             );
+            if mark_first && let Some(point) = point_of_attack {
+                self.assign_pressure(plan, &unit, &mut taken, point, previous, duty, &mut _census);
+            }
         }
         #[cfg(feature = "match-logs")]
         self.note_mark_retention(plan, previous, &threats);

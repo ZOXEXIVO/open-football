@@ -23,6 +23,7 @@ use crate::r#match::player::keeper_motion::LowInterception;
 use crate::r#match::player::memory::PlayerMemory;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::state::PlayerState::{Defender, Forward, Goalkeeper, Midfielder};
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::player::strategies::shared::PlayerOperationsImpl;
@@ -724,7 +725,7 @@ impl<'p> StateProcessor<'p> {
         if self.decide_only {
             let ctx = self.into_ctx();
             let mut result = StateProcessingResult::new();
-            if let Some(change) = handler.process(&ctx) {
+            if let Some(change) = ClearanceCall::play_out(&ctx).or_else(|| handler.process(&ctx)) {
                 result.merge_state_change(change);
             }
             return result;
@@ -840,7 +841,9 @@ impl<'p> StateProcessor<'p> {
             return result;
         }
 
-        if let Some(change) = handler.process(&processing_ctx) {
+        if let Some(change) =
+            ClearanceCall::play_out(&processing_ctx).or_else(|| handler.process(&processing_ctx))
+        {
             // Extended per-player state trace — only a real transition is
             // worth a line; event-only results keep the current state.
             if need_extended_state_logging && let Some(state) = change.state {

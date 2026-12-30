@@ -46,6 +46,16 @@ competition format. The seed alone does not specify those inputs.
 - `peak` and `max_lift` are metres. `fastest` and `fastest_run` are metres
   per second. Diagnostic positions use eight horizontal units per metre
   and metres for height.
+- `own_box_passes` counts passes struck in the passer's own penalty area.
+  `within_box_outfield` requires two outfield players in that area at the
+  kick. `within_box_defenders` counts the subset involving two backs,
+  excluding holding midfielders. `within_box_defenders_completed`
+  counts those delivered to the intended player.
+- `across_own_goal` counts targets in the same box across the pitch's
+  centre axis. `square_in_own_box` measures sideways launches with
+  effectively zero longitudinal speed. `own_box_interceptions` counts
+  opponents gaining the ball within two seconds before it leaves the
+  area. Use the same fixture indices and build profile for comparisons.
 - The result checks cover the score, shootout, participants, substitutions,
   tactics, cards, chances, physical reports and statistics. The equal and
   mismatched synthetic sides exercise different situations. The tests
