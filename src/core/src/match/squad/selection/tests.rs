@@ -4814,10 +4814,12 @@ fn a_bench_of_seven_names_one_keeper_when_three_are_fit() {
 /// side fields follows the stakes, the week and the football the plan owes.
 mod rotation_scenarios {
     use super::*;
+    use crate::PlayerAttributes;
     use crate::club::staff::PlanReading;
     use crate::club::team::ClubWeek;
     use crate::league::{KnockoutStakes, KnockoutTieReading, TableStakes};
     use crate::r#match::squad::selection::model::CoachSelectionTendencies;
+    use crate::shared::fullname::FullName;
 
     /// A 4-4-2 squad with a first choice (ids 1..=11) and a man behind him
     /// (ids 21..=31) for every shirt, a coach whose plan is drawn on it,
@@ -4833,28 +4835,56 @@ mod rotation_scenarios {
         /// shirt, so the shirts do not all turn over on the same night.
         const BEHIND: [u8; 11] = [34, 22, 28, 38, 24, 30, 23, 36, 26, 32, 29];
 
+        /// Both candidates for a shirt have the same default foot. A random
+        /// advantage on the flank can outweigh the minutes owed to a reserve.
+        fn candidate(
+            id: u32,
+            position: PlayerPositionType,
+            ability: u8,
+            date: NaiveDate,
+        ) -> Player {
+            let mut player = Player::skeleton(
+                id,
+                FullName::new("Test".to_owned(), format!("P{id}")),
+                NaiveDate::from_ymd_opt(date.year() - 26, 1, 1).unwrap(),
+                1,
+                PlayerSkills::default(),
+                PlayerPositions {
+                    positions: vec![PlayerPosition {
+                        position,
+                        level: 20,
+                    }],
+                },
+                PlayerAttributes {
+                    current_ability: ability,
+                    potential_ability: ability,
+                    condition: 9500,
+                    fitness: 9000,
+                    days_since_last_match: 7,
+                    current_reputation: 2000,
+                    home_reputation: 2000,
+                    world_reputation: 2000,
+                    ..Default::default()
+                },
+            );
+            FixtureSkills::stamp(&mut player, f32::from(ability) / 10.0);
+            player.skills.physical.match_readiness = 15.0;
+            TestDisplay::at_level(&mut player, date, ability);
+            player
+        }
+
         fn new() -> Self {
-            let date = Utc::now().date_naive();
+            let date = NaiveDate::from_ymd_opt(2026, 8, 1).unwrap();
             let shape = Tactics::new(MatchTacticType::T442);
             let mut players = Vec::new();
-            for (i, slot) in shape.positions().iter().enumerate() {
-                players.push(make_test_player(i as u32 + 1, &[(*slot, 20)], 150, date));
-                players.push(make_test_player(
+            for (i, &slot) in shape.positions().iter().enumerate() {
+                players.push(Self::candidate(i as u32 + 1, slot, 150, date));
+                players.push(Self::candidate(
                     i as u32 + 21,
-                    &[(*slot, 20)],
+                    slot,
                     150 - Self::BEHIND[i],
                     date,
                 ));
-            }
-            // The generator's random name, reputation and sharpness are not
-            // what these scenarios are about.
-            for player in players.iter_mut() {
-                player.player_attributes.current_reputation = 2000;
-                player.player_attributes.home_reputation = 2000;
-                player.player_attributes.world_reputation = 2000;
-                player.player_attributes.international_apps = 0;
-                player.skills.physical.match_readiness = 15.0;
-                player.birth_date = NaiveDate::from_ymd_opt(date.year() - 26, 1, 1).unwrap();
             }
             let team = cup_team(players);
             let mut staff = generate_test_staff();
