@@ -146,6 +146,26 @@ fn an_advantage_pulled_back_restarts_where_the_foul_was() {
 }
 
 #[test]
+fn calling_back_advantage_cancels_the_throw_already_in_hand() {
+    let (mut field, mut context) = kickoff();
+    let fouler = away_outfielder(&field);
+    let spot = Vector3::new(537.4, 237.1, 0.);
+    context.pending_advantage = Some(advantage_owed_for(fouler, spot, &context, 0.));
+    field.ball.current_owner = Some(fouler);
+    field.ball.throw_in_taker = Some(fouler);
+    field.ball.held_in_hands = true;
+    field.ball.position = Vector3::new(510., 1., 1.15);
+    FoulResolver::tick_advantage(&mut field, &mut context);
+    assert_eq!(
+        field.ball.awaiting_restart.unwrap().origin,
+        PassOriginRestart::DirectFreeKick
+    );
+    assert_eq!(field.ball.throw_in_taker, None);
+    assert!(!field.ball.held_in_hands);
+    assert_eq!(field.ball.check_invariants(), Ok(()));
+}
+
+#[test]
 fn a_second_foul_inside_the_window_still_books_the_first() {
     let (mut field, mut context) = kickoff();
     let first = away_outfielder(&field);

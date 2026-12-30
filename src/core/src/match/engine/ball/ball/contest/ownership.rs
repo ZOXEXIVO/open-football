@@ -11,8 +11,8 @@ use crate::r#match::engine::ball::ball::contest::interception::InterceptionConte
 use crate::r#match::engine::ball::ball::flight::motion::Carrier;
 use crate::r#match::engine::ball::ball::flight::roll::BallRoll;
 use crate::r#match::engine::ball::ball::{
-    AerialReach, AwaitedRestart, Ball, CONTROL_DISTANCE, LOOSE_CLAIM_DISTANCE, PlayerReach,
-    RestartQuiet,
+    AerialReach, AwaitedRestart, Ball, CONTROL_DISTANCE, KICKABLE_DISTANCE, LOOSE_CLAIM_DISTANCE,
+    PlayerReach, RestartQuiet,
 };
 use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::engine::officiating::restart_shape::RestartShape;
@@ -584,6 +584,20 @@ impl Ball {
         if self.awaiting_restart.is_some() {
             return;
         }
+        // An event can assign a runner before his first touch. If a
+        // rising ball has since gone over him, owner tracking must not
+        // cushion it when their horizontal positions coincide.
+        if self.position.z > AerialReach::VOLLEY
+            && !self.is_carried()
+            && let Some(id) = self.current_owner
+            && !players
+                .iter()
+                .any(|p| p.id == id && PlayerReach::under_ceiling(self, p))
+        {
+            self.previous_owner = self.current_owner.take();
+            self.ownership_duration = 0;
+            self.claim_cooldown = 0;
+        }
         // **Somebody other than the thrower has the ball**, and no touch
         // was recorded on the way — several of the grants below (the
         // notified claim, the deadlock resolver, the main claim scan)
@@ -628,6 +642,11 @@ impl Ball {
             }
         } else {
             self.check_ball_ownership(context, players, events);
+        }
+        // A loose shot can be collected once its flight window expires.
+        // The keeper must stop tracking that shot when possession is won.
+        if self.current_owner.is_some() {
+            self.cached_shot_target = None;
         }
     }
 
@@ -750,7 +769,7 @@ impl Ball {
             .clamp(0.0, 1.0);
         let reach = (self.position - receiver.position).xy().norm();
         let stretch01 = stretch01.max(
-            ((reach - LOOSE_CLAIM_DISTANCE) / (PlayerReach::STRETCH - LOOSE_CLAIM_DISTANCE))
+            ((reach - LOOSE_CLAIM_DISTANCE) / (KICKABLE_DISTANCE - LOOSE_CLAIM_DISTANCE))
                 .clamp(0.0, 1.0),
         );
         let difficulty = (speed01 * 0.40
@@ -1517,7 +1536,7 @@ impl Ball {
         let dx = prev_player.position.x - self.position.x;
         let dy = prev_player.position.y - self.position.y;
         let dist = (dx * dx + dy * dy).sqrt();
-        if !(dist < 2.0 && self.position.z <= 2.8) {
+        if dist >= 2.0 || !PlayerReach::can_touch(self, prev_player) {
             return;
         }
         // Check ball is moving toward passer (bounced back)
@@ -1942,11 +1961,7 @@ impl Ball {
 
         self.release_distant_owner(players);
 
-        // Ball is too high to be claimed by any player (flying over
-        // everyone's heads). The vertical reach belongs to the PLAYER, not
-        // to this scan: [`AerialReach::HIGHEST`] (3.1 m) is the
-        // whole-pitch early-out, and the per-man test inside the loop
-        // below is his own `ceiling(jumping)`, 2.5-3.1 m.
+        // Above even the highest jump we can skip the individual reach checks.
         if self.position.z > AerialReach::HIGHEST {
             return;
         }
@@ -2114,6 +2129,11 @@ impl Ball {
     /// started rather than where he is, so `previous_owner` was dropped on
     /// the first tick after almost every release.
     fn clear_distant_previous_owner(&mut self, players: &[MatchPlayer], threshold_squared: f32) {
+        // The shot can outlive its protected flight window. Its shooter
+        // must stay identifiable until the block, save or goal resolves.
+        if self.cached_shot_target.is_some() {
+            return;
+        }
         if let Some(previous_owner_id) = self.previous_owner {
             if let Some(owner) = players.iter().find(|p| p.id == previous_owner_id) {
                 let dx = owner.position.x - self.position.x;
@@ -2262,10 +2282,6 @@ impl Ball {
                 continue;
             }
 
-            // HIS ceiling, not a flat one. All three speed branches below
-            // asked the same height question against the same 3.5 m
-            // literal, so it factors out to one test — the only thing
-            // that changed is whose reach it is measured against.
             if !PlayerReach::under_ceiling(self, player) {
                 continue;
             }
@@ -2561,31 +2577,12 @@ impl Ball {
         // Also set in_flight to prevent ClaimBall events from tackling states
         self.flags.in_flight_state = cooldown as usize;
 
-        // A ball taken above standing reach is taken in the air.
-        //
-        // The height gate above has always allowed claims all the
-        // way to a jumping player's ceiling
-        // ([`PlayerReach::under_ceiling`]) while nothing anywhere
-        // made the player jump. So the commonest aerial moment in
-        // the match, a lofted ball dropping onto somebody's head,
-        // was resolved by a man standing still with the ball
-        // passing through his skull.
-        //
-        // WHO wins the ball is deliberately untouched here: the
-        // claim ranking is load-bearing for the possession model
-        // and changing its ceiling would move numbers this fix has
-        // no business moving. This adds the jump that the outcome
-        // already implies.
-        let leap = AerialReach::leap_for(self.position.z, player.skills.physical.jumping);
-        if leap > 0.0 {
-            events.add_player_event(PlayerEvent::Leap(player.id, leap));
-        }
         #[cfg(feature = "match-logs")]
         if self.position.z > AerialReach::VOLLEY {
             DefenderCensus::note_header(
                 HeaderRule::OwnershipClaim,
                 player,
-                leap > 0.0,
+                player.is_airborne(),
                 HeaderBooking::Possession,
             );
         }

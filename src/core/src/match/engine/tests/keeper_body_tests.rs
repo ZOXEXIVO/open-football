@@ -70,6 +70,22 @@ fn lone_keeper(field: &mut MatchField, at: Vector3<f32>) -> u32 {
 }
 
 #[test]
+fn a_set_keeper_cannot_save_a_shot_three_metres_away() {
+    let (mut field, _) = kickoff();
+    let id = lone_keeper(&mut field, Vector3::new(18.088, 271.334, 0.));
+    let keeper = field.get_player_mut(id).unwrap();
+    let from = Vector3::new(23.360, 248.821, 0.157);
+    let step = Vector3::new(-2.401, -0.404, -0.015);
+    assert!(!KeeperBody::reaches_shot(keeper, from, step));
+    keeper.position.y = 256.;
+    assert!(KeeperBody::reaches_shot(keeper, from, step));
+    let high = Vector3::new(from.x, from.y, 2.9);
+    assert!(!KeeperBody::reaches_shot(keeper, high, step));
+    keeper.height = 0.5;
+    assert!(KeeperBody::reaches_shot(keeper, high, step));
+}
+
+#[test]
 fn keeper_smother_needs_a_real_glove_body_or_runner_contact() {
     let (mut field, context) = kickoff();
     let id = lone_keeper(&mut field, Vector3::new(800., 272., 0.));

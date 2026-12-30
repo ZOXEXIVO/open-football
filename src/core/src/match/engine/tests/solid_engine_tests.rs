@@ -333,7 +333,7 @@ fn non_finite_ball_position_fails_invariant() {
 #[test]
 fn dead_ball_corner_with_leftover_shot_metadata_fails_invariant() {
     use crate::r#match::PlayerSide;
-    use crate::r#match::engine::ball::ball::{PassOriginRestart, ShotTarget};
+    use crate::r#match::engine::ball::ball::{PassOriginRestart, PhaseOrigin, ShotTarget};
 
     let mut ball = Ball::with_coord(840.0, 545.0);
     ball.previous_owner = Some(9);
@@ -356,6 +356,15 @@ fn dead_ball_corner_with_leftover_shot_metadata_fails_invariant() {
         ball.check_invariants(),
         Err("dead-ball restart with leftover cached_shot_target")
     ));
+
+    // The penalty tag alone never legitimises leftover shot metadata.
+    ball.pass_origin_restart = PassOriginRestart::Penalty;
+    ball.phase_origin = Some(PhaseOrigin::open(PassOriginRestart::Penalty, 1, 9, 100));
+    ball.last_shot_shooter_id = Some(9);
+    ball.last_shot_struck_tick = 99;
+    assert!(ball.check_invariants().is_err());
+    ball.last_shot_struck_tick = 101;
+    assert_eq!(ball.check_invariants(), Ok(()));
 }
 
 #[test]

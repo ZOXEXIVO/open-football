@@ -120,17 +120,9 @@ pub const LOOSE_CLAIM_DISTANCE: f32 = 5.0;
 /// is treated as impossible and dropped (1.9 m). See [`CONTROL_DISTANCE`].
 pub const MAX_OWNER_TRACK_DISTANCE: f32 = 15.0;
 
-/// How close the ball has to be for a player to kick it (1.9 m — within
-/// reach at a stretch, which is what makes a first-time pass legal).
-///
-/// `PlayerEvent::PassTo` had no such check: any player in a passing state
-/// rewrote the ball's velocity from anywhere on the pitch, whether or not
-/// they had the ball. 59% of all passes were emitted on top of a pass
-/// that was still in the air, which is why the engine recorded ~1150
-/// passes a team against a real ~500 — the surplus was players kicking a
-/// ball that was 40 m away, and each one destroyed the pass already in
-/// flight.
-pub const KICKABLE_DISTANCE: f32 = MAX_OWNER_TRACK_DISTANCE;
+/// A planted foot reaches 80 cm. Stepping into the ball adds up to
+/// 15 cm, the same stretch available to a receiver or a blocker.
+pub const KICKABLE_DISTANCE: f32 = LOOSE_CLAIM_DISTANCE + 2.6;
 
 /// How long a pass stays assist-eligible, in ticks (100 ticks ≈ 1 s).
 ///
@@ -1901,15 +1893,23 @@ impl Ball {
         {
             return Err("ball velocity has non-finite coordinate");
         }
-        // Dead-ball restart cleanliness — any restart origin must drop
-        // open-play metadata.
+        // The keeper reads the penalty tag on the travelling kick. Only
+        // the shot by this penalty's taker can belong to that live phase.
+        let live_penalty = self.pass_origin_restart == PassOriginRestart::Penalty
+            && self.awaiting_restart.is_none()
+            && self.phase_origin.is_some_and(|phase| {
+                phase.restart == PassOriginRestart::Penalty
+                    && self.last_shot_shooter_id == Some(phase.taker_id)
+                    && self.last_shot_struck_tick >= phase.opened_tick
+            });
         if matches!(
             self.pass_origin_restart,
             PassOriginRestart::Corner
                 | PassOriginRestart::GoalKick
                 | PassOriginRestart::ThrowIn
                 | PassOriginRestart::Penalty
-        ) {
+        ) && !live_penalty
+        {
             if self.cached_shot_target.is_some() {
                 return Err("dead-ball restart with leftover cached_shot_target");
             }

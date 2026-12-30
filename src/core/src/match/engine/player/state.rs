@@ -575,7 +575,6 @@ impl PlayerMatchState {
         events: &mut EventCollection,
     ) {
         let player_position_group = player.tactical_position.current_position.position_group();
-        #[cfg(feature = "match-logs")]
         let state_before_overrides = player.state;
         #[cfg(feature = "match-logs")]
         let could_challenge = player.can_attempt_tackle();
@@ -630,6 +629,11 @@ impl PlayerMatchState {
             player.in_state_time += 1;
         }
 
+        // Yielding a loose-ball chase can put the player straight into
+        // Heading inside the handler, bypassing apply_state altogether.
+        if player.state != state_before_overrides {
+            Self::leap_on_entry(player, tick_context.positions.ball.position.z);
+        }
         Self::apply_split_step(player, player_position_group, context, tick_context);
 
         if state_change_result.velocity.is_some() || player.keeper_motion.is_some() {
@@ -957,7 +961,11 @@ impl PlayerMatchState {
             }
             player.keeper_motion = Some(motion);
         }
-        let aerial_height = tick_context.positions.ball.position.z;
+        Self::note_keeper_entry(player, state);
+    }
+
+    fn leap_on_entry(player: &mut MatchPlayer, aerial_height: f32) {
+        let state = player.state;
         let apex = Self::leap_apex(player, state, aerial_height);
         #[cfg(feature = "match-logs")]
         if matches!(
@@ -968,7 +976,6 @@ impl PlayerMatchState {
         ) {
             FlightDiag::note_header(apex.is_some());
         }
-        Self::note_keeper_entry(player, state);
         if let Some(apex) = apex {
             player.leap(apex);
         }

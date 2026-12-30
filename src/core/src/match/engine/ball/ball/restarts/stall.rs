@@ -2,12 +2,14 @@
 //! ping-pongs in a small region (each ownership flip resets the
 //! owned/unowned counters but the ball physically goes nowhere). The
 //! anchor advances naturally during normal play; only a genuinely
-//! stuck region trips the safety net and force-kicks the ball clear.
+//! stuck region asks the carrier to clear or calls a runner to a loose ball.
 
 #[cfg(feature = "match-logs")]
 use self::dead_ball_diag::DeadBallDiag;
-use crate::r#match::engine::ball::ball::Ball;
-use crate::r#match::{MatchPlayer, PlayerSide};
+use crate::r#match::MatchPlayer;
+use crate::r#match::engine::ball::ball::{Ball, PlayerReach};
+use crate::r#match::events::EventCollection;
+use crate::r#match::player::events::PlayerEvent;
 use nalgebra::Vector3;
 
 /// Who the ball dies on.
@@ -15,9 +17,8 @@ use nalgebra::Vector3;
 /// A stalled ball is nearly always a state machine with no way to act on
 /// possession: the player owns the ball, his state has no `has_ball`
 /// exit (or returns "stay put"), his `velocity()` is zero, and the same
-/// evaluation runs again next tick. It is a fixed point, and the only
-/// thing that ends it is `detect_position_stall` force-kicking the ball
-/// clear — 1000 ticks later.
+/// evaluation runs again next tick. After 1000 full ticks a carrier in
+/// reach is asked to play a clearance.
 ///
 /// Three of those were found by hand off a replay dump, which does not
 /// scale: by the time the obvious ones are fixed the rest are too rare to
@@ -26,9 +27,7 @@ use nalgebra::Vector3;
 /// a 200-match table instead of a needle in a replay.
 ///
 /// TICKS ARE FULL TICKS (~20 ms) — `detect_position_stall` runs from
-/// `Ball::update` only, never `update_light`. That is also why the
-/// safety net fires at ~19.5 s rather than the 10 s its own constant
-/// comment claims.
+/// `Ball::update` only, never `update_light`.
 #[cfg(feature = "match-logs")]
 pub mod dead_ball_diag {
     use std::array::from_fn;
@@ -571,11 +570,15 @@ impl Ball {
     /// owned/unowned counters) but the ball physically stays put.
     /// The anchor resets whenever the ball travels outside the radius,
     /// so normal play keeps advancing the anchor every few ticks.
-    pub(crate) fn detect_position_stall(&mut self, players: &[MatchPlayer]) {
+    pub(crate) fn detect_position_stall(
+        &mut self,
+        players: &[MatchPlayer],
+        events: &mut EventCollection,
+    ) {
         // Raised thresholds so normal possession play doesn't trigger.
         // A team can legitimately keep the ball in a 15-unit zone for
         // 8-10 seconds during sideline passing or defensive possession;
-        // 1000 ticks = 10 sec is the floor for "genuinely stuck".
+        // 1000 full ticks are 20 seconds of play.
         const STALL_RADIUS: f32 = 15.0;
         const STALL_RADIUS_SQ: f32 = STALL_RADIUS * STALL_RADIUS;
         const STALL_TICKS: u32 = 1000;
@@ -599,7 +602,7 @@ impl Ball {
         self.note_position_stall_census(players);
 
         if self.stall_anchor_tick == STALL_TICKS {
-            self.break_position_stall(players);
+            self.break_position_stall(players, events);
         }
     }
 
@@ -676,8 +679,8 @@ impl Ball {
         dead_ball_diag::LONGEST_STUCK.fetch_max(self.stall_anchor_tick as u64, Ordering::Relaxed);
     }
 
-    /// Force-kick a genuinely stuck ball out of its zone.
-    fn break_position_stall(&mut self, players: &[MatchPlayer]) {
+    /// Ask for an action through the same contact checks as normal play.
+    fn break_position_stall(&mut self, players: &[MatchPlayer], events: &mut EventCollection) {
         #[cfg(feature = "match-logs")]
         {
             const STALL_RADIUS: f32 = 15.0;
@@ -703,51 +706,36 @@ impl Ball {
                 self.velocity.y,
             );
         }
-        // Force-kick out of the zone. Previous attempts with a
-        // small push got immediately re-claimed by the same player
-        // in `process_ownership` the SAME tick — ball never
-        // escaped the 12-unit radius. Solution: kick harder AND
-        // set `in_flight_state` so normal ownership checks are
-        // suppressed long enough for the ball to actually leave.
-        let owner_side = self
-            .current_owner
-            .and_then(|id| players.iter().find(|p| p.id == id))
-            .and_then(|p| p.side);
-        // Both components were pre-metric. 7.0 u/tick is 87 m/s —
-        // faster than any ball in the history of football — and a
-        // `z` of 1.5 is 150 m/s straight up, an apex of 1.1 km. A
-        // stall-breaker firing on a ball nobody had touched is
-        // exactly the "the ball suddenly shot off for no reason"
-        // case: there is no player action behind it to explain it.
-        //
-        // It still has to be a decisive kick — the whole point is to
-        // clear the stall radius before the same player re-claims —
-        // so it is a firm 30 m outlet, solved from its apex like
-        // every other kick.
-        let push_x: f32 = match owner_side {
-            Some(PlayerSide::Left) => 1.0,
-            Some(PlayerSide::Right) => -1.0,
-            _ => 1.0,
-        };
-        const STALL_KICK_APEX_M: f32 = 8.0;
-        const STALL_KICK_RANGE_U: f32 = 240.0; // 30 m
-        let vz = Ball::launch_speed_for_apex(STALL_KICK_APEX_M);
-        let speed = STALL_KICK_RANGE_U / Ball::hang_ticks(vz).max(1.0);
-        self.velocity = Vector3::new(push_x * speed, 0.0, vz);
-        self.previous_owner = self.current_owner;
-        self.current_owner = None;
-        self.ownership_duration = 0;
-        self.claim_cooldown = 0;
-        // 40 ticks of protected flight — matches a short pass,
-        // long enough for the ball to clear the stall radius.
-        self.flags.in_flight_state = 40;
-        self.pass_target_player_id = None;
         self.owned_stuck_ticks = 0;
         self.owned_stuck_logged = false;
         self.stall_anchor_tick = 0;
-        // Teleport anchor so post-release ball travel advances
-        // the anchor naturally instead of re-triggering.
         self.stall_anchor_pos = self.position;
+        // A restart has its own taker and delivery. A throw-in can't turn
+        // into a kick simply because the thrower waited.
+        if self.restart_in_progress().is_some() {
+            return;
+        }
+        let owner = self
+            .current_owner
+            .and_then(|id| players.iter().find(|p| p.id == id));
+        if let Some(player) = owner
+            && PlayerReach::can_strike(self, player, false)
+            && let Some(side) = player.side
+        {
+            let vz = Ball::launch_speed_for_apex(8.0);
+            let speed = 240.0 / Ball::hang_ticks(vz).max(1.0);
+            let outlet = Vector3::new(side.forward_dir_x() * speed, 0.0, vz);
+            events.add_player_event(PlayerEvent::ClearBall(player.id, outlet));
+        } else if !self.is_carried() && self.at_rest() {
+            // A runner can be assigned possession before his first touch.
+            // Reopen the chase if he never got there.
+            self.previous_owner = self.current_owner.take().or(self.previous_owner);
+            self.claim_cooldown = 0;
+            self.ownership_duration = 0;
+            self.flags.in_flight_state = 0;
+            self.take_ball_notified_players = self.notify_nearest_player(players, events);
+            self.notification_timeout = 0;
+        }
     }
 
     /// Only the stall-resolution log (match-logs builds) consumes the

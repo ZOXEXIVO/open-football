@@ -37,8 +37,8 @@ use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::{
     Ball, GameTickContext, MatchContext, MatchField, MatchPlayer, MatchPlayerCollection,
-    MatchPlayerLite, PassOriginRestart, PlayerSide, ResultMatchPositionData, StateChangeResult,
-    StateProcessingContext, StateProcessingHandler, StateProcessor,
+    MatchPlayerLite, PassOriginRestart, PlayerSide, ResultMatchPositionData, ShotTarget,
+    StateChangeResult, StateProcessingContext, StateProcessingHandler, StateProcessor,
 };
 use nalgebra::Vector3;
 use std::cell::Cell;
@@ -688,6 +688,72 @@ fn fly_untouched(
     None
 }
 
+#[test]
+fn an_aerial_touch_waits_for_the_actual_jump() {
+    let (mut field, _) = flight(1.0, 76, |p| {
+        if p.id == RECEIVER {
+            p.position = Vector3::new(296.0, 272.0, 0.0);
+            p.skills.physical.jumping = 20.0;
+        }
+    });
+    field.ball.position.z = 2.63;
+    for (lift, reached) in [(0.0, false), (0.6, false), (0.75, true)] {
+        field.get_player_mut(RECEIVER).unwrap().height = lift;
+        let player = field.get_player(RECEIVER).unwrap();
+        let ball = &field.ball;
+        assert!(PlayerReach::can_contest_aerial(ball, player));
+        assert_eq!(PlayerReach::can_receive(ball, player), reached);
+        assert_eq!(PlayerReach::can_possess(ball, player), reached);
+        assert_eq!(PlayerReach::can_strike(ball, player, true), reached);
+        assert!(!PlayerReach::can_strike(ball, player, false));
+    }
+}
+
+#[test]
+fn a_free_kick_flies_over_a_receiver_who_never_jumped() {
+    // CSKA Moscow v Akron, 45:38. The ball passes within a stride
+    // of Dudu just after the apex, still 2.63 m above the pitch.
+    for (target, flight_ticks, owner) in [
+        (Some(RECEIVER), 50, None),
+        (Some(RECEIVER), 0, None),
+        (None, 0, None),
+        (None, 30, Some(RECEIVER)),
+    ] {
+        let (mut field, mut context) = flight(1.0, 76, |p| {
+            if p.id == RECEIVER {
+                p.position = Vector3::new(49.5, 294.7, 0.0);
+                p.velocity = Vector3::new(-0.3, 0.03, 0.0);
+                p.skills.physical.jumping = 20.0;
+            }
+        });
+        context.rng = MatchRng::from_seed(1);
+        let ball = &mut field.ball;
+        ball.current_owner = owner;
+        ball.pass_target_player_id = target;
+        ball.flags.in_flight_state = flight_ticks;
+        ball.position = Vector3::new(54.8, 296.1, 2.63);
+        ball.velocity = Vector3::new(-1.76, 0.34, -0.003);
+        let mut free = Ball::with_coord(840.0, 545.0);
+        free.position = ball.position;
+        free.velocity = ball.velocity;
+        let mut events = EventCollection::new();
+        for _ in 0..9 {
+            free.update_velocity();
+            free.apply_movement();
+            ball.update_light(&mut context, &field.players, &mut events);
+            assert_eq!(ball.current_owner, None);
+            assert_eq!(ball.last_touch_player_id, None);
+            assert_eq!(ball.velocity, free.velocity);
+            assert_eq!(ball.position, free.position);
+            for player in &mut field.players {
+                player.position += player.velocity;
+            }
+            context.increment_time();
+        }
+        assert!(!events.has_events());
+    }
+}
+
 /// **A pass through his feet is untouched until it reaches him.** Nothing
 /// steers a delivery because its man is near: it keeps its own pace and
 /// line until it is within a stride of him, and on that tick it is his,
@@ -1001,6 +1067,63 @@ fn a_man_already_rolled_is_not_rolled_again() {
         field.ball.current_tick_cached += 1;
     }
     assert_ne!(field.ball.last_touch_player_id, Some(DEFENDER));
+}
+
+#[test]
+fn a_committed_block_still_has_to_reach_the_ball() {
+    // 26:25.48 (shot) and 93:24.17 (pass). The defender is beside
+    // the line, but the ball has gone past without reaching his boot.
+    for shot in [true, false] {
+        let (mut field, context) = flight(1.0, 30, |p| {
+            if p.id == DEFENDER {
+                p.position = if shot {
+                    Vector3::new(60.3, 327.1, 0.0)
+                } else {
+                    Vector3::new(205.5, 416.4, 0.0)
+                };
+            }
+        });
+        let ball = &mut field.ball;
+        let mut events = EventCollection::new();
+        if shot {
+            ball.position = Vector3::new(56.2, 320.0, 0.37);
+            ball.velocity = Vector3::new(-1.87, 0.60, 0.04);
+            ball.pass_target_player_id = None;
+            let from = Vector3::new(71.1, 314.9, 0.0);
+            ball.cached_shot_target = Some(ShotTarget {
+                goal_line_y: 338.0,
+                goal_line_z: 1.0,
+                defending_side: PlayerSide::Left,
+                save_rolled: false,
+                block_rolled: true,
+                blocked_by: Some((DEFENDER, 0.0)),
+                deflected: false,
+                shooter_threat: 0.5,
+                struck_from: from,
+                seen_from: from,
+            });
+        } else {
+            ball.position = Vector3::new(213.0, 412.1, 0.0);
+            ball.velocity = Vector3::new(0.4, 0.6, 0.0);
+            ball.pass_blocked_by = Some(PassBlockCommit {
+                blocker_id: DEFENDER,
+                outcome_roll: 0.99,
+                reaction: 0.0,
+            });
+        }
+        let incoming = ball.velocity;
+        ball.try_block_shot(&context, &field.players, &mut events);
+        ball.try_block_pass(&context, &field.players, &mut events);
+        assert_eq!(ball.velocity, incoming);
+        assert_eq!(ball.last_touch_player_id, None);
+        assert_eq!(ball.current_owner, None);
+        assert!(ball.pass_blocked_by.is_none());
+        assert_eq!(ball.cached_shot_target.is_some(), shot);
+        assert!(
+            ball.cached_shot_target
+                .is_none_or(|s| s.blocked_by.is_none())
+        );
+    }
 }
 
 /// A ball at 1.9 m level with the man who won the roll: chest-high to a

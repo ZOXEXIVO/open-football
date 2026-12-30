@@ -14,6 +14,8 @@ use crate::r#match::engine::engine::*;
 use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::result::{DeadTime, PeriodKind, PlayingTime};
 use crate::r#match::engine::teamplay::standard::MatchStandard;
+#[cfg(all(test, not(feature = "match-stub")))]
+use crate::r#match::engine::tests::match_integrity::Monitor;
 use crate::r#match::engine::touchline::SubstitutionBreak;
 
 /// Stable-play interval between team tactical refreshes.
@@ -404,6 +406,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             // the last pre-goal frame for a minute, which is why the ball
             // appeared to stop dead on the goal line.
             if Self::run_dead_time(field, context, match_data, &mut state) {
+                #[cfg(all(test, not(feature = "match-stub")))]
+                Monitor::dead(field, context);
                 continue;
             }
 
@@ -425,7 +429,11 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
             Self::run_coach_evaluation(field, context, &mut state);
             Self::run_tactical_refresh(field, context, &mut state);
+            #[cfg(all(test, not(feature = "match-stub")))]
+            Monitor::before_ball(field, context);
             Self::run_live_tick(field, context, match_data, &mut state);
+            #[cfg(all(test, not(feature = "match-stub")))]
+            Monitor::after_events(field, context);
             if field.ball.awaiting_restart.is_none() {
                 context.substitution_windows.restart();
             }

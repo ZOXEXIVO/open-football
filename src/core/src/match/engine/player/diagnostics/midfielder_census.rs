@@ -1362,7 +1362,7 @@ impl MidfielderCensus {
                         .filter(|p| {
                             !p.off_pitch && !p.tactical_position.current_position.is_goalkeeper()
                         })
-                        .filter(|p| PlayerReach::can_strike(ball, p, true))
+                        .filter(|p| PlayerReach::can_contest_aerial(ball, p))
                     {
                         let i = usize::from(Some(p.team_id) != track.team);
                         track.reach[i] = (track.reach[i] + 1).min(2);

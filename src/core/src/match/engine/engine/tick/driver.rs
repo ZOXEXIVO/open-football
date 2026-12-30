@@ -20,6 +20,8 @@ use crate::r#match::engine::engine::diagnostics::teleport_probe::TeleportProbe;
 use crate::r#match::engine::engine::*;
 use crate::r#match::engine::goal::GoalSequence;
 use crate::r#match::engine::player::events::players::FoulResolver;
+#[cfg(all(test, not(feature = "match-stub")))]
+use crate::r#match::engine::tests::match_integrity::Monitor;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::motion_diag;
 #[cfg(feature = "match-logs")]
@@ -68,6 +70,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let mut relocation = TeleportProbe::open(field);
 
         field.ball.update_light(context, &field.players, events);
+        #[cfg(all(test, not(feature = "match-stub")))]
+        Monitor::after_ball(field, context);
         #[cfg(feature = "match-logs")]
         relocation.ball_update(field, tc::STAGE_L_BALL_UPDATE);
         Self::apply_pending_set_piece_teleport(field);
@@ -288,6 +292,8 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
 
         let timer = MatchProfiler::start(MatchPhase::Ball);
         Self::play_ball(field, context, tick_ctx, events);
+        #[cfg(all(test, not(feature = "match-stub")))]
+        Monitor::after_ball(field, context);
         #[cfg(feature = "match-logs")]
         relocation.ball_update(field, tc::STAGE_BALL_UPDATE);
         Self::apply_pending_set_piece_teleport(field);

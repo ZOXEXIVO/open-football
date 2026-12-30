@@ -57,6 +57,8 @@ mod live_anchor_tests;
 mod loose_ball_chase_tests;
 mod marker_read_tests;
 mod match_clock_tests;
+#[cfg(not(feature = "match-stub"))]
+pub(super) mod match_integrity;
 mod match_realism_tests;
 mod midfielder_census_tests;
 mod midfielder_law_tests;

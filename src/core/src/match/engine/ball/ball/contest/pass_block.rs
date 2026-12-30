@@ -621,7 +621,8 @@ impl Ball {
             BlockContact::AtTheBody => {
                 self.resolve_pass_block(commit, context, players, events, false)
             }
-            _ => self.pass_blocked_by = Some(commit),
+            BlockContact::Coming => self.pass_blocked_by = Some(commit),
+            BlockContact::Missed => {}
         }
     }
 

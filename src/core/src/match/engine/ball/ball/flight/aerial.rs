@@ -391,8 +391,8 @@ impl Ball {
         self.apply_aerial_outcome(delivery, winner, events);
     }
 
-    /// Has the delivery run out of time, or lost its winner to the bench or
-    /// a red card? Either way it is nobody's award any more.
+    /// A delivery expires when time runs out, the winner leaves the
+    /// field, or a player has already controlled the ball.
     fn aerial_delivery_expired(
         &mut self,
         delivery: AerialDelivery,
@@ -410,10 +410,11 @@ impl Ball {
             self.flags.in_flight_state = 0;
             return true;
         }
-        if players.iter().all(|p| p.id != delivery.winner_id) {
+        if self.is_carried() || players.iter().all(|p| p.id != delivery.winner_id) {
             self.aerial_challengers = None;
             self.aerial_delivery = None;
             self.aerial_contest_winner = None;
+            self.pending_aerial_strike = None;
             #[cfg(feature = "match-logs")]
             TeleportCensus::note_delivery_lost();
             return true;

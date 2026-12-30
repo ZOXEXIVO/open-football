@@ -24,32 +24,9 @@
 //! (`Soundtrack::OVERHEAD`), so the picture was already refusing balls
 //! the engine was granting.
 //!
-//! # The rule
-//!
-//! Height is a property of the PLAYER, not of the engine — see
-//! [`AerialReach`], which prices it. So there is one predicate here and
-//! it takes the man:
-//!
-//! * [`PlayerReach::can_possess`] — may he be GIVEN the ball: within
-//!   [`MAX_OWNER_TRACK_DISTANCE`] across the grass and under his own
-//!   jumping ceiling.
-//! * [`PlayerReach::under_ceiling`] — the height half on its own, for
-//!   the grants whose horizontal reach is a separate, calibrated
-//!   question (`secure_ball_for`: a tackle writes the ball to the
-//!   tackler's feet rather than refusing, and the tackle rate is a
-//!   calibrated number).
-//! * [`PlayerReach::can_strike`] — may he KICK it: within
-//!   [`KICKABLE_DISTANCE`] and no higher than what he is striking it
-//!   with. A boot reaches [`AerialReach::VOLLEY`]; a state that has
-//!   declared itself aerial — the heading states, the winner of a
-//!   decided aerial contest, a goalkeeper's punch — reaches his full
-//!   jumping ceiling.
-//! * [`PlayerReach::can_head`] — may he HEAD it: above the boot, under
-//!   his ceiling, and within [`PlayerReach::HEAD_REACH`] across the grass,
-//!   which is shorter than a boot's reach.
-//!
-//! Nothing here rolls a die or moves anything. It answers one question
-//! for every caller, so the answer cannot drift.
+//! The contest can anticipate a jump. A touch requires the player's
+//! actual lift when the ball arrives. The keeper's hands have their own
+//! reach in the handling and save models.
 
 use crate::r#match::MatchPlayer;
 use crate::r#match::engine::ball::ball::frame::GoalFrame;
@@ -80,10 +57,6 @@ pub enum BlockContact {
 pub struct PlayerReach;
 
 impl PlayerReach {
-    // A planted foot reaches 80 cm. A step into the pass adds up to
-    // 15 cm, at the cost of a difficult first touch.
-    pub(super) const STRETCH: f32 = LOOSE_CLAIM_DISTANCE + 2.6;
-
     /// An expecting receiver can extend a boot for a low pass slipping
     /// past him. Wait until the closest approach so a straight pass to
     /// feet still travels the whole way and opponents can contest it.
@@ -101,8 +74,8 @@ impl PlayerReach {
         let offset = (ball.position - player.position).xy();
         let step = (ball.velocity - player.velocity).xy();
         let closing = player.velocity.xy().dot(&offset);
-        let stride = (closing / (Self::STRETCH * 0.12)).clamp(0.0, 1.0);
-        let reach = Self::STRETCH - 1.2 * (1.0 - stride);
+        let stride = (closing / (KICKABLE_DISTANCE * 0.12)).clamp(0.0, 1.0);
+        let reach = KICKABLE_DISTANCE - 1.2 * (1.0 - stride);
         offset.norm_squared() <= reach.powi(2)
             && step.norm_squared() > 0.01
             && 2.0 * offset.dot(&step).abs() <= step.norm_squared()
@@ -111,42 +84,42 @@ impl PlayerReach {
     /// How far across the grass a head reaches: 0.75 m, for every role.
     pub const HEAD_REACH: f32 = 6.0;
 
-    /// The highest ball this player can play at all, in metres — a
-    /// standing reach for a poor leaper, the top of a jump for a good
-    /// one. See [`AerialReach::ceiling`].
+    /// Maximum height at the peak of this player's jump, in metres.
     #[inline]
     pub fn ceiling(player: &MatchPlayer) -> f32 {
         AerialReach::ceiling(player.skills.physical.jumping)
     }
 
-    /// The highest ball this player can STRIKE, in metres.
-    ///
-    /// A boot stops at [`AerialReach::VOLLEY`]. Above it the contact has
-    /// to be a header or a punch, and both of those are states — so a
-    /// player whose state has committed to an aerial strike is measured
-    /// against his jumping ceiling instead, exactly as a grant is.
+    /// A duel can be awarded while there is still time to close and jump.
+    /// The winner must separately meet the ball to change its flight.
+    #[inline]
+    pub fn can_contest_aerial(ball: &Ball, player: &MatchPlayer) -> bool {
+        player.can_play_ball()
+            && ball.position.z <= Self::ceiling(player)
+            && Self::within(ball.position, player.position, MAX_OWNER_TRACK_DISTANCE)
+    }
+
+    /// The bottom of the ball must reach the top of the player at this
+    /// instant, even if his jumping ability would let him go higher.
+    #[inline]
+    fn contact_ceiling(player: &MatchPlayer) -> f32 {
+        Self::ceiling(player).min(AerialReach::HEAD + player.height + GoalFrame::BALL_RADIUS)
+    }
+
+    /// The highest ball this player can strike now, in metres.
     #[inline]
     pub fn strike_ceiling(player: &MatchPlayer, aerial: bool) -> f32 {
         if aerial {
-            Self::ceiling(player)
+            Self::contact_ceiling(player)
         } else {
             AerialReach::VOLLEY
         }
     }
 
-    /// Height alone: is the ball inside this player's vertical reach?
-    ///
-    /// Split out from [`Self::can_possess`] because the two axes have
-    /// different histories. The horizontal cap exists to stop a grant
-    /// stranding the ball ([`Ball::within_possession_reach`]) and
-    /// `secure_ball_for` is deliberately exempt from it — it writes the
-    /// ball to the winner's feet instead, and refusing there would move
-    /// the calibrated tackle and interception rates. The VERTICAL cap is
-    /// not negotiable on any path: nobody wins a tackle on a ball six
-    /// metres over his head.
+    /// Vertical reach for claims with their own horizontal limits.
     #[inline]
     pub fn under_ceiling(ball: &Ball, player: &MatchPlayer) -> bool {
-        ball.position.z <= Self::ceiling(player)
+        ball.position.z <= Self::contact_ceiling(player)
     }
 
     /// May this player be handed the ball right now — across the grass
@@ -157,15 +130,22 @@ impl PlayerReach {
             && Self::within(ball.position, player.position, MAX_OWNER_TRACK_DISTANCE)
     }
 
-    /// **Can his foot meet the ball right now?** — the touch that takes a
-    /// ball under control. One stride across the grass, the reach a loose
-    /// ball is claimed at, and up to the highest ball he can play in the
-    /// air, which is where a chest or a head brings one down.
+    /// A controlled touch within a stride, including a chest control.
     #[inline]
     pub fn can_touch(ball: &Ball, player: &MatchPlayer) -> bool {
         player.can_play_ball()
-            && ball.position.z <= Self::strike_ceiling(player, true)
+            && Self::under_ceiling(ball, player)
             && Self::within(ball.position, player.position, LOOSE_CLAIM_DISTANCE)
+    }
+
+    /// A stretched boot can meet a low ball. Above volley height the
+    /// shorter horizontal reach of the head applies to every contact.
+    #[inline]
+    pub fn can_reach_now(position: Vector3<f32>, player: &MatchPlayer) -> bool {
+        if position.z > AerialReach::VOLLEY {
+            return Self::can_head_now(position, player);
+        }
+        player.can_play_ball() && Self::within(position, player.position, KICKABLE_DISTANCE)
     }
 
     /// May this player KICK the ball right now?
@@ -184,9 +164,7 @@ impl PlayerReach {
     /// off the tick's snapshot.
     #[inline]
     pub fn can_strike_at(position: Vector3<f32>, player: &MatchPlayer, aerial: bool) -> bool {
-        player.can_play_ball()
-            && position.z <= Self::strike_ceiling(player, aerial)
-            && Self::within(position, player.position, KICKABLE_DISTANCE)
+        (aerial || position.z <= AerialReach::VOLLEY) && Self::can_reach_now(position, player)
     }
 
     /// **Could he contest this header?** Above the highest ball a
@@ -205,8 +183,7 @@ impl PlayerReach {
     /// ball must have reached his head at this point in his actual leap.
     #[inline]
     pub fn can_head_now(position: Vector3<f32>, player: &MatchPlayer) -> bool {
-        Self::can_head(position, player)
-            && position.z <= AerialReach::HEAD + player.height + GoalFrame::BALL_RADIUS
+        Self::can_head(position, player) && position.z <= Self::contact_ceiling(player)
     }
 
     /// **May he get a body to this ball, right now?** — the block
@@ -267,7 +244,10 @@ impl PlayerReach {
         if along > 0.0 {
             return BlockContact::Coming;
         }
-        if dx * dx + dy * dy > reach * reach || ball.position.z > ceiling {
+        if ball.position.z > ceiling
+            || dx * dx + dy * dy > reach * reach
+            || !Self::can_reach_now(ball.position, player)
+        {
             BlockContact::Missed
         } else {
             BlockContact::AtTheBody

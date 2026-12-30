@@ -106,7 +106,7 @@ impl Ball {
             .iter()
             .filter(|p| p.team_id != receiver.team_id && !p.off_pitch)
             .filter(|p| !p.tactical_position.current_position.is_goalkeeper())
-            .filter(|p| PlayerReach::can_strike(self, p, true))
+            .filter(|p| PlayerReach::can_contest_aerial(self, p))
             .min_by(|a, b| {
                 let gap = |p: &MatchPlayer| (p.position - self.position).xy().norm();
                 gap(a).total_cmp(&gap(b))
@@ -124,7 +124,7 @@ impl Ball {
         let minute = sc::minute_from_ticks(self.current_tick_cached);
         let theirs = sc::aerial_outfield_defender(challenger, minute)
             * AerialReach::reach_difficulty(self.position.z, challenger.skills.physical.jumping);
-        let ours = if PlayerReach::can_strike(self, receiver, true) {
+        let ours = if PlayerReach::can_contest_aerial(self, receiver) {
             self.aerial_challengers = Some([receiver.id, challenger.id]);
             sc::aerial_outfield_attacker(receiver, minute)
                 * AerialReach::reach_difficulty(self.position.z, receiver.skills.physical.jumping)
@@ -148,7 +148,9 @@ impl Ball {
 
         // A man who plays his own header goes up for it in his heading
         // state, and the ball is played off his head once he is there.
-        if challenger.plays_his_own_header() {
+        if challenger.plays_his_own_header()
+            || !PlayerReach::can_head_now(self.position, challenger)
+        {
             self.aerial_delivery = Some(AerialDelivery {
                 winner_id: challenger.id,
                 target: self.position,
@@ -204,7 +206,7 @@ impl Ball {
                 .iter()
                 .filter(|p| (p.team_id == played_by) != theirs && !p.off_pitch)
                 .filter(|p| !p.tactical_position.current_position.is_goalkeeper())
-                .filter(|p| PlayerReach::can_strike(self, p, true))
+                .filter(|p| PlayerReach::can_contest_aerial(self, p))
                 .min_by(|a, b| {
                     let gap = |p: &MatchPlayer| (p.position - self.position).xy().norm();
                     gap(a).total_cmp(&gap(b))

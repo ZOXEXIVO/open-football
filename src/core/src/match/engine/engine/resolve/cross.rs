@@ -340,7 +340,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         let Some(setup) = Self::cross_contest_setup(field, context) else {
             return;
         };
-        let contestants = Self::cross_contestants(field, &setup);
+        let contestants = Self::cross_contestants(field, context, &setup);
 
         // Nobody can get to it yet. A whipped ball drops through head height
         // well short of where it is going, and settling the contest there
@@ -509,7 +509,11 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
     /// One skill-weighted pass over the field: the best attacking header,
     /// the best defending header, and the keeper with the width of his
     /// area.
-    fn cross_contestants(field: &MatchField, setup: &CrossSetup) -> CrossContestants {
+    fn cross_contestants(
+        field: &MatchField,
+        context: &MatchContext,
+        setup: &CrossSetup,
+    ) -> CrossContestants {
         // Allow one further head's reach for a step towards the drop.
         // Contact itself is still checked against the actual head position.
         const CONTEST_RADIUS: f32 = PlayerReach::HEAD_REACH * 2.0;
@@ -573,9 +577,12 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                 // home takes what drops near him — a keeper on his line
                 // does not command a ball at the back post.
                 let coming = p.claim_intent.is_some();
+                // A keeper who stayed home slows the cross immediately
+                // if he wins. Only enter him when his hands can meet it.
                 if !coming
                     && !MatchContext::cross_clear_flat()
-                    && !KeeperAerialClaim::contest_reach(p, setup.ball_pos)
+                    && (!KeeperAerialClaim::within_reach(p, setup.ball_pos)
+                        || !field.ball.legal_keeper_contact(p, context))
                 {
                     continue;
                 }

@@ -974,14 +974,8 @@ pub enum PlayerEvent {
     MovePlayer(u32, Vector3<f32>),
     /// `(player_id, apex_metres)` — take this player off the ground.
     ///
-    /// A leap is normally requested by the state machine on the tick a
-    /// player commits to an aerial action (see
-    /// `PlayerMatchState::leap_apex`). The ball's own passes decide some
-    /// aerial contests themselves — an interception plucked out of the
-    /// air is the clearest — and they hold the players immutably, so they
-    /// ask for the jump instead of performing it. Without this a defender
-    /// took balls at head height standing perfectly still, which is the
-    /// single most visible wrong thing in the 3D replay.
+    /// Starts a jump. Contact is checked against the player's lift
+    /// when the ball arrives.
     Leap(u32, f32),
     StayInGoal(u32),
     MoveBall(u32, Vector3<f32>),
@@ -2247,9 +2241,8 @@ impl PlayerEventDispatcher {
 
     /// **The one reach guard every strike goes through.**
     ///
-    /// XY within `KICKABLE_DISTANCE`, and the ball no higher than what he
-    /// is striking it with: a boot reaches [`AerialReach::VOLLEY`]; a
-    /// state that has declared itself aerial reaches his jumping ceiling.
+    /// A boot reaches [`AerialReach::VOLLEY`]. Above that, even a
+    /// committed header requires the ball to reach his head this tick.
     /// See [`PlayerReach::can_strike`] and
     /// [`PlayerState::strikes_in_the_air`].
     ///
@@ -2372,10 +2365,7 @@ impl PlayerEventDispatcher {
             PlayerEvent::Goal(id, auto) => Self::handle_goal_event(id, auto, field, context),
             PlayerEvent::Assist(id) => Self::handle_assist_event(id, field, context),
             PlayerEvent::BallCollision(id) => Self::handle_ball_collision_event(id, field),
-            PlayerEvent::TacklingBall(id) => {
-                Self::record_team_possession_if_switch(id, field, context);
-                Self::handle_tackling_ball_event(id, field, context);
-            }
+            PlayerEvent::TacklingBall(id) => Self::handle_tackling_ball_event(id, field, context),
             PlayerEvent::BallOwnerChange(id) => {
                 Self::handle_ball_owner_change_event(id, field, context)
             }
@@ -2820,13 +2810,29 @@ impl PlayerEventDispatcher {
         context: &mut MatchContext,
     ) {
         let ball_pos = field.ball.position;
-        // Capture the carrier (= dispossessed player) BEFORE
-        // secure_ball_for nulls them out — the tackle handler treats
-        // the previous owner as the dribbler losing a duel.
+        // A staged tackle can arrive after the carrier released the
+        // ball. Check before the knock-away roll or any credit.
         let dispossessed_id = field.ball.current_owner.filter(|&id| id != player_id);
-        let zone = field
-            .get_player(player_id)
-            .and_then(|player| Self::zone_for_player(player, ball_pos, context));
+        let Some(tackler) = field.get_player(player_id) else {
+            return;
+        };
+        // Only a slide extends the defender beyond a standing boot.
+        // A challenge is chosen against the runner, but his next touch
+        // can put the ball on the far side of the defender.
+        let reached = if tackler.staged_challenge == Some(ChallengeKind::Slide) {
+            tackler.can_play_ball() && field.ball.within_possession_reach(tackler)
+        } else {
+            PlayerReach::can_reach_now(ball_pos, tackler)
+        };
+        if dispossessed_id.is_none()
+            || field.ball.held_in_hands
+            || ball_pos.z > AerialReach::VOLLEY
+            || !reached
+        {
+            return;
+        }
+        let zone = Self::zone_for_player(tackler, ball_pos, context);
+        Self::record_team_possession_if_switch(player_id, field, context);
         if let Some(player) = field.get_player_mut(player_id) {
             player.on_tackle_won(zone);
         }
@@ -4826,7 +4832,7 @@ impl PlayerEventDispatcher {
         // `pass_target_player_id` and the pass window with it. The
         // reception histogram says legitimate claims are 100% inside this
         // range, so nothing real is refused here.
-        if !Self::can_take_possession(player_id, field) {
+        if !Self::can_take_possession(player_id, field, false) {
             return;
         }
 
@@ -4953,7 +4959,7 @@ impl PlayerEventDispatcher {
         // Nor dribbles one he is nowhere near — this grants ownership as
         // well as setting a velocity, so it can strand the ball the same
         // way the catch did.
-        if !Self::can_take_possession(player_id, field) {
+        if !Self::can_take_possession(player_id, field, false) {
             return;
         }
         let carrier = field.ball.current_owner;
@@ -5166,33 +5172,9 @@ impl PlayerEventDispatcher {
         }
     }
 
-    /// May `player_id` be handed the ball right now?
-    ///
-    /// The backstop behind every ownership grant that does NOT snap the
-    /// ball to the player (`secure_ball_for` does, so it is exempt from
-    /// the HORIZONTAL half — not from the vertical one, which it makes
-    /// itself). `Ball::move_to` has always refused to track a ball to an
-    /// owner beyond `MAX_OWNER_TRACK_DISTANCE` — the problem was that it
-    /// refused a tick late, after the handler had zeroed the velocity,
-    /// leaving a dead ball sitting in mid-pitch. Asking before anything
-    /// is mutated gives the same answer while the ball is still flying.
-    ///
-    /// # …and on the vertical axis too
-    ///
-    /// This is the only reach test on the event path, and it used to
-    /// measure the XY plane alone: `ClaimBall`, `GainBall`,
-    /// `TacklingBall`, `MoveBall` and `BallOwnerChange` could all be
-    /// granted a ball directly overhead however high it was. Decoded off
-    /// one recording, `ClaimBall(207)` at 6.6 m and `ClaimBall(206)` at
-    /// 5.9 m, from a tackling state whose own gate only asked whether the
-    /// ball was in flight. Height is now
-    /// [`PlayerReach`](crate::r#match::engine::ball::ball::PlayerReach)'s
-    /// answer, and it is the player's own.
-    ///
-    /// Not a substitute for the states getting their own reach right: this
-    /// is the net under them, and `reception_diag::GRANT_OUT_OF_REACH` is
-    /// how many times a state asked for something impossible.
-    fn can_take_possession(player_id: u32, field: &MatchField) -> bool {
+    /// Validate the contact before a claim, dribble or catch changes the
+    /// ball. Only a catch can use the keeper's reach above his head.
+    fn can_take_possession(player_id: u32, field: &MatchField, catching: bool) -> bool {
         // A ball an engine-level aerial contest has awarded to SOMEBODY
         // ELSE is spoken for — the winner's header resolves it, and any
         // grant here (the keeper's state-machine gathers most of all —
@@ -5214,14 +5196,19 @@ impl PlayerEventDispatcher {
         if !player.can_play_ball() || field.ball.smother_obstructs_reclaim(player, &field.players) {
             return false;
         }
-        if field.ball.within_possession_reach(player) {
-            #[cfg(feature = "match-logs")]
-            StrikeCensus::note_grant(GrantPath::EVENT, field.ball.position.z);
-            return true;
-        }
+        let reached = if catching && field.ball.position.z > AerialReach::VOLLEY {
+            player.tactical_position.current_position.is_goalkeeper()
+                && KeeperAerialClaim::within_reach(player, field.ball.position)
+        } else {
+            field.ball.within_possession_reach(player)
+        };
         #[cfg(feature = "match-logs")]
-        GRANT_OUT_OF_REACH.fetch_add(1, Ordering::Relaxed);
-        false
+        if reached {
+            StrikeCensus::note_grant(GrantPath::EVENT, field.ball.position.z);
+        } else {
+            GRANT_OUT_OF_REACH.fetch_add(1, Ordering::Relaxed);
+        }
+        reached
     }
 
     /// Taking the ball is touching it, and the ball's last touch is what
@@ -5274,6 +5261,7 @@ impl PlayerEventDispatcher {
         if let Some(team_id) = field.get_player(player_id).map(|p| p.team_id) {
             field.ball.record_touch(player_id, team_id, tick, true);
         }
+        field.ball.cached_shot_target = None;
     }
 
     /// A won ball goes to `player_id` — the chokepoint for `GainBall`,
@@ -5362,7 +5350,6 @@ impl PlayerEventDispatcher {
             field.ball.touch(player_id, carrier);
         }
         field.ball.flags.in_flight_state = 0;
-        field.ball.cached_shot_target = None;
         // Won at the feet — a tackle, an interception, a block. The
         // caught-ball path re-raises this immediately for the one case
         // that is genuinely a catch.
@@ -7522,6 +7509,12 @@ impl PlayerEventDispatcher {
             &field.players,
             context.current_tick(),
         );
+        // A corner stays tagged through the delivery for the aerial contest.
+        // A shot ends that delivery. A direct strike such as a penalty still
+        // needs its own restart identity for the keeper's reaction.
+        if field.ball.pass_origin_restart == PassOriginRestart::Corner {
+            field.ball.pass_origin_restart = PassOriginRestart::OpenPlay;
+        }
         field.ball.record_touch(
             shoot_event_model.from_player_id,
             setup.shooter_team_id,
@@ -7686,7 +7679,7 @@ impl PlayerEventDispatcher {
         // still metres away was being booked as a save for a shot the
         // keeper never reached, which is how saves/on-target climbed above
         // its calibrated 67%.
-        if !Self::can_take_possession(player_id, field) {
+        if !Self::can_take_possession(player_id, field, true) {
             #[cfg(feature = "match-logs")]
             KeeperGatherDiag::note_refused();
             return;
@@ -9324,13 +9317,10 @@ impl PlayerEventDispatcher {
             60
         };
         ball.contested_claim_count = 0;
-        ball.pass_target_player_id = None;
         ball.recent_passers.clear();
-        ball.cached_shot_target = None;
-        ball.offside_snapshot = None;
-        // Play has stopped: whatever giveaway set this attack going is
-        // over, and a goal from the set piece is not its error.
-        ball.close_giveaway();
+        // Advantage can be called back while a thrower is holding the
+        // ball. Drop the old taker, hands and pending play together.
+        ball.clear_open_play_metadata();
         ball.pass_origin_restart = origin;
         ball.direct_restart = Some((origin, taker_id));
         let team_id = field

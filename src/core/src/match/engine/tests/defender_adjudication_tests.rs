@@ -11,11 +11,12 @@ use crate::r#match::engine::ball::ball::flight::roll::BallRoll;
 use crate::r#match::engine::ball::ball::{AerialDelivery, AerialOutcome, Ball};
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
-use crate::r#match::events::EventCollection;
+use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::player::events::{PlayerEvent, PlayerEventDispatcher};
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::passing::CrossType;
 use crate::r#match::player::transition::TransitionSource;
+use crate::r#match::shared_states::ChallengeKind;
 use crate::r#match::{
     GameTickContext, MatchContext, MatchField, MatchPlayerCollection, MatchRng, PlayerSide,
     ResultMatchPositionData, StateProcessingContext,
@@ -134,6 +135,170 @@ fn a_keeper_out_of_reach_cannot_cancel_a_free_header() {
 }
 
 #[test]
+fn a_keeper_on_his_line_cannot_slow_a_cross_above_his_hands() {
+    for seed in 0..16 {
+        let (mut field, mut context) = cross_into_the_area();
+        context.rng = MatchRng::from_seed(seed);
+        stand(&mut field, DCR, 125.0, 268.0);
+        stand(&mut field, 100, 62.0, 270.0);
+        field.ball.position.z = 2.9;
+        let incoming = field.ball.velocity;
+        let mut events = EventCollection::new();
+        FootballEngine::<840, 545>::resolve_cross_contest(&mut field, &mut context, &mut events);
+        assert_eq!(field.ball.velocity, incoming);
+        assert_eq!(field.ball.aerial_contest_winner, Some(AWAY_FL));
+    }
+}
+
+#[test]
+fn keeper_gloves_can_meet_a_ball_above_a_standing_players_head() {
+    let (mut field, mut context) = pitch();
+    stand(&mut field, 100, 54.0, 270.0);
+    field.ball.position = Vector3::new(55.0, 270.0, 2.2);
+    field.ball.current_owner = None;
+    let mut data = ResultMatchPositionData::empty();
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::CaughtBall(100),
+        &mut field,
+        &mut context,
+        &mut data,
+    );
+    assert!(field.ball.held_in_hands);
+    assert_eq!(field.ball.current_owner, Some(100));
+}
+
+#[test]
+fn a_late_tackle_cannot_deflect_a_ball_over_the_defender() {
+    let (mut field, mut context) = cross_into_the_area();
+    field.ball.current_owner = Some(AWAY_FL);
+    let incoming = field.ball.velocity;
+    let mut data = ResultMatchPositionData::empty();
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::TacklingBall(DCR),
+        &mut field,
+        &mut context,
+        &mut data,
+    );
+    assert_eq!(field.ball.velocity, incoming);
+    assert_eq!(field.ball.current_owner, Some(AWAY_FL));
+    assert_eq!(field.ball.last_touch_player_id, None);
+}
+
+#[test]
+fn only_a_slide_can_reach_a_ball_beyond_a_standing_tackle() {
+    // Fixture 3, 04:06.21. The defender is 1.41 m from the moving ball.
+    for kind in [ChallengeKind::Block, ChallengeKind::Slide] {
+        let (mut field, mut context) = pitch();
+        stand(&mut field, DCR, 263.327, 205.);
+        stand(&mut field, AWAY_FL, 257., 198.);
+        field.get_player_mut(DCR).unwrap().staged_challenge = Some(kind);
+        field.ball.position = Vector3::new(255.164, 197.185, 0.);
+        field.ball.current_owner = Some(AWAY_FL);
+        field.ball.velocity = Vector3::new(-0.406, -0.203, 0.);
+        let incoming = field.ball.velocity;
+        PlayerEventDispatcher::dispatch(
+            PlayerEvent::TacklingBall(DCR),
+            &mut field,
+            &mut context,
+            &mut ResultMatchPositionData::empty(),
+        );
+        if kind == ChallengeKind::Block {
+            assert_eq!(field.ball.current_owner, Some(AWAY_FL));
+            assert_eq!(field.ball.velocity, incoming);
+            assert_eq!(field.get_player(DCR).unwrap().statistics.tackles, 0);
+        } else {
+            assert_ne!(field.ball.current_owner, Some(AWAY_FL));
+        }
+    }
+}
+
+#[test]
+fn a_stall_cannot_launch_a_loose_ball_or_one_out_of_reach() {
+    for owner in [None, Some(DCR)] {
+        let (mut field, _) = pitch();
+        let ball = &mut field.ball;
+        ball.current_owner = owner;
+        ball.stall_anchor_pos = ball.position;
+        ball.stall_anchor_tick = 999;
+        let before = ball.velocity;
+        let mut events = EventCollection::new();
+        ball.detect_position_stall(&field.players, &mut events);
+        assert_eq!(ball.velocity, before);
+        assert_eq!(ball.last_touch_player_id, None);
+        assert!(
+            !events
+                .drain()
+                .any(|e| matches!(e, Event::PlayerEvent(PlayerEvent::ClearBall(..))))
+        );
+    }
+}
+
+#[test]
+fn a_stalled_carrier_must_clear_the_ball_through_a_real_strike() {
+    let (mut field, _) = pitch();
+    let spot = field.ball.position;
+    stand(&mut field, DCR, spot.x, spot.y);
+    let ball = &mut field.ball;
+    ball.current_owner = Some(DCR);
+    ball.controlled_by = Some(DCR);
+    ball.stall_anchor_pos = spot;
+    ball.stall_anchor_tick = 999;
+    let mut events = EventCollection::new();
+    ball.detect_position_stall(&field.players, &mut events);
+    assert_eq!(ball.velocity, Vector3::zeros());
+    assert_eq!(ball.current_owner, Some(DCR));
+    assert!(
+        events
+            .drain()
+            .any(|e| matches!(e, Event::PlayerEvent(PlayerEvent::ClearBall(DCR, v)) if v.z > 0.))
+    );
+}
+
+#[test]
+fn a_header_ends_the_corner_delivery_and_keeps_its_shooter_until_resolved() {
+    use crate::r#match::PassOriginRestart;
+    use crate::r#match::player::events::ShootingEventContext;
+    use crate::r#match::player::strategies::players::ops::xg::ShotType;
+
+    let (mut field, mut context) = cross_into_the_area();
+    context.rng = MatchRng::from_seed(23);
+    stand(&mut field, AWAY_FL, 62., 270.);
+    field.get_player_mut(AWAY_FL).unwrap().height = 0.5;
+    field.ball.position.z = 1.95;
+    field.ball.pass_origin_restart = PassOriginRestart::Corner;
+    field.ball.last_release_player_id = Some(AWAY_ML);
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::Shoot(ShootingEventContext {
+            from_player_id: AWAY_FL,
+            target: Vector3::new(0., 270., 1.),
+            force: 1.0,
+            reason: "corner header",
+            tick: context.current_tick(),
+            shot_type: ShotType::SetPieceHeader,
+        }),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    let ball = &mut field.ball;
+    assert!(ball.cached_shot_target.is_some());
+    assert_eq!(ball.pass_origin_restart, PassOriginRestart::OpenPlay);
+    ball.flags.in_flight_state = 0;
+    ball.position = Vector3::new(27., 270., 1.);
+    let mut events = EventCollection::new();
+    ball.process_ownership(&context, &field.players, &mut events);
+    assert_eq!(ball.previous_owner, Some(AWAY_FL));
+    assert_eq!(ball.check_invariants(), Ok(()));
+    stand(&mut field, DCR, 27., 270.);
+    let ball = &mut field.ball;
+    ball.process_ownership(&context, &field.players, &mut events);
+    assert_eq!(ball.current_owner, Some(DCR));
+    assert!(ball.cached_shot_target.is_none());
+    assert_eq!(ball.previous_owner, None);
+    assert_eq!(ball.check_invariants(), Ok(()));
+}
+
+#[test]
 fn a_cross_is_contested_while_nothing_has_decided_it() {
     let (mut field, mut context) = cross_into_the_area();
     let mut events = EventCollection::new();
@@ -199,6 +364,47 @@ fn engine_tick(field: &mut MatchField, context: &mut MatchContext) {
     let mut tick = GameTickContext::new(field, &context.players);
     FootballEngine::<840, 545>::game_tick(field, context, &mut data, &mut tick);
     context.increment_time();
+}
+
+#[test]
+fn a_pending_header_cannot_launch_a_ball_already_under_control() {
+    let (mut field, context) = awarded_cross(0);
+    let defender = field.get_player_mut(DCR).unwrap();
+    defender.transition_to(
+        PlayerState::Defender(DefenderState::Heading),
+        TransitionSource::Reset,
+    );
+    defender.height = 0.1;
+    let spot = defender.position;
+    stand(&mut field, AWAY_FL, spot.x, spot.y);
+    let ball = &mut field.ball;
+    ball.position = spot + Vector3::new(0., 0., 1.47);
+    ball.current_owner = Some(AWAY_FL);
+    ball.controlled_by = Some(AWAY_FL);
+    ball.pending_aerial_strike = Some(DCR);
+    let velocity = ball.velocity;
+    ball.tick_aerial_delivery(&context, &field.players, &mut EventCollection::new());
+    assert!(ball.aerial_delivery.is_none());
+    assert!(ball.pending_aerial_strike.is_none());
+    assert_eq!(ball.velocity, velocity);
+    assert_eq!(ball.current_owner, Some(AWAY_FL));
+}
+
+#[test]
+fn yielding_a_chase_to_head_a_high_cross_starts_the_jump() {
+    let (mut field, mut context) = awarded_cross(0);
+    field.get_player_mut(DCR).unwrap().transition_to(
+        PlayerState::Defender(DefenderState::TakeBall),
+        TransitionSource::Reset,
+    );
+    engine_tick(&mut field, &mut context);
+    let defender = field.get_player(DCR).unwrap();
+    assert_eq!(
+        defender.state,
+        PlayerState::Defender(DefenderState::Heading)
+    );
+    assert!(defender.is_airborne() && defender.vertical_speed > 0.);
+    assert!(field.ball.velocity.x < 0.);
 }
 
 #[test]

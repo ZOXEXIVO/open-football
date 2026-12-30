@@ -431,7 +431,7 @@ impl Ball {
         // normal). `detect_position_stall` is the stricter signal: ball
         // hasn't moved ANYWHERE in 1000 ticks, regardless of who owns
         // it. That's a real stall.
-        self.detect_position_stall(players);
+        self.detect_position_stall(players, events);
         trace.note(TickTrace::STAGE_STALL, self.position, self.velocity, 0.0);
 
         self.run_ownership_and_body(context, players, events, trace);

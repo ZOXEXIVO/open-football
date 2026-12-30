@@ -1026,22 +1026,7 @@ impl TackleOutcome {
 pub struct RecoveryChallenge;
 
 impl RecoveryChallenge {
-    /// How far a defender reaches when he stretches for it.
-    ///
-    /// **The distance at which a player can kick a ball** —
-    /// [`MAX_OWNER_TRACK_DISTANCE`], which is also `KICKABLE_DISTANCE`,
-    /// and the engine's own answer to "close enough to play it". A poke
-    /// tackle is a kick, so it is the same number, and using anything
-    /// wider would let a defender win a ball the ownership layer then has
-    /// to TELEPORT to him: `secure_ball_for` draws an owned ball to its
-    /// owner over a few ticks below this distance and snaps it beyond,
-    /// which its own note calls "a grant to somebody who was never at the
-    /// ball".
-    ///
-    /// A real slide covers more ground than this, because the defender's
-    /// body travels with it — but this engine resolves a challenge as an
-    /// instant, and a model that wins the ball from further than a man
-    /// can reach is not a slide, it is a teleport with a name.
+    /// A sliding challenge can cover the full ownership tracking distance.
     pub const REACH: f32 = MAX_OWNER_TRACK_DISTANCE;
 
     /// Per-DECISION commitment for an ordinary recovery, before the

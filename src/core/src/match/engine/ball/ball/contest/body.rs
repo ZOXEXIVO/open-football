@@ -58,6 +58,7 @@ use crate::r#match::engine::ball::ball::boundary::frame::GoalFrame;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::knock_diag::KnockSource;
 use crate::r#match::engine::ball::ball::{Ball, BallRoll, KeeperContact, KeeperResult};
+use crate::r#match::goalkeepers::states::shared::KeeperAerialClaim;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::effective_skill::{
@@ -599,25 +600,29 @@ impl KeeperBody {
 pub struct KeeperSpread;
 
 impl KeeperBody {
-    /// A set man still has the step modelled by SaveModel. Once he has
-    /// pushed, only the span on the committed side remains. Work in metres
-    /// to test the closest point of this tick's swept ball.
+    /// SaveModel prices the time to get there. Even a keeper still on
+    /// his feet must be within a glove's reach on this tick's swept path.
     pub(crate) fn reaches_shot(
         player: &MatchPlayer,
         from: Vector3<f32>,
         step: Vector3<f32>,
     ) -> bool {
-        let Some(m) = player.keeper_motion else {
-            return true;
-        };
-        let Some(a) = m.action.filter(|a| a.goes_down()) else {
-            return true;
-        };
         let d = Self::metric(from - player.position);
         let v = Self::metric(step);
         let t = (-d.dot(&v) / v.norm_squared().max(1.0e-6)).clamp(0.0, 1.0);
         let at = d + v * t;
-        let over = a.extension(m.now);
+        let dive = player
+            .keeper_motion
+            .and_then(|m| m.action.filter(|a| a.goes_down()).map(|a| (a, m.now)));
+        let Some((a, now)) = dive else {
+            // A set keeper has a step and his arm (the two-metre save
+            // in the contact tests). A longer flight can buy him time to
+            // move, but cannot extend that span from where he actually is.
+            const SET_REACH: f32 = 2.0 + GoalFrame::BALL_RADIUS;
+            return at.xy().norm_squared() <= SET_REACH * SET_REACH
+                && at.z <= KeeperAerialClaim::standing_ceiling() + player.height;
+        };
+        let over = a.extension(now);
         let along = at.dot(&a.axis);
         let side = at.x * a.axis.y - at.y * a.axis.x;
         let width = 0.95 + 0.55 * over;

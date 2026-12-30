@@ -227,14 +227,12 @@ impl Ball {
             BlockContact::AtTheBody => {
                 self.resolve_block(blocker_id, outcome_roll, context, players, events, false)
             }
-            // Still on its way to him, or already past him — either way
-            // the commitment is what carries it, and the deferred branch
-            // at the top of this function is what spends it.
-            _ => {
+            BlockContact::Coming => {
                 if let Some(t) = self.cached_shot_target.as_mut() {
                     t.blocked_by = Some((blocker_id, outcome_roll));
                 }
             }
+            BlockContact::Missed => {}
         }
     }
 
@@ -450,10 +448,8 @@ impl Ball {
     /// (0.6 m, the width of a body) for one at his head.
     const AIRBORNE_NARROWING: f32 = 0.7;
 
-    /// How close the blocker has to be for the contact to be his. 16u is
-    /// 2 m — the same [`BLOCK_CORRIDOR`](Self::BLOCK_REACH) the candidate
-    /// search calls "a committed lunge or a slide rather than a standing
-    /// body", which is the engine's own statement of a defender's reach.
+    /// Outer limit of a committed lunge. The defender must still get
+    /// his boot or body to the ball at the crossing.
     const BLOCK_REACH: f32 = 16.0;
 
     // ⚠ "A DEFENDER STRETCHING TO CUT OUT A LOW BALL PUTS IT BEHIND" WAS

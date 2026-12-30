@@ -15,7 +15,6 @@ use crate::r#match::engine::ball::ball::{
 use crate::r#match::events::EventCollection;
 #[cfg(feature = "match-logs")]
 use crate::r#match::player::diagnostics::defender_census::TakeRule;
-use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart, PlayerSide};
 #[cfg(feature = "match-logs")]
@@ -468,7 +467,7 @@ impl Ball {
                 census.note_gap(miss);
             }
         }
-        if miss > InterceptionContest::REACH {
+        if miss > InterceptionContest::REACH || !PlayerReach::can_reach_now(self.position, player) {
             return false;
         }
         if window.receiving && miss >= window.receiver_gap {
@@ -545,19 +544,12 @@ impl Ball {
     /// contact at his pace rather than lying dead or running on along the
     /// pass — see [`Ball::touch`].
     fn take_intercepted(&mut self, interceptor: &MatchPlayer, events: &mut EventCollection) {
-        // A ball taken above standing reach is taken in the air. The ball
-        // code holds the squad immutably, so it asks for the jump rather
-        // than performing it — see `PlayerEvent::Leap`.
-        let leap = AerialReach::leap_for(self.position.z, interceptor.skills.physical.jumping);
-        if leap > 0.0 {
-            events.add_player_event(PlayerEvent::Leap(interceptor.id, leap));
-        }
         #[cfg(feature = "match-logs")]
         {
             FlightDiag::note_intercept(
                 self.position.z,
                 AerialReach::STANDING,
-                interceptor.is_airborne() || leap > 0.0,
+                interceptor.is_airborne(),
             );
             StrikeCensus::note_grant(GrantPath::CONTEST, self.position.z);
             self.open_arrival(GrantPath::CONTEST, interceptor.position);

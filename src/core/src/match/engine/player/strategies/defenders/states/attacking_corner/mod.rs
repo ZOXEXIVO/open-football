@@ -2,7 +2,7 @@ use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
     ActivityIntensity, DefenderCondition, DefenderRead, ReadLevel,
 };
-use crate::r#match::engine::ball::ball::{AerialReach, KICKABLE_DISTANCE, PlayerReach};
+use crate::r#match::engine::ball::ball::{AerialReach, MAX_OWNER_TRACK_DISTANCE, PlayerReach};
 use crate::r#match::events::Event;
 use crate::r#match::player::events::{PlayerEvent, ShootingEventContext};
 use crate::r#match::player::strategies::players::ShotType;
@@ -74,7 +74,7 @@ impl StateProcessingHandler for DefenderAttackingCornerState {
             && ctx.tick_context.positions.ball.velocity.z <= 0.0
             && ball_pos.z > AerialReach::HEAD
             && ball_pos.z <= AerialReach::HIGHEST
-            && ctx.ball().distance() < KICKABLE_DISTANCE
+            && ctx.ball().distance() < MAX_OWNER_TRACK_DISTANCE
         {
             let apex = AerialReach::header_leap_for(ball_pos.z, ctx.player.skills.physical.jumping);
             return Some(StateChangeResult::with_defender_state_and_event(
