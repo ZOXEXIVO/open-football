@@ -49,14 +49,6 @@ The project is designed to answer questions like:
 - Can data-driven match simulation produce believable league tables and results?
 - What happens when an entire football world keeps running without intervention?
 
-
-## Features
-
-Open the [full feature tree](.docs/images/features.svg) for 1,104 examples.
-In the standalone SVG, select a section number to return to the index.
-
-[![Open Football overview of 552 features in 161 topics across 21 areas, from match simulation and player careers to the editor and 3D replays.](.docs/images/features.svg#overview)](.docs/images/features.svg)
-
 ## For Football Manager Scouts and Database Editors
 
 Are you a Football Manager scout, researcher, or database editor?
@@ -81,18 +73,6 @@ happens next.
 Try a realistic rebuild, test a wonderkid in a stronger league, or create a strange
 scenario like Messi at Wolverhampton and see whether the squad, league, tactics,
 finances, and match engine can turn it into success.
-
-## Features
-
-- Autonomous football simulation
-- Club, league, and country hierarchy
-- Match simulation with detailed match pages
-- Player profiles and generated player development
-- Club pages with squad and financial context
-- League tables and competition views
-- Transfer and squad evaluation logic
-- Web UI with desktop and mobile layouts
-- High CPU scalability for large simulation workloads
 
 [Full feature list](.docs/images/features.svg)
 
@@ -135,6 +115,13 @@ finances, and match engine can turn it into success.
 
 <img src=".docs/images/mobile.png?v=1" alt="Mobile team page" width="300">
 
+
+## Features
+
+Open the [full feature tree](.docs/images/features.svg) for 1,104 examples.
+In the standalone SVG, select a section number to return to the index.
+
+[![Open Football overview of 552 features in 161 topics across 21 areas, from match simulation and player careers to the editor and 3D replays.](.docs/images/features.svg#overview)](.docs/images/features.svg)
 
 ### Single binary with full-functional simulator
 

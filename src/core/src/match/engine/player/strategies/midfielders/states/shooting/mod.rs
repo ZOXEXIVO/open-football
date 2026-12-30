@@ -20,6 +20,10 @@ impl StateProcessingHandler for MidfielderShootingState {
             return Some(MidfielderRead::change(ctx));
         }
 
+        if ctx.ball().waiting_for_drop() {
+            return None;
+        }
+
         // Per-player cooldown — same reasoning as the forward
         // Shooting state. A midfielder who struck recently isn't
         // balanced to strike again within 1.5 s.

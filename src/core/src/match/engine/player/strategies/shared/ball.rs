@@ -1,4 +1,4 @@
-use crate::r#match::engine::ball::ball::{Ball, HandlingVerdict};
+use crate::r#match::engine::ball::ball::{Ball, HandlingVerdict, PlayerReach};
 use crate::r#match::result::VectorExtensions;
 use crate::r#match::{BallSide, MATCH_TIME_INCREMENT_MS, PlayerSide, StateProcessingContext};
 use nalgebra::Vector3;
@@ -32,6 +32,16 @@ impl<'b> BallOperationsImpl<'b> {
 
     pub fn velocity(&self) -> Vector3<f32> {
         self.ctx.tick_context.positions.ball.velocity
+    }
+
+    /// Keep the approved strike while a chest control drops into reach.
+    /// A player already committed to a header can reach higher than a boot.
+    pub(crate) fn waiting_for_drop(&self) -> bool {
+        let player = self.ctx.player;
+        let aerial = player.is_striking_in_the_air()
+            || self.ctx.tick_context.ball.awaits_header_from(player.id);
+        self.ctx.tick_context.positions.ball.position.z
+            > PlayerReach::strike_ceiling(player, aerial)
     }
 
     #[inline]

@@ -22,6 +22,10 @@ impl StateProcessingHandler for ForwardShootingState {
             ));
         }
 
+        if ctx.ball().waiting_for_drop() {
+            return None;
+        }
+
         let distance_to_goal = ctx.ball().distance_to_opponent_goal();
 
         // An APPROVED strike is authoritative: when the transition into

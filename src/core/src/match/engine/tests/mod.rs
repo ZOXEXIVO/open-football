@@ -64,6 +64,8 @@ mod midfielder_read_tests;
 mod nerves_outcome_tests;
 mod offside_restart_tests;
 mod offside_trap_tests;
+#[cfg(not(feature = "match-stub"))]
+mod outfield_scenario_tests;
 mod own_goal_tests;
 mod pass_pressure_tests;
 mod plan_change_tests;
@@ -82,6 +84,8 @@ mod status_wiring_tests;
 #[cfg(feature = "match-stub")]
 pub(super) mod stub_tests;
 mod substitution_break_tests;
+#[cfg(not(feature = "match-stub"))]
+mod synthetic_match;
 mod team_census_tests;
 mod team_possession_tests;
 mod team_stance_tests;

@@ -6,6 +6,8 @@
 //! * [`ClearanceCall`]: a defender under pressure in or near his area.
 //! * [`TouchlineCall`]: anyone pinned against his own touchline in his own
 //!   half, with an opponent within a stride, puts it out up the line.
+//!   A carrier whose next touch would run into his own net also plays it
+//!   away towards the flank, regardless of pressure.
 //!
 //! # The readings
 //!
@@ -25,7 +27,7 @@
 //!   one get rid of it.
 
 use crate::r#match::defenders::states::DefenderState;
-use crate::r#match::engine::ball::ball::AerialReach;
+use crate::r#match::engine::ball::ball::{AerialReach, Ball, BallRoll, PlayerReach};
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::LaneAhead;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
@@ -136,6 +138,11 @@ impl ClearanceCall {
     pub fn decide(ctx: &StateProcessingContext) -> Option<DefensiveRelease> {
         if !ctx.ball().in_own_penalty_area() {
             return Self::trapped_in_front_of_box(ctx);
+        }
+        // A defender reaches this decision before the shared touchline call.
+        // Do not wait for a passing lane when the next touch would go in.
+        if TouchlineCall::rolling_into_own_goal(ctx) {
+            return Some(DefensiveRelease::PutOut);
         }
         let squeeze = Self::squeeze(ctx);
         if squeeze <= 0.0 {
@@ -351,9 +358,38 @@ impl TouchlineCall {
     const PUT_OUT_PACE: f32 = 1.6;
     const PUT_OUT_LIFT: f32 = 0.03;
 
+    /// A retreating runner may still be turning as his last touch carries
+    /// the ball inside a post. Give him one stride (half a second) to play
+    /// it away, even if nobody is pressing. Use the actual roll, since
+    /// the tactical velocity is zero while he controls the ball.
+    fn rolling_into_own_goal(ctx: &StateProcessingContext) -> bool {
+        const STRIDE_TICKS: f32 = 50.0;
+        let ball = &ctx.tick_context.ball;
+        let at = ctx.tick_context.positions.ball.position;
+        if ball.controlled_by != Some(ctx.player.id)
+            || ball.current_owner != Some(ctx.player.id)
+            || ball.restart_taker.is_some()
+            || ball.kickoff_taker.is_some()
+            || at.z > Ball::DECK
+            || ball.carry_velocity.z > 0.0
+            || !ctx.ball().in_own_penalty_area()
+            || !PlayerReach::can_strike_at(at, ctx.player, false)
+        {
+            return false;
+        }
+        let goal = ctx.ball().direction_to_own_goal();
+        let roll = ball.carry_velocity;
+        BallRoll::goal_crossing(at, roll, goal).is_some_and(|(_, distance)| {
+            distance <= BallRoll::distance(roll.xy().norm(), STRIDE_TICKS)
+        })
+    }
+
     /// `Some(PutOut)` when he should put it out; `None` when this is not
     /// one of those moments and his own ladder applies.
     pub fn decide(ctx: &StateProcessingContext) -> Option<DefensiveRelease> {
+        if Self::rolling_into_own_goal(ctx) {
+            return Some(DefensiveRelease::PutOut);
+        }
         if MatchContext::cross_touchline_off() || !ctx.player.has_ball(ctx) {
             return None;
         }

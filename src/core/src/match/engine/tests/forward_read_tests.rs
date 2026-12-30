@@ -6,7 +6,9 @@
 
 use super::goal_celebration_tests::squad;
 use crate::PlayerSkills;
-use crate::r#match::engine::ball::ball::{AwaitedRestart, PassOriginRestart, RestartQuiet};
+use crate::r#match::engine::ball::ball::{
+    AerialReach, AwaitedRestart, PassOriginRestart, RestartQuiet,
+};
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::engine::teamplay::plans::attack::AttackPlan;
@@ -15,10 +17,11 @@ use crate::r#match::events::{Event, EventCollection, EventDispatcher};
 use crate::r#match::forwarders::states::shared::{ForwardRead, RunLine};
 use crate::r#match::forwarders::states::{
     ForwardCreatingSpaceState, ForwardCrossReceivingState, ForwardDribblingState,
-    ForwardHeadingState, ForwardHoldingShapeState, ForwardHoldingWidthState,
+    ForwardFinishingState, ForwardHeadingState, ForwardHoldingShapeState, ForwardHoldingWidthState,
     ForwardInterceptingState, ForwardJockeyingState, ForwardPassingState, ForwardPressingState,
-    ForwardReturningState, ForwardRunningInBehindState, ForwardRunningState, ForwardStandingState,
-    ForwardState, ForwardTacklingState, ForwardTakeBallState, ForwardWalkingState,
+    ForwardReturningState, ForwardRunningInBehindState, ForwardRunningState, ForwardShootingState,
+    ForwardStandingState, ForwardState, ForwardTacklingState, ForwardTakeBallState,
+    ForwardWalkingState,
 };
 use crate::r#match::passing::{CrossModel, CrossType, FlankPlay};
 use crate::r#match::player::events::PlayerEvent;
@@ -177,6 +180,8 @@ impl Pitch {
         self.with_ctx(id, |ctx| match state {
             ForwardState::Walking => ForwardWalkingState::default().process(ctx),
             ForwardState::Passing => ForwardPassingState::default().process(ctx),
+            ForwardState::Finishing => ForwardFinishingState::default().process(ctx),
+            ForwardState::Shooting => ForwardShootingState::default().process(ctx),
             ForwardState::Heading => ForwardHeadingState::default().process(ctx),
             ForwardState::RunningInBehind => ForwardRunningInBehindState::default().process(ctx),
             ForwardState::Running => ForwardRunningState::default().process(ctx),
@@ -314,6 +319,37 @@ fn shoots(change: &mut StateChangeResult) -> bool {
 }
 
 // ── The ball arrives ──────────────────────────────────────────────────────
+
+#[test]
+fn an_approved_volley_waits_for_the_drop_only_while_he_owns_it() {
+    for (state, x) in [
+        (ForwardState::Shooting, 780.),
+        (ForwardState::Finishing, 810.),
+    ] {
+        let mut pitch = Pitch::new();
+        pitch.stand(FL, x, 272.5).on_the_ball(FL);
+        pitch.field.get_player_mut(FL).unwrap().pending_shot_reason = Some("FWD_RUN_PRIO05_CLEAR");
+        for height in [2.43, 2.06, 1.65, 1.52] {
+            pitch.field.ball.position.z = height;
+            assert!(pitch.process(FL, state).is_none());
+        }
+        pitch.field.ball.position.z = AerialReach::VOLLEY;
+        let mut strike = pitch
+            .process(FL, state)
+            .expect("the volley is now in reach");
+        assert!(
+            strike
+                .events
+                .drain()
+                .any(|e| matches!(e, Event::PlayerEvent(PlayerEvent::Shoot(_))))
+        );
+
+        pitch.field.ball.position.z = 2.1;
+        pitch.field.ball.current_owner = Some(AWAY_DCL);
+        let mut lost = pitch.process(FL, state).expect("abandon the volley");
+        assert!(!shoots(&mut lost));
+    }
+}
 
 /// A forward who gets the ball in any state he holds without it is, on that
 /// tick, in the state that decides what to do with it.

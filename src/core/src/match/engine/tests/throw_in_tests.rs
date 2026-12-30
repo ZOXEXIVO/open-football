@@ -3,10 +3,8 @@
 //! Two things are being pinned here and they are different in kind.
 //!
 //! **Who gets it** is a rule, and rules get tested by construction: the
-//! side that did NOT put the ball out throws it in. The engine decides
-//! that from `Ball::last_touch_player_id`, which every path that plays the
-//! ball is supposed to stamp — so the interesting cases are the ones where
-//! a touch and an ownership disagree, and those are the ones below.
+//! side that did NOT put the ball out throws it in. A player can control
+//! the ball across the line, or be assigned a pass he never touched.
 //!
 //! **How it is taken** is behaviour, and the bug it exists to catch is a
 //! visual one: the taker used to be TELEPORTED onto the ball, measured at
@@ -20,8 +18,10 @@
 use super::goal_celebration_tests::squad;
 use crate::r#match::engine::ball::ball::{AwaitedRestart, RunOff, ThrowIn};
 use crate::r#match::engine::result::Score;
+use crate::r#match::player::events::{PlayerEvent, PlayerEventDispatcher};
 use crate::r#match::{
-    MatchContext, MatchField, MatchPlayerCollection, PlayerSide, events::EventCollection,
+    MatchContext, MatchField, MatchPlayerCollection, PlayerSide, ResultMatchPositionData,
+    events::EventCollection,
 };
 use nalgebra::Vector3;
 
@@ -97,6 +97,37 @@ fn the_throw_goes_to_the_side_that_did_not_put_it_out() {
     }
 }
 
+#[test]
+fn a_defender_putting_an_interception_out_concedes_the_throw() {
+    let (mut field, mut context) = kickoff();
+    let attacker = outfielder(&field, PlayerSide::Right);
+    let defender = outfielder(&field, PlayerSide::Left);
+    let team = field.get_player(attacker).unwrap().team_id;
+    field.ball.kickoff_taker = None;
+    field
+        .ball
+        .record_touch(attacker, team, context.current_tick() - 10, true);
+
+    // The scan assigned the defender the ball before he kicked it.
+    let near_line = Vector3::new(145.0, 0.8, 0.0);
+    field.get_player_mut(defender).unwrap().position = near_line;
+    field.ball.position = near_line;
+    field.ball.current_owner = Some(defender);
+    field.ball.controlled_by = Some(defender);
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::PutOut(defender, Vector3::new(1.28, -0.96, 0.03)),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    assert_eq!(field.ball.last_touch_player_id, Some(defender));
+    field.ball.apply_movement();
+    field
+        .ball
+        .check_throw_in(&context, &field.players, &mut EventCollection::new());
+    assert_eq!(awarded_to(&field), Some(PlayerSide::Right));
+}
+
 /// **The deflection.** A defender who blocks a cross out concedes the
 /// throw, even though the ball was the attacking side's a moment earlier —
 /// `previous_owner` still names the crosser and `last_touch_player_id` is
@@ -115,6 +146,73 @@ fn a_deflection_off_the_defender_is_the_attackers_throw() {
         Some(PlayerSide::Right),
         "the defender deflected it out — the throw is the attackers'"
     );
+}
+
+#[test]
+fn a_carry_across_either_touchline_ends_in_a_throw_without_a_snap_infield() {
+    for (y, speed) in [(0.1, -0.3), (544.9, 0.3)] {
+        let (mut field, context) = kickoff();
+        let defender = outfielder(&field, PlayerSide::Left);
+        let passer = outfielder(&field, PlayerSide::Right);
+        let team = field.get_player(passer).unwrap().team_id;
+        // The defender has intercepted and his last push is still rolling.
+        field.get_player_mut(defender).unwrap().position = Vector3::new(423., y, 0.);
+        let ball = &mut field.ball;
+        ball.record_touch(passer, team, context.current_tick() - 10, true);
+        ball.current_owner = Some(defender);
+        ball.controlled_by = Some(defender);
+        ball.position = Vector3::new(420., y, 0.);
+        ball.velocity = Vector3::new(0., speed, 0.);
+        let mut events = EventCollection::new();
+        ball.tick_carry_tracker(&mut events);
+        assert_eq!(ball.carry_owner, Some(defender));
+        ball.move_to_with_players(&field.players);
+        let crossed = ball.position;
+        ball.check_throw_in(&context, &field.players, &mut events);
+        ball.check_boundary_collision(&context);
+        if RunOff::armed() {
+            assert_eq!(ball.position, crossed);
+        }
+        assert!(ball.current_owner.is_none() && ball.controlled_by.is_none());
+        assert!(ball.carry_owner.is_none());
+        assert_eq!(awarded_to(&field), Some(PlayerSide::Right));
+    }
+}
+
+#[test]
+fn an_assignment_without_control_preserves_the_last_deflection() {
+    let (mut field, context) = kickoff();
+    let runner = outfielder(&field, PlayerSide::Left);
+    let defender = outfielder(&field, PlayerSide::Right);
+    let team = field.get_player(defender).unwrap().team_id;
+    let ball = &mut field.ball;
+    ball.record_touch(defender, team, context.current_tick(), false);
+    ball.current_owner = Some(runner);
+    ball.previous_owner = Some(runner);
+    ball.position = Vector3::new(420., -0.2, 0.);
+    ball.check_throw_in(&context, &field.players, &mut EventCollection::new());
+    assert_eq!(awarded_to(&field), Some(PlayerSide::Left));
+}
+
+#[test]
+fn a_ball_outside_the_line_during_a_restart_is_not_awarded_again() {
+    let (mut field, context) = kickoff();
+    let taker = outfielder(&field, PlayerSide::Left);
+    let team = field.get_player(taker).unwrap().team_id;
+    let ball = &mut field.ball;
+    ball.position = Vector3::new(420., -2., 0.);
+    ball.current_owner = Some(taker);
+    ball.record_touch(taker, team, context.current_tick(), true);
+    for (held, thrower) in [(true, None), (false, Some(taker))] {
+        ball.held_in_hands = held;
+        ball.throw_in_taker = thrower;
+        ball.check_throw_in(&context, &field.players, &mut EventCollection::new());
+        assert!(ball.awaiting_restart.is_none());
+    }
+    // The second-touch bar persists after release. Play is live again.
+    ball.current_owner = None;
+    ball.check_throw_in(&context, &field.players, &mut EventCollection::new());
+    assert_eq!(awarded_to(&field), Some(PlayerSide::Right));
 }
 
 /// **The taker walks.** The ball waits on the line, unowned, while he runs

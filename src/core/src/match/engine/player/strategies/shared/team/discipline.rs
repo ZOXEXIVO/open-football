@@ -367,6 +367,12 @@ impl ShapeDiscipline {
             return true;
         }
 
+        // Both elected chasers have a job at the dropping cross, even
+        // while the flight is far from them and no receiver is named.
+        if ctx.player.state.is_take_ball() && ctx.tick_context.positions.ball.cross_drop.is_some() {
+            return true;
+        }
+
         // A pass is on its way to him — he must go and meet it wherever
         // it has been played, which is by design AHEAD of where he is.
         if ctx.tick_context.ball.pass_target == Some(ctx.player.id) {

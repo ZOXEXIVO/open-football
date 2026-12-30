@@ -74,10 +74,26 @@ impl Ball {
     /// keeper's gloves.
     const PICKUP_RATE: f32 = 1.5;
 
-    /// Touchline check: if the ball crossed y<=0 or y>=field_height, set
-    /// up a throw-in for the team that did NOT last touch it. Routes
-    /// through `pending_set_piece_teleport` like corners / goal kicks so
-    /// the engine can place the thrower onto the ball after the tick.
+    /// A player can be assigned a pass before touching it. Only a
+    /// controlled carry supersedes a recorded kick or deflection.
+    pub(crate) fn boundary_toucher(&self) -> Option<u32> {
+        self.current_owner
+            .filter(|&id| self.controlled_by == Some(id))
+            .or(self.last_touch_player_id)
+            .or(self.previous_owner)
+            .or(self.current_owner)
+    }
+
+    /// A taker fetching the ball may be outside the pitch. Once play
+    /// resumes, the ball can cross a line even while under foot control.
+    pub(crate) fn held_for_restart(&self) -> bool {
+        self.held_in_hands
+            || self
+                .current_owner
+                .is_some_and(|id| self.restart_is_due_from(id))
+    }
+
+    /// Award the throw to the opponents of the last player to touch the ball.
     pub(crate) fn check_throw_in(
         &mut self,
         context: &MatchContext,
@@ -141,33 +157,16 @@ impl Ball {
             return None;
         }
 
-        // ⚠ **A ball somebody is HOLDING is not a ball that has gone out.**
-        //
-        // This never needed saying while the player clamp pinned everybody
-        // inside the rectangle: the only way an owned ball reached `y <= 0`
-        // was an owner standing exactly on the touchline, and even that
-        // handed a throw-in to the other side against a man who was still
-        // dribbling. It needs saying now, because the taker of a restart is
-        // allowed out into the run-off — so a thrower who has just picked
-        // the ball up two metres past the line would award a throw-in
-        // against his own team, once per tick, all the way back in.
-        //
-        // Same rule `check_wide_of_goal` states for the byline.
-        if self.current_owner.is_some() {
-            return None;
-        }
         let field_height = context.field_size.height as f32;
         let crossed_top = self.position.y <= 0.0;
         let crossed_bottom = self.position.y >= field_height;
-        if !crossed_top && !crossed_bottom {
+        if (!crossed_top && !crossed_bottom) || self.held_for_restart() {
             return None;
         }
 
         // Last toucher's side decides which team gets the throw-in.
         let last_toucher_side = self
-            .last_touch_player_id
-            .or(self.previous_owner)
-            .or(self.current_owner)
+            .boundary_toucher()
             .and_then(|pid| players.iter().find(|p| p.id == pid))
             .and_then(|p| p.side);
 

@@ -10,7 +10,7 @@ use super::goal_celebration_tests::squad;
 use crate::r#match::defenders::states::DefenderMarkingState;
 use crate::r#match::engine::ball::ball::motion::Reception;
 use crate::r#match::engine::ball::ball::{
-    AwaitedRestart, OffsideLine, PassOriginRestart, RestartQuiet,
+    AerialReach, AwaitedRestart, OffsideLine, PassOriginRestart, RestartQuiet,
 };
 use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
@@ -18,10 +18,11 @@ use crate::r#match::engine::teamplay::possession::TeamPossession;
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::{CarryHeading, LaneAhead, MidfielderRead};
 use crate::r#match::midfielders::states::{
-    MidfielderAttackSupportingState, MidfielderCreatingSpaceState, MidfielderDribblingState,
-    MidfielderGuardingState, MidfielderHeadingState, MidfielderHoldingShapeState,
-    MidfielderHoldingWidthState, MidfielderJockeyingState, MidfielderPressingState,
-    MidfielderReturningState, MidfielderRunningState, MidfielderStandingState, MidfielderState,
+    MidfielderAttackSupportingState, MidfielderCreatingSpaceState, MidfielderDistanceShootingState,
+    MidfielderDribblingState, MidfielderGuardingState, MidfielderHeadingState,
+    MidfielderHoldingShapeState, MidfielderHoldingWidthState, MidfielderJockeyingState,
+    MidfielderPressingState, MidfielderReturningState, MidfielderRunningState,
+    MidfielderShootingState, MidfielderStandingState, MidfielderState,
     MidfielderSwitchingPlayState, MidfielderTacklingState, MidfielderTrackingBackState,
     MidfielderWalkingState,
 };
@@ -214,6 +215,10 @@ impl Pitch {
             MidfielderState::CreatingSpace => MidfielderCreatingSpaceState::default().process(ctx),
             MidfielderState::HoldingWidth => MidfielderHoldingWidthState::default().process(ctx),
             MidfielderState::Running => MidfielderRunningState::default().process(ctx),
+            MidfielderState::Shooting => MidfielderShootingState::default().process(ctx),
+            MidfielderState::DistanceShooting => {
+                MidfielderDistanceShootingState::default().process(ctx)
+            }
             MidfielderState::Tackling => MidfielderTacklingState::default().process(ctx),
             MidfielderState::Heading => MidfielderHeadingState::default().process(ctx),
             other => panic!("no handler wired for {other:?}"),
@@ -257,6 +262,29 @@ impl Pitch {
 
     fn anchor(&self, id: u32) -> Vector3<f32> {
         self.with_ctx(id, |ctx| ctx.team().my_anchor())
+    }
+}
+
+#[test]
+fn a_midfielder_waits_for_volley_height_before_releasing_his_shot() {
+    for (state, x) in [
+        (MidfielderState::Shooting, 789.),
+        (MidfielderState::DistanceShooting, 675.),
+    ] {
+        let mut pitch = Pitch::new();
+        pitch.stand(MR, x, 247.).on_the_ball(MR);
+        pitch.field.get_player_mut(MR).unwrap().pending_shot_reason = Some("MID_SHOOT");
+        // The right attacking midfielder in seed 1967 sent four refused
+        // shots while the same ball was still dropping from his chest.
+        for height in [2.14, 2.02, 1.88, 1.74] {
+            pitch.field.ball.position.z = height;
+            assert!(pitch.process(MR, state).is_none());
+        }
+        pitch.field.ball.position.z = AerialReach::VOLLEY;
+        let mut strike = pitch.process(MR, state).expect("the ball is playable");
+        assert!(strike.events.drain().any(|e| matches!(e,
+            Event::PlayerEvent(PlayerEvent::Shoot(shot)) if shot.reason == "MID_SHOOT"
+        )));
     }
 }
 

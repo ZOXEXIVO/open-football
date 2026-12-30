@@ -32,6 +32,10 @@ impl StateProcessingHandler for ForwardFinishingState {
             ));
         }
 
+        if ctx.ball().waiting_for_drop() {
+            return None;
+        }
+
         // Drifted out of finishing range — hand back to the general shot
         // state, which owns range shooting and its own abort gates.
         if !self.is_within_shooting_range(ctx) {

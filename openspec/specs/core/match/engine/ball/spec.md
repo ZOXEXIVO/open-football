@@ -14,6 +14,10 @@ The following rules apply to assigning own goals.
 - How long the defender had the ball SHALL NOT decide whose goal it is.
 - An own goal SHALL carry no assist.
 
+#### Scenario: The runner carries an intercepted ball into his own net
+- **WHEN** a player brings an opponent's pass under control and dribbles across his own goal line between the posts
+- **THEN** the engine records an own goal against the carrier
+
 #### Scenario: Own goal credited correctly
 - **WHEN** a defending player deflects a cross into his own goal
 - **THEN** the goal is added to the opposing team's tally and recorded as an own goal against the defending player, with no goal or assist for any attacker
@@ -320,6 +324,17 @@ Outcomes that leave the ball loose — a deflection, a glance, a knocked-away ta
 
 ### Requirement: Reception, carry and contact never relocate the ball
 On every tick while the ball is in play, no reception, carry, grant or contact SHALL write the ball's position. The ball's position SHALL change only by its own motion — its velocity, the carry expressed as velocity, and collision resolution against a body or the woodwork within the tick's own travel. Placing the ball for a restart and the netting are the only relocations.
+
+#### Scenario: The dribbler takes the ball over a line
+- **WHEN** a live ball crosses a touchline or passes the goal line wide while still assigned to a player
+- **THEN** the engine awards the throw-in, corner or goal kick without moving the ball back infield
+- **AND** an active carry ends at the crossing
+- **AND** a restart taker collecting a ball outside the pitch does not trigger a new award
+
+#### Scenario: A clearance follows an interception
+- **WHEN** the ball is assigned to an interceptor and his first action is to clear it out
+- **THEN** his clearance counts as the last touch for the restart
+- **AND** a player assigned a ball he has yet to touch does not supersede a previous deflection
 
 #### Scenario: The relocation census
 - **WHEN** a batch of matches is run under the whole-tick relocation census

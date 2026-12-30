@@ -26,8 +26,8 @@ use crate::r#match::shared_states::{
     ChallengeKind, ClosingPoint, LooseBallChase, OffBallSpacing, ShapeTempo,
 };
 use crate::r#match::{
-    ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort, PassOriginRestart,
-    StateProcessingContext, StateProcessingResult,
+    Ball, ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MovementEffort,
+    PassOriginRestart, StateProcessingContext, StateProcessingResult,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::KeeperActionDiag;
@@ -1061,6 +1061,7 @@ impl PlayerMatchState {
                 ceiling.max_speed,
                 sc::minute_from_ms(context.total_match_time),
             );
+            let velocity = Self::follow_touch(player, tick_context, velocity);
             // The restart taker may need to collect a ball beyond the line.
             let velocity = if tick_context.ball.restart_taker == Some(player.id) {
                 velocity
@@ -1074,6 +1075,53 @@ impl PlayerMatchState {
             };
             Self::integrate_velocity(player, context, &ceiling, velocity);
         }
+    }
+
+    /// A runner can cushion a pass a stride before he can tap it again.
+    /// Finish that stride before turning away, or he spends the next few
+    /// seconds repeatedly losing and reclaiming the same rolling ball.
+    fn follow_touch(
+        player: &MatchPlayer,
+        tick: &GameTickContext,
+        requested: Vector3<f32>,
+    ) -> Vector3<f32> {
+        let ball = &tick.ball;
+        if ball.controlled_by != Some(player.id)
+            || ball.current_owner != Some(player.id)
+            || ball.restart_taker.is_some()
+            || ball.kickoff_taker.is_some()
+            || !matches!(
+                player.state,
+                PlayerState::Defender(DefenderState::Running | DefenderState::Passing)
+                    | PlayerState::Midfielder(
+                        MidfielderState::Running
+                            | MidfielderState::Dribbling
+                            | MidfielderState::Passing
+                    )
+                    | PlayerState::Forward(
+                        ForwardState::Running | ForwardState::Dribbling | ForwardState::Passing
+                    )
+            )
+        {
+            return requested;
+        }
+        let at = tick.positions.ball.position;
+        if at.z > Ball::DECK || Ball::at_feet(at, player.position) {
+            return requested;
+        }
+        // Keep his chosen run if it already takes him through the touch.
+        // Otherwise match the roll and close the gap over a short step.
+        // Normal turning, acceleration and boundary limits still apply.
+        const STEP_TICKS: f32 = 20.;
+        let roll = ball.carry_velocity;
+        let gap = at - player.position;
+        let closing = requested - roll;
+        let ticks = (gap.xy().dot(&closing.xy()) / closing.xy().norm_squared().max(1e-6))
+            .clamp(0., STEP_TICKS);
+        if (gap - closing * ticks).xy().norm_squared() <= Ball::AT_FEET.powi(2) {
+            return requested;
+        }
+        Vector3::new(roll.x + gap.x / STEP_TICKS, roll.y + gap.y / STEP_TICKS, 0.)
     }
 
     fn speed_ceiling(

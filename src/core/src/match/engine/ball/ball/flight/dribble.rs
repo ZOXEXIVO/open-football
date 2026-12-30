@@ -8,6 +8,7 @@ use nalgebra::Vector3;
 pub(crate) struct Dribble {
     age: u8,
     slip: f32,
+    last_run: Vector3<f32>,
 }
 
 impl Dribble {
@@ -59,6 +60,8 @@ impl Dribble {
     pub(super) fn step(ball: &mut Ball, carrier: Carrier) {
         let state = &mut ball.dribble;
         state.roll(&mut ball.velocity);
+        let previous = state.last_run;
+        state.last_run = carrier.velocity;
         if !Ball::at_feet(ball.position, carrier.position) {
             return;
         }
@@ -74,6 +77,20 @@ impl Dribble {
         // calls for an earlier touch, provided a boot can reach the ball.
         let ticks = 44.0 + 24.0 * (speed / 0.65).min(1.0);
         let offset = ball.position - carrier.position;
+        // A braking runner needs a shorter touch. When the ball is still
+        // at his boot but separating along the direction he is braking,
+        // cushion it instead of pushing it out in the old direction.
+        if state.age >= 10
+            && offset.dot(&(previous - run)) > 0.
+            && offset.dot(&(ball.velocity - run)) > 0.
+            && offset.dot(&run) > 0.
+        {
+            ball.velocity = run - offset * (Ball::CARRY_BOUND / Ball::AT_FEET);
+            ball.velocity.z = 0.;
+            state.slip = 0.;
+            state.age = 0;
+            return;
+        }
         let adjust = (ball.velocity - run).norm_squared() > Ball::CARRY_BOUND.powi(2)
             || offset.dot(&run) < 0.0;
         // A dead ball at his feet needs a kick as he sets off, even

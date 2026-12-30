@@ -18,6 +18,10 @@ impl StateProcessingHandler for DefenderShootingState {
             return Some(DefenderRead::change(ctx));
         }
 
+        if ctx.ball().waiting_for_drop() {
+            return None;
+        }
+
         // Last-second quality check: defenders should almost never shoot from distance
         let distance_to_goal = ctx.ball().distance_to_opponent_goal();
         if distance_to_goal > 35.0 && !ctx.player().has_clear_shot() {

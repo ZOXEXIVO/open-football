@@ -27,6 +27,10 @@ impl StateProcessingHandler for MidfielderDistanceShootingState {
             return Some(MidfielderRead::change(ctx));
         }
 
+        if ctx.ball().waiting_for_drop() {
+            return None;
+        }
+
         // Per-player cooldown — same reasoning as forwards. A long
         // shot requires planted feet and clean contact; a player who
         // just struck the ball hasn't reset yet.

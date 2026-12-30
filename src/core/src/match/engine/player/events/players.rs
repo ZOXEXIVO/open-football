@@ -8804,10 +8804,11 @@ impl PlayerEventDispatcher {
         } else {
             TouchKind::Clearance
         };
-        // A ball cleared out of the air was never his, so nothing else
-        // books the contact: put behind, it is his side that concedes the
-        // corner.
-        if field.ball.current_owner != Some(clearer_id)
+        // A clearance can be his first recorded touch, even when the
+        // loose-ball scan already assigned him possession. A stale touch
+        // here gives his side the throw after he puts it out.
+        if (field.ball.current_owner != Some(clearer_id)
+            || field.ball.last_touch_player_id != Some(clearer_id))
             && let Some(team_id) = field.get_player(clearer_id).map(|p| p.team_id)
         {
             #[cfg(feature = "match-logs")]

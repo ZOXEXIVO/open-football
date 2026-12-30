@@ -108,6 +108,38 @@ fn shoot_wide(field: &mut MatchField, context: &MatchContext, exit_y: f32) {
         .check_wide_of_goal(context, &players, &mut events);
 }
 
+#[test]
+fn an_outfielder_running_the_ball_over_the_byline_ends_the_carry() {
+    for defending in [true, false] {
+        let (mut field, context) = kickoff();
+        let gk = keeper_at(&mut field, Vector3::new(20., 272., 0.));
+        let defender = team_mate(&field, gk);
+        let (forward, _) = attacker(&field);
+        let (runner, previous, restart) = if defending {
+            (defender, forward, PassOriginRestart::Corner)
+        } else {
+            (forward, defender, PassOriginRestart::GoalKick)
+        };
+        let previous_team = team_of(&field, previous);
+        let b = &mut field.ball;
+        b.kickoff_taker = None;
+        b.record_touch(previous, previous_team, context.current_tick() - 50, true);
+        b.current_owner = Some(runner);
+        b.controlled_by = Some(runner);
+        b.carry_owner = Some(runner);
+        b.position = Vector3::new(-1., 140., 0.);
+        b.velocity = Vector3::new(-0.3, 0., 0.);
+        b.check_wide_of_goal(&context, &field.players, &mut EventCollection::new());
+        b.check_boundary_collision(&context);
+        assert_eq!(b.pass_origin_restart, restart);
+        assert_eq!(b.carry_owner, None);
+        assert_eq!(b.controlled_by, None);
+        if RunOff::armed() {
+            assert_eq!(b.position.x, -1.);
+        }
+    }
+}
+
 /// **The ball is not moved at all when it goes out — it carries on.**
 ///
 /// It used to be written onto the goal-kick spot: first a 6.3 m jump into

@@ -202,6 +202,14 @@ For every player who featured in the match, the system SHALL record a stat line 
 - **WHEN** a goalkeeper faces one or more shots on target during the match
 - **THEN** the recorded stat line includes saves made, shots faced, and the expected-goals value of the shots faced, distinct from an outfield player's stat line
 
+### Requirement: A player chasing an aerial delivery can leave his position
+While the aerial contest is open, a player elected to chase the dropping ball SHALL be able to move towards the contact point without being pulled back into formation.
+
+#### Scenario: An attacker waits for a high cross
+- **WHEN** a striker is close to the predicted contact point but the incoming cross is still far away
+- **THEN** he stays in reach of the drop even if his normal position is several metres upfield
+- **AND** the usual contest decides who plays the ball
+
 ### Requirement: The winner of a decided aerial contest goes to meet the ball
 When an aerial contest has been decided and its ball is still being delivered, the winner SHALL go to meet it,
 whatever he was doing, short of an action already under way that cannot be abandoned. This SHALL hold for every role,
@@ -1575,6 +1583,31 @@ Any rule that times how long a forward has had the ball, to make him release it,
 #### Scenario: A first-time strike is first time
 - **WHEN** a forward has had the ball for a second
 - **THEN** a rule that applies only to the first moment after receiving it no longer applies to him, however recently he changed state
+
+### Requirement: An outfielder waits for a playable volley
+An outfielder preparing to shoot SHALL wait until the ball is within striking height before requesting a kick.
+
+#### Scenario: A player is waiting to volley a dropping ball
+- **WHEN** he has chosen to shoot and the ball is above his striking reach
+- **THEN** he waits for the ball to drop before attempting the kick
+- **AND** losing possession cancels the attempt
+
+### Requirement: An outfielder follows his first touch
+An outfielder who controls a ground ball before his next dribbling touch is in reach SHALL follow the moving ball until he can play it. He SHALL remain subject to normal acceleration, turning, speed and boundary limits.
+
+#### Scenario: A receiver turns after coming towards a short pass
+- **WHEN** the player wants to turn and the controlled ball would roll beyond his next stride
+- **THEN** he finishes the step towards the ball before turning
+- **AND** he avoids repeatedly losing control and returning to chase the same uncontested pass
+
+#### Scenario: A runner slows down to turn
+- **WHEN** the runner is braking and the ball is still moving away ahead of his feet
+- **THEN** he can cushion it on his next touch within boot reach
+
+#### Scenario: A retreating player can prevent an own goal
+- **WHEN** his controlled touch is within kicking reach and will roll into his own goal within the next half second
+- **THEN** he plays the ball away from goal even if no opponent is pressing
+- **AND** this action requires a live ball and leaves his normal decisions intact on a roll stopping short or going wide
 
 ### Requirement: A wide carrier takes the byline, then the box
 A carrier in a wide area of the attacking third who is being shown down the line, or whose run down the outside is open, SHALL drive toward the byline. This holds whatever his role and position in the formation.

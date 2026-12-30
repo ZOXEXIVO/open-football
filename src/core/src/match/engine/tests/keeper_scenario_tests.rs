@@ -4,11 +4,9 @@
 //! the boundary between a first touch, a pickup and a pass that goes wide.
 //!
 //! cargo test -p core --lib --profile fast synthetic_keeper_ -- --include-ignored --nocapture
-use super::goal_celebration_tests::squad;
-use super::recording_globals::RecordingGlobals;
-use crate::MatchRuntime;
+use super::synthetic_match::{Engine, export, full_match, squads};
+use crate::club::team::tactics::MatchTacticType;
 use crate::r#match::engine::ball::ball::KeeperResult;
-use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
 use crate::r#match::events::EventCollection;
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
@@ -18,63 +16,17 @@ use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::passing::CrossType;
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::{
-    Ball, GameTickContext, MatchContext, MatchField, MatchPlayerCollection, MatchRng, MatchSquad,
-    PassOriginRestart, PlayerSide, RecordingScope, ResultMatchPositionData, SaveOutcome,
-    ShotTarget,
+    Ball, GameTickContext, MatchContext, MatchField, MatchPlayerCollection, MatchRng,
+    PassOriginRestart, PlayerSide, ResultMatchPositionData, SaveOutcome, ShotTarget,
 };
 use nalgebra::Vector3;
 use serde::{Serialize, Serializer};
-use std::env::var_os;
-use std::fs::{create_dir_all, write};
-use std::path::PathBuf;
-
-type Engine = FootballEngine<840, 545>;
-
-fn teams() -> (MatchSquad, MatchSquad) {
-    let mut home = squad(1, 100);
-    let mut away = squad(2, 200);
-    for team in [&mut home, &mut away] {
-        for p in &mut team.main_squad {
-            p.skills.mental.raise_floor(12.);
-            p.skills.technical.raise_floor(12.);
-            p.skills.physical.raise_floor(12.);
-            if p.tactical_position.current_position.is_goalkeeper() {
-                p.skills.goalkeeping.raise_floor(12.);
-            }
-        }
-    }
-    (home, away)
-}
-
-fn export(name: &str, data: &impl Serialize) {
-    if let Some(path) = var_os("MATCH_KEEPER_REVIEW") {
-        let dir = PathBuf::from(path);
-        create_dir_all(&dir).unwrap();
-        write(
-            dir.join(format!("{name}.json")),
-            serde_json::to_vec(data).unwrap(),
-        )
-        .unwrap();
-    }
-}
 
 #[test]
 #[ignore = "play and optionally record three full seeded matches"]
 fn synthetic_keeper_match() {
-    let _guard = RecordingGlobals::lock();
     for seed in [1967, 42, 1703] {
-        let (mut home, mut away) = teams();
-        // Otherwise all eleven tie on penalty skill and the lowest id
-        // sends both keepers upfield to take every penalty.
-        for team in [&mut home, &mut away] {
-            team.main_squad[9].skills.technical.penalty_taking = 18.;
-        }
-        let previous = (MatchRuntime::recording_scope(), MatchRuntime::events_mode());
-        MatchRuntime::set_recording_scope(RecordingScope::Full);
-        MatchRuntime::set_events_mode(true);
-        let result = Engine::play_seeded(home, away, true, false, false, Some(seed));
-        MatchRuntime::set_recording_scope(previous.0);
-        MatchRuntime::set_events_mode(previous.1);
+        let result = full_match(MatchTacticType::T442, seed);
         let data = result.position_data;
         println!(
             "Seed {seed} recorded {} ball samples",
@@ -88,7 +40,7 @@ fn synthetic_keeper_match() {
             );
             assert!(data.player_track(id).is_some());
         }
-        export(&format!("match-{seed}"), &data);
+        export("MATCH_KEEPER_REVIEW", &format!("match-{seed}"), &data);
     }
 }
 
@@ -102,6 +54,7 @@ enum Play {
     Corner,
     BackPass,
     Retreat,
+    LostTouch,
     Run,
     Spill,
 }
@@ -170,11 +123,13 @@ impl Passage {
         add("stray_backpass", BackPass, (20., -13.), (101., 26., 0.), (-0.82, 0., 0.), None);
         add("retreating_teammate", Retreat, (49., 9.), (78.4, 13.6, 0.), (-0.3, -0.02, 0.), Some((80.8, 10.1)));
         add("retreat_wide", Retreat, (36., -11.), (72., 12., 0.), (-0.37, 0.01, 0.), Some((73., 11.)));
+        // Start at the actual loss of control. A clean retreat can now end in a pass.
+        add("lost_touch", LostTouch, (14.15, 8.57), (21.35, 9.80, 0.), (-0.209, -0.014, 0.), Some((26.40, 8.37)));
         plays
     }
 
     fn trace(self, side: PlayerSide, seed: u64) -> Vec<Frame> {
-        let (home, away) = teams();
+        let (home, away) = squads(MatchTacticType::T442);
         let players = MatchPlayerCollection::from_squads(&home, &away);
         let mut field = MatchField::new(840, 545, home, away);
         let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
@@ -186,7 +141,7 @@ impl Passage {
         } else {
             (200, 109)
         };
-        let runner = if self.play == Play::Retreat {
+        let runner = if matches!(self.play, Play::Retreat | Play::LostTouch) {
             keeper + 8
         } else {
             opponent
@@ -216,6 +171,12 @@ impl Passage {
                         TransitionSource::Reset,
                     );
                     v((-0.35, 0.08, 0.))
+                } else if self.play == Play::LostTouch {
+                    p.transition_to(
+                        PlayerState::Midfielder(MidfielderState::TakeBall),
+                        TransitionSource::Reset,
+                    );
+                    v((-0.09, -0.05, 0.))
                 } else if self.play == Play::Run {
                     v(self.velocity)
                 } else {
@@ -259,6 +220,10 @@ impl Passage {
                     struck_from: b.position,
                     seen_from: b.position,
                 });
+            }
+            Play::LostTouch => {
+                b.current_owner = Some(runner);
+                b.record_touch(runner, runner / 100, ctx.current_tick() - 12, true);
             }
             Play::Run | Play::Retreat => {
                 b.current_owner = Some(runner);
@@ -468,7 +433,7 @@ fn synthetic_keeper_respects_a_teammates_touch() {
         (-0.06, 0., 7., false, 108), // stopping short
         (0.2, 0., 7., false, 108),   // moving upfield
     ] {
-        let (home, away) = teams();
+        let (home, away) = squads(MatchTacticType::T442);
         let players = MatchPlayerCollection::from_squads(&home, &away);
         let mut field = MatchField::new(840, 545, home, away);
         let ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
@@ -514,7 +479,7 @@ fn synthetic_keeper_grid() {
                         };
                         let frames = p.trace(PlayerSide::Left, 1703);
                         let name = format!("grid_{play:?}_{pace}_{y}_{dy}_{start}");
-                        export(&name, &frames);
+                        export("MATCH_KEEPER_REVIEW", &name, &frames);
                         check_trace(&name, &frames);
                         let last = frames.last().unwrap();
                         let controlled = frames.iter().any(|f| f.controlled == Some(100));
@@ -550,7 +515,7 @@ fn synthetic_keeper_passages() {
             for seed in [11, 42, 1703] {
                 let frames = play.trace(side, seed);
                 let name = format!("{}-{side:?}-{seed}", play.name);
-                export(&name, &frames);
+                export("MATCH_KEEPER_REVIEW", &name, &frames);
                 check_trace(&name, &frames);
                 let last = frames.last().unwrap();
                 held += usize::from(last.hands);
@@ -596,6 +561,15 @@ fn synthetic_keeper_passages() {
                         !entered(GoalkeeperState::Diving),
                         "{name} went down for a ball out of reach"
                     ),
+                    "lost_touch" => {
+                        assert!(
+                            frames
+                                .iter()
+                                .any(|f| matches!(f.controlled, Some(100 | 200))),
+                            "{name} let the loose touch roll through him"
+                        );
+                        assert!(!last.goal, "{name} conceded");
+                    }
                     _ if play.play == Play::Retreat => {
                         // Give ground before the carrier loses his first touch.
                         let early = &frames[..=50];
@@ -612,8 +586,8 @@ fn synthetic_keeper_passages() {
                         let covered = frames
                             .iter()
                             .any(|f| matches!(f.controlled, Some(100 | 200)));
-                        assert_eq!(covered, play.name == "retreating_teammate", "{name}");
-                        assert!(!last.goal, "{name} let the loose touch roll through him");
+                        assert!(!covered, "{name} took the ball from his teammate");
+                        assert!(!last.goal, "{name} conceded");
                     }
                     _ if play.play == Play::Shot => assert!(
                         entered(GoalkeeperState::Catching) || entered(GoalkeeperState::Diving),

@@ -115,6 +115,22 @@ fn into_the_net(
 }
 
 #[test]
+fn a_controlled_dribble_into_own_net_supersedes_the_previous_toucher() {
+    let (mut field, context) = kickoff();
+    let passer = outfielder(&field, PlayerSide::Left, 0);
+    let runner = outfielder(&field, PlayerSide::Right, 0);
+    touch(&mut field, &context, passer);
+    field.ball.current_owner = Some(runner);
+    field.ball.controlled_by = Some(runner);
+    field.ball.position = Vector3::new(841., 272.5, 0.);
+    let mut events = EventCollection::new();
+    field.ball.check_goal(&context, &mut events);
+    assert!(events.drain().into_iter().any(|e| matches!(e,
+        Event::BallEvent(BallEvent::Goal(g)) if g.auto_goal && g.goalscorer_player_id==Some(runner)
+    )));
+}
+
+#[test]
 fn scoring_delivery_counts_one_attempt_even_after_an_earlier_miss() {
     for previous_miss in [false, true] {
         let (mut field, mut context) = kickoff();

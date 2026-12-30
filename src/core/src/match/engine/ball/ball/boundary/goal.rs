@@ -183,9 +183,7 @@ impl Ball {
         context: &MatchContext,
     ) -> GoalCredit {
         let Some(toucher) = self
-            .last_touch_player_id
-            .or(self.current_owner)
-            .or(self.previous_owner)
+            .boundary_toucher()
             .and_then(|id| context.players.by_id(id))
         else {
             return GoalCredit::default();
@@ -789,18 +787,12 @@ impl Ball {
             return;
         }
 
-        // Nor a ball somebody is holding — see `check_wide_of_goal`. It
-        // cannot reach `is_over_goal` today (a carried ball rides at
-        // 1.15 m and the bar is at 2.44) but the rule is the same one and
-        // stating it here costs a branch.
-        if self.current_owner.is_some() {
+        let Some(over_side) = context.goal_positions.is_over_goal(self.position) else {
+            return;
+        };
+        if self.held_for_restart() {
             return;
         }
-
-        let over_side = match context.goal_positions.is_over_goal(self.position) {
-            Some(side) => side,
-            None => return,
-        };
 
         #[cfg(feature = "match-logs")]
         if self.cached_shot_target.is_some() {
@@ -829,9 +821,7 @@ impl Ball {
         // kick against the side he made it against. Same last-toucher
         // test `check_wide_of_goal` has always used, and the same award.
         let last_toucher_side: Option<PlayerSide> = self
-            .last_touch_player_id
-            .or(self.previous_owner)
-            .or(self.current_owner)
+            .boundary_toucher()
             .and_then(|pid| players.iter().find(|p| p.id == pid))
             .and_then(|p| p.side);
         if last_toucher_side == Some(defending_side) {
@@ -934,7 +924,9 @@ impl Ball {
 
         // Also resolve an untouched restart that cannot score directly.
         let outside_posts = (self.position.y - goal_center_y).abs() > goal_half_width;
-        if self.current_owner.is_some() {
+        // A live dribble can cross the line while still assigned to the
+        // runner. Resolve it here before the boundary fallback moves it.
+        if self.held_for_restart() {
             return;
         }
 
@@ -963,9 +955,7 @@ impl Ball {
         // reason the engine ran ~0.5 corners/match vs ~10 real. Falls back
         // to the owner when no touch is recorded.
         let last_toucher_side: Option<PlayerSide> = self
-            .last_touch_player_id
-            .or(self.previous_owner)
-            .or(self.current_owner)
+            .boundary_toucher()
             .and_then(|pid| players.iter().find(|p| p.id == pid))
             .and_then(|p| p.side);
 
