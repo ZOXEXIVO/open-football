@@ -4,11 +4,15 @@
 use super::kickoff_tests::{everybody_at, squad_for};
 use super::recording_globals::RecordingGlobals;
 use crate::r#match::player::diagnostics::carry_census::Cause;
+use crate::r#match::player::diagnostics::defender_census::DefenderCensus;
 use crate::r#match::squad::squad::MatchSquad;
 use crate::r#match::{FootballEngine, MatchCalibrationStats, MatchResultRaw, RecordingScope};
-use crate::mid_run_diag::KeeperActionDiag;
+use crate::mid_run_diag::{CLEAR_REASON_NAMES, ClearDiag, KeeperActionDiag};
 use crate::utils::random::engine::RandomEngine;
-use crate::{MatchRuntime, MatchTacticType, PlayerPositionType as Position, Tactics};
+use crate::{
+    MatchRuntime, MatchTacticType, PlayerFieldPositionGroup, PlayerPositionType as Position,
+    Tactics,
+};
 use rayon::prelude::*;
 use serde_json::to_vec;
 use std::env::var;
@@ -69,6 +73,18 @@ fn describe(i: usize, result: &MatchResultRaw) {
     assert!(r.peak_frames <= 201);
     let mut stats = MatchCalibrationStats::new();
     stats.record(result);
+    let mut tackles = 0;
+    let mut clearances = 0;
+    let mut box_clearances = 0;
+    for player in result.player_stats.values() {
+        if player.position_group == PlayerFieldPositionGroup::Defender {
+            tackles += player.tackles;
+            clearances += player.clearances;
+            let zones = &player.zone_stats;
+            box_clearances += zones.clearances_own_box + zones.clearances_own_six_yard;
+        }
+    }
+    println!("backs {i} {tackles} {clearances} {box_clearances}");
     println!("reversals {i} {}", r.quick_reversals);
     println!(
         "guard {i} {} {} {} {} {} {} {} {} {} {:.4} {} {} {} {} {}",
@@ -180,6 +196,14 @@ fn carry_batch() {
             }
         }
         println!("elapsed {pair} {:?}", start.elapsed());
+    }
+    let backs = DefenderCensus::snapshot();
+    println!(
+        "defender challenges [won, missed, foul] block {:?} slide {:?}",
+        backs.challenge_outcomes[0], backs.challenge_outcomes[1]
+    );
+    for (reason, count) in CLEAR_REASON_NAMES.into_iter().zip(ClearDiag::snapshot()) {
+        println!("clearance decisions {reason} {count}");
     }
 }
 

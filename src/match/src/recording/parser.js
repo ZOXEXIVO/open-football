@@ -44,6 +44,7 @@ onmessage = async (event) => {
         });
         const meta = JSON.stringify({
             events: doc.events || [],
+            tackles: doc.tackles || [],
             states: doc.states || {},
             keeperMotion: doc.keeperMotion,
         });

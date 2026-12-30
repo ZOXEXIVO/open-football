@@ -1,5 +1,7 @@
 {
   "league_phase": "Fase de liga",
+  "goals_for_short": "GP",
+  "goals_against_short": "GC",
   "goals_for": "Gols marcados",
   "goals_against": "Gols sofridos",
   "aggregate": "Agregado",

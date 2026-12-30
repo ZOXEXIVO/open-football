@@ -9,6 +9,7 @@ use crate::r#match::engine::psychology::{ActionLapse, LapseFamily};
 use crate::r#match::player::PlayerSide;
 use crate::r#match::player::events::PlayerEvent;
 use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::strategies::players::ops::clearance::ClearanceCall;
 use crate::r#match::player::strategies::shared::players::ops::defender_skill::DefenderSkillProfile;
 use crate::r#match::{
     ConditionContext, StateChangeResult, StateProcessingContext, StateProcessingHandler,
@@ -34,8 +35,7 @@ impl StateProcessingHandler for DefenderClearingState {
             return Some(DefenderRead::change(ctx));
         }
 
-        // Wait a few ticks before clearing to allow the player to reach the ball
-        if ctx.in_state_time < 5 {
+        if ctx.in_state_time < 5 && !ClearanceCall::first_time(ctx) {
             return None;
         }
 
@@ -75,34 +75,38 @@ impl StateProcessingHandler for DefenderClearingState {
         #[cfg(feature = "match-logs")]
         LapseDiag::note(LapseFamily::Clearance, poor_clearance);
 
-        // NB "hook it behind for a corner" — the largest real-world
-        // corner source — was implemented here and REMOVED, because this
-        // state does not run: `Defender: Clearing` is below 0.25% of AI
-        // ticks in the state census, so the logic was correct and dead.
-        // Defensive clearances in this engine happen in the cross
-        // contest's headed-clear branch (`resolve_cross_contest`) and in
-        // the heading states, not here.
         let halfway_x = field_width * 0.5;
         let nominal_target_x = if is_left_side {
             halfway_x.max(ball_position.x + 30.0)
         } else {
             halfway_x.min(ball_position.x - 30.0)
         };
-        // Distance multiplier — strong + technique extend the kick;
-        // poor clearances land short.
+        // Under pressure near goal, aim ten metres into the other half.
+        // A wide escape can still go into touch well short of halfway.
+        let relief = if ClearanceCall::first_time(ctx) {
+            80.0
+        } else {
+            0.0
+        };
+        let distance = (nominal_target_x - ball_position.x).abs() + relief;
         let distance_mult = (0.75
             + (ctx.player.skills.physical.strength / 20.0).powf(1.20) * 0.25
             + (ctx.player.skills.technical.technique / 20.0).powf(1.30) * 0.15)
             .clamp(0.55, 1.20);
-        let distance_mult = if poor_clearance {
-            distance_mult * 0.55
-        } else {
-            distance_mult
-        };
-        // How far it goes is the man; WHERE it goes is [`Self::aim`], and
-        // it is scored at the distance the kick actually covers — who can
-        // reach the ball is a question about where it lands.
-        let reach = (nominal_target_x - ball_position.x).abs() * distance_mult;
+        let execution =
+            (0.85 + def_profile.clearance_profile * 0.30) * def_profile.clearance_condition_mult;
+        let reach = distance * distance_mult * execution * if poor_clearance { 0.36 } else { 1.0 };
+        let apex_metres = if at_boundary { 12.0 } else { 9.0 };
+        let apex_mult = 0.85 + (ctx.player.skills.technical.technique / 20.0).powf(1.30) * 0.15;
+        let z_velocity = Ball::launch_speed_for_apex(
+            apex_metres * apex_mult * if poor_clearance { 0.55 } else { 1.0 },
+        );
+        // Score the fan where the ball can actually come down.
+        let reach = reach.min(Ball::ballistic_range(
+            Ball::MAX_CLEARANCE_SPEED,
+            z_velocity,
+            ball_position.z,
+        ));
         let aim = self.aim(ctx, is_left_side, reach);
 
         // Execution error, across the line of the kick rather than
@@ -112,36 +116,14 @@ impl StateProcessingHandler for DefenderClearingState {
         let extra_y_error = if poor_clearance { 22.0 } else { 6.0 };
         let across = Vector3::new(-aim.y, aim.x, 0.0) * (y_jitter * extra_y_error * y_error_scale);
 
-        let target_position = ball_position + aim * reach + across;
-        let to_target = target_position - ball_position;
+        let to_target = aim * reach + across;
         let to_target_dist = to_target.norm().max(0.1);
         let direction_to_target = to_target / to_target_dist;
 
-        // Lofted clearance, solved the same way a lofted pass is: pick how
-        // high the hoof goes (in metres), which fixes its hang time, and
-        // the horizontal speed then follows from the distance it has to
-        // cover. A clean clearance is a controlled outlet that finds the
-        // touchline area; a poor one is a weak skewed strike that drops
-        // short and rolls back into trouble.
-        //
-        // Previously the two components were independent constants — 4-5
-        // u/tick horizontally and 5-6 "z" — fitted to a gravity that was
-        // 160× too strong in metres. That produced a 40 m hoof with a
-        // 0.6 s hang time, and the numbers only worked as a pair, so
-        // neither could be reasoned about on its own.
-        let apex_metres = if at_boundary { 12.0 } else { 9.0 };
-        let apex_mult = 0.85 + (ctx.player.skills.technical.technique / 20.0).powf(1.30) * 0.15;
-        let z_velocity = Ball::launch_speed_for_apex(
-            apex_metres * apex_mult * if poor_clearance { 0.55 } else { 1.0 },
-        );
-
-        let speed_mult =
-            (0.85 + def_profile.clearance_profile * 0.30) * def_profile.clearance_condition_mult;
-        // Reach the aim point within the hang time, then trim by execution.
-        let hang = Ball::hang_ticks(z_velocity).max(1.0);
-        let clear_speed =
-            ((to_target_dist / hang) * speed_mult * if poor_clearance { 0.65 } else { 1.0 })
-                .clamp(0.30, Ball::MAX_CLEARANCE_SPEED);
+        // Use the same air resistance as the live flight. Dividing by
+        // drag-free hang time dropped the ball well short of the chosen lane.
+        let clear_speed = Ball::launch_for_range(to_target_dist, z_velocity, ball_position.z)
+            .clamp(0.30, Ball::MAX_CLEARANCE_SPEED);
         let horizontal_velocity = direction_to_target * clear_speed;
 
         let ball_velocity = Vector3::new(horizontal_velocity.x, horizontal_velocity.y, z_velocity);

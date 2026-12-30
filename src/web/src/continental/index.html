@@ -1,34 +1,62 @@
 {% extends "layout.html" %}
 
+{% macro club(link, lang) %}
+    {% if link.slug.is_empty() %}{{ link.name }}{% else %}<a href="/{{ lang }}/teams/{{ link.slug }}">{{ link.name }}</a>{% endif %}
+{% endmacro %}
+
+{% macro score(result) %}
+    {% if let Some(s) = result %}{{ s.0 }}–{{ s.1 }}{% else %}–{% endif %}
+{% endmacro %}
+
+{% macro winner(label) %}
+    <i class="fa fa-check" role="img" title="{{ label }}" aria-label="{{ label }}"></i>
+{% endmacro %}
+
 {% block submenu %}
 <div class="fm-tabbar">
-    <a class="fm-tab active" href="{{ path }}">{{ title }}</a>
-    {% for year in edition.years %}<a class="fm-tab" href="{{ path }}?year={{ year }}">{{ year }}</a>{% endfor %}
+    <a class="fm-tab{% if edition.selected_year.is_none() %} active{% endif %}" href="{{ path }}">{{ title }}</a>
+    {% for year in edition.years %}
+    <a class="fm-tab{% if edition.selected_year.as_ref() == Some(year) %} active{% endif %}" href="{{ path }}?year={{ year }}">{{ year }}</a>
+    {% endfor %}
+    {% if !edition.groups.is_empty() && !edition.ties.is_empty() %}
+    <a class="fm-tab ms-auto{% if edition.league %} d-lg-none{% endif %}" href="#rounds">
+        {{ i18n.t("rounds") }} <i class="fa fa-chevron-down ms-2"></i>
+    </a>
+    {% endif %}
 </div>
 {% endblock %}
 
 {% block content %}
-<div class="fm-page">
-    <div class="fm-panel-head">
-        <h3>{{ i18n.t(edition.stage) }}
-        {% if let Some(champion) = edition.champion %} · {{ i18n.t("champion") }} {{ champion.name }}{% endif %}</h3>
-    </div>
-
+<div class="fm-page fm-continental">
     {% if edition.groups.is_empty() && edition.ties.is_empty() %}
     <section class="fm-panel">
+        <div class="fm-panel-head"><h3>{{ i18n.t(edition.stage) }}</h3></div>
         <div class="fm-empty">{{ i18n.t("competition_not_started") }}</div>
     </section>
+    {% else if let Some(champion) = edition.champion %}
+    <div class="fm-panel-head mb-3">
+        <h3>{{ i18n.t(edition.stage) }} · {{ i18n.t("champion") }} {% call club(champion, lang) %}{% endcall %}</h3>
+    </div>
+    {% else if edition.stage == "stage_group_stage" %}
+    <div class="fm-panel-head mb-3"><h3>{{ i18n.t(edition.stage) }}</h3></div>
     {% endif %}
 
-    {% if !edition.groups.is_empty() %}
     <div class="row g-3">
         {% for group in edition.groups %}
-        <div class="{% if edition.league %}col-12{% else %}col-md-6{% endif %}">
+        <div class="{% if !edition.league %}col-md-6{% else if !edition.ties.is_empty() %}col-lg-7{% else %}col-12{% endif %}">
             <section class="fm-panel">
                 <div class="fm-panel-head">
                     <h3>{{ group.name }}</h3>
+                    <div class="fm-legend">
+                        {% if edition.league %}
+                        <span><i class="legend-dot ucl"></i> 1–8 · {{ i18n.t("round_of_16") }}</span>
+                        <span><i class="legend-dot uel"></i> 9–24 · {{ i18n.t("playoffs") }}</span>
+                        {% else %}
+                        <span><i class="legend-dot ucl"></i> 1–2 · {{ i18n.t("knockout_stage") }}</span>
+                        {% endif %}
+                    </div>
                 </div>
-                <table class="fm-standings">
+                <table class="fm-standings continental-table" aria-label="{{ group.name }}">
                     <thead>
                         <tr>
                             <th class="st-pos">#</th>
@@ -37,7 +65,9 @@
                             <th>{{ i18n.t("w") }}</th>
                             <th>{{ i18n.t("d") }}</th>
                             <th>{{ i18n.t("l") }}</th>
-                            <th>{{ i18n.t("goals_for") }}</th><th>{{ i18n.t("goals_against") }}</th><th>{{ i18n.t("gd") }}</th>
+                            <th title="{{ i18n.t("goals_for") }}">{{ i18n.t("goals_for_short") }}</th>
+                            <th title="{{ i18n.t("goals_against") }}">{{ i18n.t("goals_against_short") }}</th>
+                            <th class="st-gd">{{ i18n.t("gd") }}</th>
                             <th class="st-pts">{{ i18n.t("pts") }}</th>
                         </tr>
                     </thead>
@@ -46,15 +76,16 @@
                         <tr class="{{ row.zone }}">
                             <td class="st-pos">{{ loop.index }}</td>
                             <td class="st-club">
-                                {% if row.club.slug.is_empty() %}{{ row.club.name }}{% else %}<a href="/{{ lang }}/teams/{{ row.club.slug }}">{{ row.club.name }}</a>{% endif %}
+                                {% if let Some(flag) = row.flag %}<span class="flag flag-{{ flag.code }}" title="{{ flag.name }}"></span>{% endif %}
+                                {% call club(row.club, lang) %}{% endcall %}
                             </td>
                             <td>{{ row.played }}</td>
                             <td>{{ row.won }}</td>
                             <td>{{ row.drawn }}</td>
                             <td>{{ row.lost }}</td>
-                            <td>{{ row.gf }}</td><td>{{ row.ga }}</td><td class="st-gd">
-                                {% if row.gf as i16 - row.ga as i16 > 0 %}+{% endif %}{{ row.gf as i16 - row.ga as i16 }}
-                            </td>
+                            <td>{{ row.gf }}</td>
+                            <td>{{ row.ga }}</td>
+                            <td class="st-gd">{% if row.gf > row.ga %}+{% endif %}{{ row.gf as i16 - row.ga as i16 }}</td>
                             <td class="st-pts">{{ row.points }}</td>
                         </tr>
                         {% endfor %}
@@ -63,38 +94,62 @@
             </section>
         </div>
         {% endfor %}
-    </div>
-    <div class="fm-legend mt-2">
-        {% if edition.league %}<span><i class="legend-dot uel"></i> 9–24 · {{ i18n.t("playoffs") }}</span>{% endif %}
-        <span><i class="legend-dot ucl"></i> {{ i18n.t("knockout_stage") }}</span>
-    </div>
-    {% endif %}
 
-    {% if !edition.ties.is_empty() %}
-    <section class="fm-panel">
-        <div class="fm-panel-head"><h3>{{ i18n.t("knockout_stage") }}</h3></div>
-        <table class="fm-standings">
-            <thead><tr>
-                <th></th><th>{{ i18n.t("club") }}</th><th>1</th><th>2</th>
-                <th>{{ i18n.t("aggregate") }}</th><th>{{ i18n.t("penalties") }}</th>
-                <th>{{ i18n.t("club") }}</th><th>{{ i18n.t("winner") }}</th>
-            </tr></thead>
-            <tbody>
-            {% for tie in edition.ties %}
-                <tr>
-                    <td>{{ i18n.t(tie.stage) }}</td>
-                    <td>{% if tie.home.slug.is_empty() %}{{ tie.home.name }}{% else %}<a href="/{{ lang }}/teams/{{ tie.home.slug }}">{{ tie.home.name }}</a>{% endif %}</td>
-                    <td>{% if let Some(s) = tie.first %}{{ s.0 }}–{{ s.1 }}{% else %}–{% endif %}</td>
-                    <td>{% if let Some(s) = tie.second %}{{ s.0 }}–{{ s.1 }}{% else if !tie.single %}–{% endif %}</td>
-                    <td>{% if let Some(s) = tie.aggregate %}{{ s.0 }}–{{ s.1 }}{% endif %}</td>
-                    <td>{% if let Some(s) = tie.shootout %}{{ s.0 }}–{{ s.1 }}{% endif %}</td>
-                    <td>{% if tie.away.slug.is_empty() %}{{ tie.away.name }}{% else %}<a href="/{{ lang }}/teams/{{ tie.away.slug }}">{{ tie.away.name }}</a>{% endif %}</td>
-                    <td>{% if let Some(w) = tie.winner %}{{ w.name }}{% else %}–{% endif %}</td>
-                </tr>
+        {% if !edition.ties.is_empty() %}
+        <div id="rounds" class="{% if edition.league %}col-lg-5{% else %}col-12{% endif %}">
+            {% for round in edition.rounds() %}
+            <section class="fm-panel{% if !loop.first %} mt-3{% endif %}">
+                <div class="fm-panel-head">
+                    <h3>{{ i18n.t(round.stage) }}</h3>
+                    <span class="fm-panel-count"><i class="fa fa-check"></i> {{ i18n.t("winner") }}</span>
+                </div>
+                <table class="fm-standings continental-ties" aria-label="{{ i18n.t(round.stage) }}">
+                    <thead>
+                        <tr>
+                            <th>{{ i18n.t("club") }}</th>
+                            {% if round.single %}
+                            <th class="ct-result">{{ i18n.t("result") }}</th>
+                            {% else %}
+                            <th class="ct-leg">1</th>
+                            <th class="ct-leg">2</th>
+                            <th class="ct-result">{{ i18n.t("aggregate") }}</th>
+                            {% endif %}
+                            <th>{{ i18n.t("club") }}</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for tie in round.ties %}
+                        <tr>
+                            <td{% if tie.home_won %} class="ct-winner"{% endif %}>
+                                {% if tie.home_won %}{% call winner(i18n.t("winner")) %}{% endcall %}{% endif %}
+                                {% call club(tie.home, lang) %}{% endcall %}
+                            </td>
+                            {% if !round.single %}
+                            <td>{% call score(tie.first) %}{% endcall %}</td>
+                            <td>{% call score(tie.second) %}{% endcall %}</td>
+                            {% endif %}
+                            <td class="ct-result">
+                                {% if round.single %}
+                                {% call score(tie.first) %}{% endcall %}
+                                {% else %}
+                                {% call score(tie.aggregate) %}{% endcall %}
+                                {% endif %}
+                                {% if let Some(s) = tie.shootout %}
+                                <small>{{ i18n.t("penalties") }} {{ s.0 }}–{{ s.1 }}</small>
+                                {% endif %}
+                            </td>
+                            <td{% if tie.away_won %} class="ct-winner"{% endif %}>
+                                {% call club(tie.away, lang) %}{% endcall %}
+                                {% if tie.away_won %}{% call winner(i18n.t("winner")) %}{% endcall %}{% endif %}
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </section>
             {% endfor %}
-            </tbody>
-        </table>
-    </section>
-    {% endif %}
+        </div>
+        {% endif %}
+    </div>
 </div>
 {% endblock %}

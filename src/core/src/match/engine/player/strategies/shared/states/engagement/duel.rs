@@ -1,6 +1,6 @@
 use super::distances::TackleEngagement;
 use crate::PlayerFieldPositionGroup;
-use crate::r#match::engine::ball::ball::MAX_OWNER_TRACK_DISTANCE;
+use crate::r#match::engine::ball::ball::{AerialReach, MAX_OWNER_TRACK_DISTANCE};
 use crate::r#match::engine::context::PenaltyArea;
 use crate::r#match::engine::officiating::management::{CounterAttackThreat, ProfessionalFoul};
 #[cfg(feature = "match-logs")]
@@ -364,7 +364,18 @@ impl TackleDecision {
     /// reset it. It is advanced before the state machine runs, so the
     /// first tick in contact already counts.
     pub fn is_eligible(ctx: &StateProcessingContext) -> bool {
-        ctx.player.contact_ticks > 0
+        ctx.player.contact_ticks > 0 && Self::ball_in_reach(ctx)
+    }
+
+    /// An intended receiver can already be the owner while the pass is
+    /// still travelling. Getting to him does not put the ball in reach.
+    fn ball_in_reach(ctx: &StateProcessingContext) -> bool {
+        let ball = &ctx.tick_context.ball;
+        let at = ctx.tick_context.positions.ball.position;
+        !ball.held_in_hands
+            && ball.restart_taker.is_none()
+            && at.z <= AerialReach::VOLLEY
+            && (at - ctx.player.position).xy().norm_squared() <= MAX_OWNER_TRACK_DISTANCE.powi(2)
     }
 
     /// [`Self::commit_probability`] drawn over this AI tick.
@@ -426,7 +437,6 @@ impl TackleDecision {
         // thoughtful one still picks his moment.
         let read = |v: f32| (v / 20.0).clamp(0.0, 1.0);
         let skills = &moment.player.skills;
-        let aggression = read(skills.mental.aggression);
         let decisions = read(skills.mental.decisions);
         let anticipation = read(skills.mental.anticipation);
 
@@ -458,9 +468,7 @@ impl TackleDecision {
         // `tackle_profile` already prices whether he WINS it. This prices
         // whether he goes — the two are different questions and the
         // second one had no answer.
-        let tackling = read(skills.technical.tackling);
-        let temperament =
-            (0.55 + aggression * 0.90 - decisions * 0.30 + (tackling - 0.70) * 1.10).max(0.12);
+        let temperament = Self::temperament(moment.player);
 
         // Cover behind me. This is the single biggest real-world licence
         // to commit: with a spare man you can afford to miss, without one
@@ -714,6 +722,28 @@ impl TackleDecision {
         let s = players.skills(opponent.id);
         (sc::n(s.technical.dribbling) + sc::n(s.physical.agility)) * 0.5
     }
+
+    fn temperament(player: &MatchPlayer) -> f32 {
+        let read = |v: f32| (v / 20.0).clamp(0.0, 1.0);
+        let aggression = read(player.skills.mental.aggression);
+        let decisions = read(player.skills.mental.decisions);
+        let tackling = read(player.skills.technical.tackling);
+        (0.55 + aggression * 0.90 - decisions * 0.30 + (tackling - 0.70) * 1.10).max(0.12)
+    }
+
+    /// Moving alongside a runner exposes the ball. A head-on approach
+    /// or a chase directly through his back gives no such opening.
+    fn side_opening(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> f32 {
+        let velocity = carrier.velocity(ctx).xy();
+        let speed = velocity.norm();
+        let exposure = ((speed - 0.12) / 0.32).clamp(0.0, 1.0);
+        if exposure == 0.0 {
+            return 0.0;
+        }
+        let gap = (ctx.player.position - carrier.position).xy();
+        let across = gap.perp(&velocity).abs() / (gap.norm().max(0.01) * speed);
+        exposure * across.powi(2)
+    }
 }
 
 /// How one physical challenge ended.
@@ -778,6 +808,17 @@ impl BlockChallenge {
     const RUSH_FOUL: f32 = 0.80;
     /// AI ticks set before he has his full value back, half a second.
     const SET_TICKS: f32 = 25.0;
+
+    /// Once the marker matches the runner's stride he can time a poke
+    /// between touches. Closing fast or only just arriving earns no edge.
+    pub fn shoulder_advantage(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> f32 {
+        let player = ctx.player;
+        let set = (player.contact_ticks.saturating_sub(1) as f32 / Self::SET_TICKS).min(1.0);
+        let drift = (player.velocity - carrier.velocity(ctx)).xy().norm();
+        let matched = (1.0 - drift / 0.32).clamp(0.0, 1.0);
+        let timing = (player.skills.technical.tackling + player.skills.mental.anticipation) / 40.0;
+        0.20 * timing * set * matched * TackleDecision::side_opening(ctx, carrier)
+    }
 
     /// A/B control: with `OF_DEFENDER_DUEL=off` how he arrives does not count,
     /// a man containing may sprint, and the closing boosts are back. Read
@@ -979,16 +1020,9 @@ impl TackleOutcome {
 /// cleanly, and a far better chance of taking the man. That is where a
 /// large share of real yellow cards come from.
 ///
-/// # What it is NOT
-///
-/// It is not a licence to lunge. A defender who is GOAL-SIDE of the
-/// carrier keeps doing what he does now — he jockeys, closes to contact,
-/// and blocks — because from in front the stretch is the wrong choice and
-/// modelling it would re-open the "defenders lunge at everything" defect
-/// the jockey model was built to close. The two are disjoint by side: a
-/// man in front of the carrier contains and blocks, and only one who has
-/// been gone past stretches — at the carrier's heels as much as a stride
-/// off him.
+/// A defender can also slide across a runner from the side when the
+/// ball is beyond his standing reach. From directly in front he can
+/// keep containing and wait for contact.
 pub struct RecoveryChallenge;
 
 impl RecoveryChallenge {
@@ -1031,7 +1065,7 @@ impl RecoveryChallenge {
     /// at the carrier's shoulder two metres off him accrues no contact at
     /// all, so the block tackle's clock never starts for him.
     pub fn is_eligible(ctx: &StateProcessingContext) -> bool {
-        ctx.player.stretch_ticks > 0
+        ctx.player.stretch_ticks > 0 && TackleDecision::ball_in_reach(ctx)
     }
 
     /// [`Self::commit_probability`] drawn over this AI tick.
@@ -1095,6 +1129,38 @@ impl RecoveryChallenge {
         !Self::legacy() && distance <= Self::REACH && lead <= 0.0 && ctx.player.can_attempt_tackle()
     }
 
+    /// The presser who has caught the runner and the marker matching him
+    /// stride for stride see the same opportunity. The marker has already
+    /// ruled out a standing tackle before asking for a slide.
+    pub fn defender_slides(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> bool {
+        let distance = carrier.distance(ctx);
+        if distance > Self::REACH
+            || !ctx.player.can_attempt_tackle()
+            || Self::legacy()
+            || !Self::is_eligible(ctx)
+        {
+            return false;
+        }
+        let lead = Self::lead(ctx, carrier.position);
+        let run = Self::running_chance(ctx, carrier);
+        if lead > 0.0 && run == 0.0 {
+            return false;
+        }
+        let rate = Self::odds(ctx, distance, lead, run);
+        rate > 0.0
+            && ctx
+                .context
+                .rng
+                .bernoulli(EngagementClock::per_tick(rate, Self::RATE_WINDOW))
+    }
+
+    fn running_chance(ctx: &StateProcessingContext, carrier: &MatchPlayerLite) -> f32 {
+        let set = (ctx.player.stretch_ticks as f32 / BlockChallenge::SET_TICKS).min(1.0);
+        let mental = &ctx.player.skills.mental;
+        let appetite = (0.7 * mental.aggression + 0.3 * mental.bravery) / 20.0;
+        TackleDecision::side_opening(ctx, carrier) * (0.20 + 0.25 * set) * appetite.powi(2)
+    }
+
     /// Probability this defender throws a leg at it now.
     ///
     /// Shares the football [`TackleDecision`] already prices — a defender
@@ -1104,20 +1170,19 @@ impl RecoveryChallenge {
     /// get across and stays on his feet. One who has been gone past has
     /// nothing left but the stretch, and takes it.
     pub fn commit_probability(ctx: &StateProcessingContext, distance: f32, lead: f32) -> f32 {
-        let read = |v: f32| (v / 20.0).clamp(0.0, 1.0);
-        let skills = &ctx.player.skills;
-        let aggression = read(skills.mental.aggression);
-        let decisions = read(skills.mental.decisions);
-        let tackling = read(skills.technical.tackling);
-        // Same shape and same centring as `TackleDecision`'s temperament,
-        // so how readily a given defender goes is one property of the
-        // player rather than two unrelated numbers.
-        let temperament =
-            (0.55 + aggression * 0.90 - decisions * 0.30 + (tackling - 0.70) * 1.10).max(0.12);
+        Self::odds(ctx, distance, lead, 0.0)
+    }
+
+    fn odds(ctx: &StateProcessingContext, distance: f32, lead: f32, run: f32) -> f32 {
+        let temperament = TackleDecision::temperament(ctx.player);
 
         // How beaten am I — see [`Self::beaten`].
         let beaten = Self::beaten(lead);
-        let desperation = 0.55 + beaten * 1.10;
+        let recovery = if lead <= 0.0 {
+            Self::BASE * (0.55 + beaten * 1.10)
+        } else {
+            0.0
+        };
 
         // Reach. At the edge of a full stretch this is a hopeful lunge;
         // just outside block range it is a poke he expects to make.
@@ -1134,18 +1199,15 @@ impl RecoveryChallenge {
         let danger = (1.0 - ball_to_goal / 240.0).clamp(0.0, 1.0);
         let necessity = 1.0 + danger * 1.9;
 
-        let p = (Self::BASE
+        let cover = TackleDecision::cover_exists(ctx);
+        let p = ((recovery + run * if cover { 1.0 } else { 0.65 })
             * temperament
-            * desperation
             * stretch
             * necessity
-            * TackleDecision::box_restraint(
-                PenaltyRisk::in_own_box(ctx),
-                TackleDecision::cover_exists(ctx),
-            )
-            * TackleDecision::booked_caution(ctx.player)
+            * TackleDecision::box_restraint(PenaltyRisk::in_own_box(ctx), cover)
             * TackleDecision::trait_temper(ctx.player))
-        .clamp(0.0, 0.45);
+        .clamp(0.0, 0.45)
+            * TackleDecision::booked_caution(ctx.player);
         #[cfg(feature = "match-logs")]
         RecoveryDiag::note_decision(p);
         p
@@ -1246,10 +1308,19 @@ impl RecoveryChallenge {
         distance: f32,
         lead: f32,
     ) -> f32 {
-        let handicap = 0.55 + Self::beaten(lead) * 0.85 + Self::over(ctx, distance) * 0.55;
+        // Alongside a runner the defender can play the exposed ball
+        // directly. Keep the penalties for being behind or at full stretch.
+        let opening = ctx
+            .players()
+            .opponents()
+            .with_ball()
+            .next()
+            .map_or(0.0, |carrier| TackleDecision::side_opening(ctx, &carrier));
+        let handicap =
+            0.55 * (1.0 - opening) + Self::beaten(lead) * 0.85 + Self::over(ctx, distance) * 0.55;
         let raw_diff = defender_score - attacker_score - handicap * 0.45;
         (1.0 / (1.0 + (-raw_diff * 2.4).exp()) + ctx.context.conditions.sliding_tackle_success)
-            .clamp(0.05, 0.40)
+            .clamp(0.05, 0.40 + 0.20 * opening)
     }
 
     /// How far past contact range he is reaching, 0..1. A wet surface

@@ -1,5 +1,7 @@
 {
   "league_phase": "League phase",
+  "goals_for_short": "GF",
+  "goals_against_short": "GA",
   "goals_for": "Goals for",
   "goals_against": "Goals against",
   "aggregate": "Aggregate",

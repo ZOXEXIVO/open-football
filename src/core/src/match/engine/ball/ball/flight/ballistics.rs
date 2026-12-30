@@ -1,7 +1,9 @@
 use crate::r#match::engine::ball::ball::flight::motion::SpinModel;
+use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::{AerialReach, Ball};
 use crate::r#match::engine::environment::EnvModifiers;
 use nalgebra::Vector3;
+use std::f32::consts::PI;
 
 /// One step along a projected flight. Any change in position, velocity
 /// or spin forces a fresh projection, including deflections and saves.
@@ -13,14 +15,25 @@ struct FlightSample {
 }
 
 impl FlightSample {
-    fn advance(&mut self) {
-        let speed = Ball::flight_speed(self.velocity);
-        if speed > AIR_DRAG_FLOOR {
-            self.velocity -= (AIR_DRAG_PER_TICK * speed) * self.velocity;
+    /// Integrate to the first downward crossing. If the ball never reached
+    /// that height, finish at the turf and report a miss.
+    fn descend_to(&mut self, height: f32) -> (u32, bool) {
+        const MAX_TICKS: u32 = 900;
+        let mut reached = self.position.z >= height;
+        for tick in 1..=MAX_TICKS {
+            self.advance();
+            reached |= self.position.z >= height;
+            if self.position.z <= 0.0
+                || (reached && self.velocity.z <= 0.0 && self.position.z <= height)
+            {
+                return (tick, reached);
+            }
         }
-        self.velocity.z -= GRAVITY_PER_TICK;
-        self.velocity += SpinModel::magnus_accel(self.spin, self.velocity);
-        self.spin = SpinModel::decayed(self.spin);
+        (MAX_TICKS, false)
+    }
+
+    fn advance(&mut self) {
+        Ball::advance_velocity(self.position.z, &mut self.velocity, &mut self.spin);
         self.position += self.velocity;
         if self.position.z < 0.0 {
             self.position.z = 0.0;
@@ -85,49 +98,15 @@ pub const GROUND_FRICTION: f32 = 0.0016;
 /// in three different unit systems.
 pub const GRAVITY_PER_TICK: f32 = 9.81 * 0.01 * 0.01;
 
-/// Quadratic air drag on an airborne ball: each tick its velocity loses
-/// `AIR_DRAG_PER_TICK * |v| * v`.
-///
-/// The physics has always applied this — `-C·|v|·v / mass · 0.016` with
-/// `C = 0.04` and `mass = 0.43` — but as three private literals inside
-/// `update_velocity`, so **nothing that solves a trajectory could see
-/// it**. Every ballistic solver in the engine (the pass loft, the
-/// clearance, the landing projection) therefore inverts gravity alone and
-/// assumes the ball keeps its launch speed all the way down.
-///
-/// It does not, and the error is not small. Integrated against this
-/// constant, a ball struck to peak 20 m up travels **297u where the
-/// drag-free `distance / hang_ticks` answer promises 404u** — a 26%
-/// shortfall at a keeper's kicking speeds, rising past 40% for the
-/// hardest-struck long balls. A goalkeeper's hoof "aimed at the halfway
-/// line" from his own six-yard box lands around the edge of his own
-/// centre circle.
-///
-/// [`Ball::launch_for_range`] inverts the real thing. Shared as a
-/// constant for the same reason [`GRAVITY_PER_TICK`] is: the physics and
-/// anything that inverts the physics must not be able to drift apart.
-pub const AIR_DRAG_PER_TICK: f32 = 0.04 * 0.016 / 0.43;
-
-/// Below this speed the physics stops applying drag at all — mirrored
-/// here so the solver's flight and the real one agree tick for tick.
-pub(crate) const AIR_DRAG_FLOOR: f32 = 0.1;
-
-/// Game units to the metre: the ground plane is in units, height in
-/// metres.
+/// Horizontal units per metre. A velocity of 1 u/tick is 12.5 m/s.
 const U_PER_M: f32 = 8.0;
+const AIR_DENSITY: f32 = 1.225;
+const MASS_KG: f32 = 0.43;
+const AREA: f32 = PI * GoalFrame::BALL_RADIUS * GoalFrame::BALL_RADIUS;
 
-/// Fraction of vertical speed a ball keeps when it hits the turf.
-///
-/// Football bounce retention on grass is ~25-35%. The previous 0.6
-/// produced trampoline bounces where a lofted clearance bounced to 30 m+
-/// and stayed airborne (above `PLAYER_JUMP_REACH`) for 3-5 cycles before a
-/// defender could claim. 0.3 keeps the second bounce low enough to reach
-/// on the return trip.
-///
-/// Shared with [`Ball::ballistic_crossing`] for the same reason
-/// [`GRAVITY_PER_TICK`] and [`GROUND_FRICTION`] are: a projection of the
-/// flight and the flight itself must not be able to drift apart.
-pub(crate) const BOUNCE_COEFFICIENT: f32 = 0.3;
+/// Quadratic drag per unit travelled, before multiplying by the drag
+/// coefficient. With velocity already expressed per tick, dt cancels.
+pub const AIR_DRAG_PER_TICK: f32 = 0.5 * AIR_DENSITY * AREA / (MASS_KG * U_PER_M);
 
 /// **How long the ball is IN FLIGHT** — `Ball::flags.in_flight_state`,
 /// in ticks.
@@ -170,26 +149,24 @@ impl FlightProtection {
     /// before anybody may claim it back.
     const MIN_LAUNCH_TICKS: usize = 40;
 
-    /// A pass, aimed at a man: the airborne leg plus the roll to him.
-    ///
-    /// `velocity` is the DELIVERED velocity, in the ball's own mixed
-    /// units, and `horizontal_distance` the ground the pass has to cover
-    /// in game units.
+    /// Keep a pass protected through its flight, skips and final roll.
+    /// Use the same drag and impacts as the live ball. The full window
+    /// is capped at four seconds, even for an underhit delivery.
     pub fn for_pass(velocity: Vector3<f32>, horizontal_distance: f32) -> usize {
-        let vh = (velocity.x * velocity.x + velocity.y * velocity.y)
-            .sqrt()
-            .max(0.01);
-        let air_ticks = Self::air_ticks(velocity);
-        // Rolling leg: whatever distance the arc did not cover.
-        let rolling_distance = (horizontal_distance - vh * air_ticks).max(0.0);
-        let decay_fraction = rolling_distance * GROUND_FRICTION / vh;
-        let roll_ticks = if decay_fraction >= 0.95 {
-            // Struck barely hard enough to arrive — hold it open.
-            400.0
-        } else {
-            (1.0 - decay_fraction).ln() / (1.0 - GROUND_FRICTION).ln()
+        let mut sample = FlightSample {
+            position: Vector3::zeros(),
+            velocity,
+            spin: Vector3::zeros(),
         };
-        (((air_ticks + roll_ticks) * Self::MARGIN) as usize).clamp(Self::MIN_TICKS, Self::MAX_TICKS)
+        let distance_sq = horizontal_distance.max(0.0).powi(2);
+        for tick in 1..=Self::MAX_TICKS {
+            sample.advance();
+            if sample.position.xy().norm_squared() >= distance_sq {
+                return ((tick as f32 * Self::MARGIN) as usize)
+                    .clamp(Self::MIN_TICKS, Self::MAX_TICKS);
+            }
+        }
+        Self::MAX_TICKS
     }
 
     /// A launch with no aim point — a clearance, a punt, a punch, a
@@ -231,22 +208,21 @@ impl FlightProtection {
     /// A block has neither a receiver nor a kicker to protect. The contact
     /// cooldown separates touches. Only an unreachable arc needs more time.
     pub fn for_rebound(velocity: Vector3<f32>, launch_height: f32) -> usize {
-        // A ball already on its way down has no apex left to reach.
-        let apex = launch_height.max(0.0) + Ball::apex_for_launch(velocity.z.max(0.0));
-        if apex <= AerialReach::HIGHEST {
+        let ceiling = AerialReach::HIGHEST;
+        if launch_height.max(0.0) + Ball::apex_for_launch(velocity.z.max(0.0)) <= ceiling {
             return 0;
         }
-        // Up to the apex…
-        let rise = velocity.z.max(0.0) / GRAVITY_PER_TICK;
-        // …and back down to the highest reach on the pitch.
-        let fall = (2.0 * (apex - AerialReach::HIGHEST) / GRAVITY_PER_TICK).sqrt();
-        ((rise + fall) as usize).min(Self::MAX_TICKS)
-    }
-
-    /// Ticks a ball launched at `velocity.z` spends off the deck.
-    #[inline]
-    fn air_ticks(velocity: Vector3<f32>) -> f32 {
-        Ball::hang_ticks(velocity.z)
+        let mut sample = FlightSample {
+            position: Vector3::new(0.0, 0.0, launch_height),
+            velocity,
+            spin: Vector3::zeros(),
+        };
+        let (ticks, reached) = sample.descend_to(ceiling);
+        if reached {
+            (ticks as usize).min(Self::MAX_TICKS)
+        } else {
+            0
+        }
     }
 }
 
@@ -304,28 +280,7 @@ impl Ball {
     /// an unspun ball, and a Magnus force that curls the flight would
     /// make "the range" a function of the aim direction.
     pub fn ballistic_range(horizontal: f32, vertical: f32, launch_height: f32) -> f32 {
-        /// Long enough for the highest legal ball in football (a 40 m apex
-        /// hangs ~5.7 s) and a hard stop on a caller asking for nonsense.
-        const MAX_TICKS: u32 = 900;
-        let mut vx = horizontal.max(0.0);
-        let mut vz = vertical;
-        let mut x = 0.0f32;
-        let mut z = launch_height.max(0.0);
-        for _ in 0..MAX_TICKS {
-            let speed = Self::flight_speed(Vector3::new(vx, 0.0, vz));
-            if speed > AIR_DRAG_FLOOR {
-                let decay = AIR_DRAG_PER_TICK * speed;
-                vx -= decay * vx;
-                vz -= decay * vz;
-            }
-            vz -= GRAVITY_PER_TICK;
-            x += vx;
-            z += vz;
-            if z <= 0.0 {
-                return x;
-            }
-        }
-        x
+        Self::ballistic_arrival(horizontal, vertical, launch_height, 0.0).0
     }
 
     /// Horizontal launch speed (u/tick) that drops the ball `range` units
@@ -336,32 +291,18 @@ impl Ball {
     /// starting guess, and it is deterministic — which matters, because
     /// every trajectory in this engine has to replay identically.
     ///
-    /// Saturates at [`Self::MAX_BALLISTIC_HORIZONTAL`]. A range nobody can
+    /// Saturates at [`Self::MAX_FLIGHT_SPEED`]. A range nobody can
     /// physically kick that far comes back as the hardest strike available,
     /// which lands short — the honest answer, and the one that keeps a
     /// weak keeper's punt shorter than a strong one's instead of quietly
     /// solving him a rocket.
     pub fn launch_for_range(range: f32, vertical: f32, launch_height: f32) -> f32 {
-        let target = range.max(0.0);
-        let (mut lo, mut hi) = (0.0f32, Self::MAX_BALLISTIC_HORIZONTAL);
-        // 14 halvings of a 4 u/tick bracket resolve to 0.0002 u/tick,
-        // three orders of magnitude finer than any speed difference that
-        // means anything on the pitch.
-        for _ in 0..14 {
-            let mid = 0.5 * (lo + hi);
-            if Self::ballistic_range(mid, vertical, launch_height) < target {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        0.5 * (lo + hi)
+        Self::launch_for_arrival(range, vertical, launch_height, 0.0)
     }
 
-    /// Upper bound of the bisection bracket — 4 u/tick is 50 m/s, harder
-    /// than any human strikes a football, so the solver can never be the
-    /// thing that limits a realistic kick.
-    const MAX_BALLISTIC_HORIZONTAL: f32 = 4.0;
+    /// Maximum total launch speed in u/tick (45 m/s). A loft uses part
+    /// of the same speed budget as the horizontal drive.
+    pub(super) const MAX_FLIGHT_SPEED: f32 = 3.6;
 
     /// Ground covered, and ticks taken, before a ball struck at
     /// `horizontal` u/tick and `vertical` m/tick from `launch_height`
@@ -385,33 +326,26 @@ impl Ball {
         launch_height: f32,
         arrival_height: f32,
     ) -> (f32, u32) {
-        /// Same bound as `ballistic_range`, and for the same reason.
-        const MAX_TICKS: u32 = 900;
-        let mut vx = horizontal.max(0.0);
-        let mut vz = vertical;
-        let mut x = 0.0f32;
-        let mut z = launch_height.max(0.0);
-        let floor = arrival_height.max(0.0);
-        for tick in 0..MAX_TICKS {
-            let speed = Self::flight_speed(Vector3::new(vx, 0.0, vz));
-            if speed > AIR_DRAG_FLOOR {
-                let decay = AIR_DRAG_PER_TICK * speed;
-                vx -= decay * vx;
-                vz -= decay * vz;
-            }
-            vz -= GRAVITY_PER_TICK;
-            x += vx;
-            z += vz;
-            // Descending only: a ball climbing THROUGH head height on its
-            // way up has not arrived anywhere.
-            if vz <= 0.0 && z <= floor {
-                return (x, tick + 1);
-            }
-            if z <= 0.0 {
-                return (x, tick + 1);
-            }
-        }
-        (x, MAX_TICKS)
+        let mut sample = FlightSample {
+            position: Vector3::new(0.0, 0.0, launch_height.max(0.0)),
+            velocity: Vector3::new(horizontal.max(0.0), 0.0, vertical),
+            spin: Vector3::zeros(),
+        };
+        let (ticks, _) = sample.descend_to(arrival_height.max(0.0));
+        (sample.position.x, ticks)
+    }
+
+    /// Project the current flight, including curl and lift, down to a
+    /// reachable contact. The spin-free range solver cannot predict this.
+    pub(super) fn drop_at(&self, height: f32) -> Option<(Vector3<f32>, u32)> {
+        let mut sample = FlightSample {
+            position: self.position,
+            velocity: self.velocity,
+            spin: self.spin,
+        };
+        let (ticks, reached) = sample.descend_to(height);
+        sample.position.z = height;
+        reached.then_some((sample.position, ticks))
     }
 
     /// The horizontal speed that puts [`Self::ballistic_arrival`] at
@@ -424,7 +358,8 @@ impl Ball {
         arrival_height: f32,
     ) -> f32 {
         let target = range.max(0.0);
-        let (mut lo, mut hi) = (0.0f32, Self::MAX_BALLISTIC_HORIZONTAL);
+        let mut lo = 0.0f32;
+        let mut hi = Self::horizontal_budget(Self::MAX_FLIGHT_SPEED, vertical);
         for _ in 0..14 {
             let mid = 0.5 * (lo + hi);
             if Self::ballistic_arrival(mid, vertical, launch_height, arrival_height).0 < target {
@@ -485,6 +420,13 @@ impl Ball {
         ))
     }
 
+    /// Horizontal pace remaining after paying for the lift of a kick.
+    pub(crate) fn horizontal_budget(speed: f32, vertical: f32) -> f32 {
+        (speed.powi(2) - (vertical * U_PER_M).powi(2))
+            .max(0.0)
+            .sqrt()
+    }
+
     /// How fast the ball is travelling, in units a tick, with its climb or
     /// fall counted in the same units as its run across the ground. Air
     /// drag grows with this speed and the safety cap bounds it; summed
@@ -494,6 +436,34 @@ impl Ball {
     pub fn flight_speed(velocity: Vector3<f32>) -> f32 {
         let vertical = velocity.z * U_PER_M;
         (velocity.x * velocity.x + velocity.y * velocity.y + vertical * vertical).sqrt()
+    }
+
+    /// A panelled football sheds more speed below the drag crisis. These
+    /// linear segments approximate the low-speed, transition and fast
+    /// regimes without a jump in force when a ball slows through them.
+    #[inline]
+    fn drag_fraction(speed: f32) -> f32 {
+        let mps = speed * (100.0 / U_PER_M);
+        let slow = ((17.0 - mps) / 6.0).clamp(0.0, 1.0);
+        let fast = ((mps - 20.0) / 10.0).clamp(0.0, 1.0);
+        let cd = 0.16 + 0.27 * slow + 0.04 * fast;
+        AIR_DRAG_PER_TICK * cd * speed
+    }
+
+    /// Live flight, launch solvers, landing forecasts and goal-line reads
+    /// all take this same 10 ms step in the ball's mixed coordinate system.
+    #[inline]
+    pub(super) fn advance_air(velocity: &mut Vector3<f32>, spin: &mut Vector3<f32>) {
+        velocity.z = velocity.z.min(Self::launch_speed_for_apex(40.0));
+        let mut speed = Self::flight_speed(*velocity);
+        if speed > Self::MAX_FLIGHT_SPEED {
+            *velocity *= Self::MAX_FLIGHT_SPEED / speed;
+            speed = Self::MAX_FLIGHT_SPEED;
+        }
+        *velocity -= *velocity * Self::drag_fraction(speed);
+        velocity.z -= GRAVITY_PER_TICK;
+        *velocity += SpinModel::magnus_accel(*spin, *velocity);
+        *spin = SpinModel::decayed(*spin);
     }
 
     /// Flight distance and remaining pace after the last bounce of a
@@ -524,7 +494,13 @@ impl Ball {
     /// horizontal speed cap that stops a bounce from adding energy.
     pub(super) fn bounce_on_turf(velocity: &mut Vector3<f32>, spin: &mut Vector3<f32>) {
         let descent = -velocity.z * U_PER_M;
-        velocity.z = -velocity.z * BOUNCE_COEFFICIENT;
+        // Rebound height varies with the square of restitution. A 2 m
+        // drop should rebound about 0.7 m. The surface absorbs a larger
+        // fraction on a hard landing and deadens the last small hops.
+        let impact_mps = -velocity.z * 100.0;
+        let hard = ((impact_mps - 6.0) / 10.0).clamp(0.0, 1.0);
+        let soft = ((3.0 - impact_mps) / 2.0).clamp(0.0, 1.0);
+        velocity.z *= -(0.62 - 0.19 * hard - 0.21 * soft);
         let incoming = (velocity.x * velocity.x + velocity.y * velocity.y).sqrt();
         let (kick, retained) = SpinModel::bounce_kick(*spin, *velocity);
         velocity.x += kick.x;
@@ -541,7 +517,8 @@ impl Ball {
             velocity.x *= scale;
             velocity.y *= scale;
         }
-        if velocity.z.abs() < 0.012 {
+        if velocity.z < 0.008 {
+            *spin = Vector3::zeros();
             velocity.z = 0.0;
         }
     }
@@ -664,54 +641,17 @@ impl Ball {
         if velocity.x * toward <= 1.0e-3 {
             return None;
         }
-        let mut v = velocity;
-        let mut p = from;
-        let mut s = spin;
+        let mut sample = FlightSample {
+            position: from,
+            velocity,
+            spin,
+        };
         for tick in 0..MAX_TICKS {
-            // ── The same sequence `Ball::update_velocity` runs, in the
-            // same order. Every branch here mirrors one there, and the
-            // pairing is pinned by
-            // `the_crossing_solver_agrees_with_the_physics_it_inverts`.
-            //
-            // From the deck an upward strike is already in flight.
-            if p.z <= 0.0 && v.z < 0.0 {
-                p.z = 0.0;
-                Self::bounce_on_turf(&mut v, &mut s);
-            }
-            let rolling = p.z <= 0.0 && v.z <= 0.0;
-            if rolling {
-                v.x -= GROUND_FRICTION * v.x;
-                v.y -= GROUND_FRICTION * v.y;
-                if v.z <= 0.0 {
-                    v.z = 0.0;
-                    p.z = 0.0;
-                }
-            } else {
-                let speed = Self::flight_speed(v);
-                if speed > AIR_DRAG_FLOOR {
-                    let decay = AIR_DRAG_PER_TICK * speed;
-                    v -= decay * v;
-                }
-                v.z -= GRAVITY_PER_TICK;
-                // ⚠ MAGNUS TOO. It is the only force here not parallel to
-                // travel, and on a shot it is not a rounding term — the
-                // sidespin term is solved so that the bend is worth the
-                // whole `curl_units` the launch line was offset by.
-                // `ballistic_range` ignores spin deliberately, because it
-                // solves for an unspun clearance; a projection of a REAL
-                // ball in flight cannot.
-                v += SpinModel::magnus_accel(s, v);
-                s = SpinModel::decayed(s);
-            }
-            let previous = p;
-            p += v;
-            if p.z < 0.0 {
-                p.z = 0.0;
-            }
+            let previous = sample.position;
+            sample.advance();
+            let p = sample.position;
             if (p.x - plane_x) * toward >= 0.0 {
-                // Land it ON the plane rather than at the end of the tick
-                // that overshot it: at 2.6 u/tick a whole tick is 33 cm of
-                // y and the wedge is scored in centimetres.
+                // A whole tick at shot speed can be over 30 cm.
                 let span = p.x - previous.x;
                 let share = if span.abs() > 1.0e-6 {
                     ((plane_x - previous.x) / span).clamp(0.0, 1.0)
@@ -724,8 +664,7 @@ impl Ball {
                     tick as f32 + share,
                 ));
             }
-            if v.x * toward <= 1.0e-3 {
-                // It has died before the line — there is no crossing.
+            if sample.velocity.x * toward <= 1.0e-3 {
                 return None;
             }
         }
@@ -737,7 +676,73 @@ impl Ball {
 mod ballistic_solver_tests {
     use super::*;
 
-    /// A punt-shaped ball: 20 m apex, struck from a keeper's chest.
+    // Asai & Seo, "Aerodynamic drag of modern soccer balls" (2013),
+    // Fig. 5. The two panel patterns bracket a representative match ball.
+    #[test]
+    fn unspun_flights_match_wind_tunnel_based_ranges() {
+        let angle = 25.0_f32.to_radians();
+        for (speed, expected) in [(17.0, 17.5..=19.5), (28.0, 44.1..=47.1)] {
+            let horizontal = speed * angle.cos() * U_PER_M / 100.0;
+            let rise = speed * angle.sin() / 100.0;
+            let metres = Ball::ballistic_range(horizontal, rise, 0.0) / U_PER_M;
+            assert!(expected.contains(&metres), "{speed} m/s carried {metres} m");
+        }
+    }
+
+    #[test]
+    fn a_two_metre_drop_rebounds_then_settles() {
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.position.z = 2.0;
+        let mut peaks = Vec::new();
+        for _ in 0..400 {
+            let rising = ball.velocity.z > 0.0;
+            ball.update_velocity();
+            if rising && ball.velocity.z <= 0.0 {
+                peaks.push(ball.position.z);
+            }
+            ball.apply_movement();
+            assert!(ball.position.z >= 0.0);
+        }
+        assert!((0.60..=0.85).contains(&peaks[0]), "{peaks:?}");
+        assert!(peaks.len() >= 2 && peaks.windows(2).all(|p| p[0] > p[1]));
+        assert_eq!(ball.position.z, 0.0);
+        assert_eq!(ball.velocity, Vector3::zeros());
+    }
+
+    #[test]
+    fn pass_protection_accounts_for_skips_and_the_roll_to_the_receiver() {
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.velocity = Vector3::new(1.05, 0.0, 0.024);
+        let distance = 160.0;
+        let window = FlightProtection::for_pass(ball.velocity, distance);
+        let target = ball.position.x + distance;
+        for tick in 1..=window {
+            ball.update_velocity();
+            ball.apply_movement();
+            if ball.position.x >= target {
+                assert_eq!(window, (tick as f32 * FlightProtection::MARGIN) as usize);
+                return;
+            }
+        }
+        panic!("receiver lost protection before the ball arrived");
+    }
+
+    #[test]
+    fn a_curled_cross_reaches_the_predicted_heading_point() {
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.velocity = Vector3::new(1.7, 0.0, 0.11);
+        ball.spin = Vector3::new(0.0, -0.15, 0.32);
+        let (drop, ticks) = ball.natural_drop(2.0).unwrap();
+        assert!(drop.y > ball.position.y + 5.0);
+        for _ in 0..ticks {
+            ball.update_velocity();
+            ball.apply_movement();
+        }
+        assert!(ball.velocity.z < 0.0 && ball.position.z <= 2.0);
+        assert!((ball.position.xy() - drop.xy()).norm() < 0.01);
+    }
+
+    /// A punt-shaped ball, struck from a keeper's chest.
     const PUNT_APEX: f32 = 20.0;
     const HAND_HEIGHT: f32 = 1.15;
 
@@ -776,7 +781,7 @@ mod ballistic_solver_tests {
         let vertical = Ball::launch_speed_for_apex(PUNT_APEX);
         let horizontal = Ball::launch_for_range(5_000.0, vertical, HAND_HEIGHT);
         assert!(
-            horizontal <= Ball::MAX_BALLISTIC_HORIZONTAL,
+            horizontal <= Ball::MAX_FLIGHT_SPEED,
             "solver must not exceed its own bracket, got {horizontal}"
         );
     }

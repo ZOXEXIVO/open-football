@@ -193,6 +193,13 @@ impl StateTrack {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+pub struct TackleSample {
+    pub t: u64,
+    pub id: u32,
+    pub slide: bool,
+}
+
 /// One chunk of a recording as served by `/api/match/{id}/chunk/{n}`, with the
 /// players left as they arrived.
 ///
@@ -231,6 +238,8 @@ pub struct ChunkPayload {
     pub players: HashMap<u32, Box<RawValue>>,
     #[serde(default)]
     pub events: Vec<MatchEvent>,
+    #[serde(default)]
+    pub tackles: Vec<TackleSample>,
     #[serde(default)]
     pub states: HashMap<u32, Vec<StateEntry>>,
     #[serde(default, rename = "keeperMotion")]
@@ -673,6 +682,7 @@ pub struct ReplayTracks {
     pub players: HashMap<u32, Track>,
     pub states: HashMap<u32, StateTrack>,
     pub keepers: KeeperTracks,
+    pub tackles: Vec<TackleSample>,
     pub events: Vec<MatchEvent>,
     /// Index of the first event not yet written to the console.
     pub next_event: usize,
@@ -688,22 +698,31 @@ impl ReplayTracks {
     /// handed back is the hundred thousand samples that would otherwise stop
     /// the page.
     pub fn absorb(&mut self, chunk: ChunkPayload) -> HashMap<u32, Box<RawValue>> {
-        self.absorb_envelope(chunk.ball, chunk.events, chunk.states, chunk.keeper);
+        self.absorb_envelope(
+            chunk.ball,
+            chunk.events,
+            chunk.states,
+            chunk.keeper,
+            chunk.tackles,
+        );
         chunk.players
     }
 
-    /// The envelope alone — the ball, the event log and the state lines —
-    /// however it arrived. The main-thread parse hands it over as a
-    /// [`ChunkPayload`] above; the worker hands the same three things over
-    /// already read, which is why this half stands on its own.
+    /// Merge the ball, actions and diagnostics from either parser.
     pub fn absorb_envelope(
         &mut self,
         ball: Vec<Sample>,
         events: Vec<MatchEvent>,
         states: HashMap<u32, Vec<StateEntry>>,
         keeper: Option<Box<RawValue>>,
+        tackles: Vec<TackleSample>,
     ) {
         self.keepers.absorb(keeper.as_deref());
+        if !tackles.is_empty() {
+            self.tackles.extend(tackles);
+            self.tackles.sort_unstable_by_key(|s| (s.t, s.id));
+            self.tackles.dedup_by_key(|s| (s.t, s.id));
+        }
         self.ball.merge(ball);
         for (player_id, entries) in states {
             self.states.entry(player_id).or_default().merge(entries);
@@ -784,6 +803,7 @@ impl ReplayTracks {
             !track.entries.is_empty()
         });
         self.events.retain(|event| kept(event.timestamp as f64));
+        self.tackles.retain(|sample| kept(sample.t as f64));
         self.events.shrink_to_fit();
         self.realign_events();
     }
@@ -799,6 +819,7 @@ impl ReplayTracks {
     pub fn resident_bytes(&self) -> usize {
         let sample = size_of::<Sample>();
         self.keepers.resident_bytes()
+            + self.tackles.capacity() * size_of::<TackleSample>()
             + self.ball.capacity() * sample
             + self
                 .players

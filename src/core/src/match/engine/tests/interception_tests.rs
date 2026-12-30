@@ -120,6 +120,46 @@ fn slot_of(field: &MatchField, id: u32) -> u64 {
 }
 
 #[test]
+fn a_whipped_cross_keeps_its_sidespin_after_the_strike() {
+    let (mut field, mut context) = flight(0.0, 80, |_| {});
+    let wide = Vector3::new(730., 40., 0.);
+    let target = Vector3::new(790., 260., 0.);
+    field.ball.kickoff_taker = None;
+    field.ball.current_owner = Some(PASSER);
+    field.ball.controlled_by = Some(PASSER);
+    field.ball.position = wide;
+    let crosser = field.get_player_mut(PASSER).unwrap();
+    crosser.position = wide;
+    crosser.skills.technical.crossing = 18.;
+    field.get_player_mut(RECEIVER).unwrap().position = target;
+    context.rng = MatchRng::from_seed(15);
+    PlayerEventDispatcher::dispatch(
+        PlayerEvent::PassTo(PassingEventContext {
+            from_player_id: PASSER,
+            to_player_id: RECEIVER,
+            pass_target: target,
+            pass_force: 1.,
+            reason: "cross",
+            cross_type: Some(CrossType::WhippedNearPost),
+            target_is_space: false,
+        }),
+        &mut field,
+        &mut context,
+        &mut ResultMatchPositionData::empty(),
+    );
+    let ball = &mut field.ball;
+    let spin = ball.spin.z;
+    let heading = ball.velocity.xy().normalize();
+    assert!(spin.abs() > 0.01 && ball.velocity.z > 0.);
+    for _ in 0..60 {
+        ball.update_velocity();
+        ball.position += ball.velocity;
+    }
+    let turn = heading.perp(&ball.velocity.xy());
+    assert!(turn * spin.signum() > 0.001);
+}
+
+#[test]
 fn a_first_time_pass_into_the_box_can_be_cut_out() {
     let (mut field, mut context) = flight(0.65, 80, |_| {});
     field.ball.kickoff_taker = None;

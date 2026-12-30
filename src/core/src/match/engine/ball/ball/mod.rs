@@ -261,9 +261,10 @@ pub struct Ball {
     pub current_owner: Option<u32>,
     /// The man whose touch the ball is under — set by [`Ball::touch`] on
     /// the tick he meets it, and gone once the ball has another owner or
-    /// none. A ball under his touch moves with him; one he owns without
-    /// having touched it is his to go and get.
+    /// none. Between touches the ball can roll out of reach.
     pub controlled_by: Option<u32>,
+    /// Time since the last contact and outstanding slip from a push.
+    dribble: flight::dribble::Dribble,
     /// How the ball reached the man who last touched it — see
     /// [`motion::Reception`].
     pub reception: Option<motion::Reception>,
@@ -1005,8 +1006,7 @@ impl Ball {
     /// [`Ball::settling_out_of_the_air`].
     pub const DECK: f32 = 0.1;
 
-    /// Inside this an owned ball is at its owner's feet: a quarter of a
-    /// metre, where the carry ([`Ball::touch`]) keeps a ball he controls.
+    /// An ordinary dribbling touch is made within a quarter metre.
     pub const AT_FEET: f32 = 2.0;
 
     /// Is a ball at `ball` at the feet of a man standing at `man`? Planar,
@@ -1992,10 +1992,8 @@ impl Ball {
             && (self.held_in_hands || self.controlled_by == self.current_owner)
     }
 
-    /// The ball's motion of its own: none while it is carried, because then
-    /// it goes where its carrier goes. This is what the players read as the
-    /// ball's velocity; a carried ball moving at its carrier's pace is not
-    /// a ball that has been struck.
+    /// Tactical reads ignore short dribbling touches so team-mates do
+    /// not chase them like passes. The recording uses the actual motion.
     #[inline]
     pub fn own_velocity(&self) -> Vector3<f32> {
         if self.is_carried() {

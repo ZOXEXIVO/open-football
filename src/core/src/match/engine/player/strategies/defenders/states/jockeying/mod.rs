@@ -6,7 +6,8 @@ use crate::r#match::events::Event;
 use crate::r#match::player::events::{FoulCommitted, FoulSeverity, FoulSource, PlayerEvent};
 use crate::r#match::player::strategies::shared::players::ops::defender_skill::DefenderSkillProfile;
 use crate::r#match::shared_states::{
-    BlockChallenge, ChallengeKind, ClosingPoint, TackleDecision, TackleEngagement, TacticalFoul,
+    BlockChallenge, ChallengeKind, ClosingPoint, RecoveryChallenge, TackleDecision,
+    TackleEngagement, TacticalFoul,
 };
 use crate::r#match::{
     ConditionContext, MatchContext, StateChangeResult, StateProcessingContext,
@@ -14,12 +15,9 @@ use crate::r#match::{
 };
 use nalgebra::Vector3;
 
-/// **Containing the man on the ball.** Goal-side of him, on his shoulder,
-/// at his pace, waiting for the moment. The moment is `TackleDecision`'s,
-/// rolled every tick he is in contact; the challenge it opens is
-/// `Tackling`'s. A carrier who gets away or goes past him is closed down
-/// again; one who releases the ball, or a licence that passes to another
-/// man, is the read's.
+/// Contain the carrier until a standing tackle is possible or a runner
+/// exposes the ball to a slide just beyond standing reach. If the carrier
+/// gets past, close down again. A pass or reassignment ends this duel.
 #[derive(Default, Clone)]
 pub struct DefenderJockeyingState {}
 
@@ -52,22 +50,22 @@ impl StateProcessingHandler for DefenderJockeyingState {
                 })),
             ));
         }
-        // The moment comes only in contact, and only to a man who may
-        // challenge again; declining keeps him here, containing.
-        if distance <= TackleEngagement::CONTACT
-            && ctx.player.can_attempt_tackle()
-            && TackleDecision::is_eligible(ctx)
-            && ctx
-                .context
-                .rng
-                .bernoulli(TackleDecision::commits_now(ctx, distance))
-        {
-            return Some(
-                StateChangeResult::with_defender_state(DefenderState::Tackling)
-                    .with_staged_challenge(ChallengeKind::Block),
-            );
-        }
-        None
+        // A single decision per tick. Stay on our feet if we can block.
+        let kind = if distance <= TackleEngagement::CONTACT {
+            (ctx.player.can_attempt_tackle()
+                && TackleDecision::is_eligible(ctx)
+                && ctx
+                    .context
+                    .rng
+                    .bernoulli(TackleDecision::commits_now(ctx, distance)))
+            .then_some(ChallengeKind::Block)
+        } else {
+            RecoveryChallenge::defender_slides(ctx, &carrier).then_some(ChallengeKind::Slide)
+        }?;
+        Some(
+            StateChangeResult::with_defender_state(DefenderState::Tackling)
+                .with_staged_challenge(kind),
+        )
     }
 
     fn velocity(&self, ctx: &StateProcessingContext) -> Option<Vector3<f32>> {

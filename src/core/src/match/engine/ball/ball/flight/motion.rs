@@ -1,13 +1,8 @@
-//! Ball physics and movement: velocity integration with friction /
-//! drag / gravity / spin / bounce, owner tracking that lets the ball
-//! follow a possessing player smoothly, and the boundary-collision inset
-//! that pushes the ball back inside the field after it crosses a
-//! touchline.
+//! Ball physics, touches, handling and the boundary collision inset.
 
+use super::dribble::Dribble;
+#[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball;
-use crate::r#match::engine::ball::ball::CONTROL_DISTANCE;
-use crate::r#match::engine::ball::ball::GROUND_FRICTION;
-use crate::r#match::engine::ball::ball::flight::ballistics::AIR_DRAG_FLOOR;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::ownership::reception_diag;
 #[cfg(feature = "match-logs")]
@@ -15,8 +10,9 @@ use crate::r#match::engine::ball::ball::ownership::reception_diag::too_far::TooF
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::strike_diag::StrikeCensus;
 use crate::r#match::engine::ball::ball::{
-    Ball, BallRoll, GRAVITY_PER_TICK, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
+    Ball, BallRoll, LOOSE_CLAIM_DISTANCE, MAX_OWNER_TRACK_DISTANCE,
 };
+use crate::r#match::engine::ball::ball::{CONTROL_DISTANCE, GROUND_FRICTION};
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::{GameTickContext, MatchContext, MatchPlayer};
@@ -43,7 +39,7 @@ use std::sync::atomic::Ordering;
 /// # Units
 ///
 /// The ball's axes carry different units on purpose — `x`/`y` in game
-/// units (1u = 0.125 m), `z` in metres (see [`GRAVITY_PER_TICK`]) — so a
+/// units (1u = 0.125 m), `z` in metres (see `GRAVITY_PER_TICK`) — so a
 /// cross product taken directly on the stored velocity would silently mix
 /// scales. Everything here converts to a metric frame, does the physics,
 /// and converts back.
@@ -262,11 +258,7 @@ impl Carrier {
 }
 
 impl Ball {
-    /// Gain of the carry's pull toward the point the ball is carried at,
-    /// per tick: first order, so the gap closes without overshooting.
-    const CARRY_GAIN: f32 = 0.15;
-    /// The most the pull moves a carried ball relative to its carrier on
-    /// either axis across the grass: 0.1 u/tick, 1.25 m/s, a slow walk.
+    /// Maximum first-touch adjustment relative to the receiver, 1.25 m/s.
     pub(crate) const CARRY_BOUND: f32 = 0.1;
     /// …and a ball in a keeper's hands: 0.4 u/tick, 5 m/s, his arms.
     pub(crate) const HANDS_BOUND: f32 = 0.4;
@@ -275,172 +267,43 @@ impl Ball {
     const CARRY_RATE: f32 = 0.10;
 
     pub fn update_velocity(&mut self) {
-        // Global ball velocity safety cap. Sits above every action-specific
-        // cap (shot 3.2, pass 3.2, clearance 7.0) so it never clamps real
-        // physics but still catches runaway bug velocities. Clearances are
-        // the highest-magnitude legitimate action because they stack
-        // meaningful horizontal AND vertical velocity for lofted hoofs.
-        const MAX_VELOCITY: f32 = 8.0;
-        // ...and the same for the VERTICAL axis, which the cap above
-        // cannot police.
-        //
-        // `MAX_VELOCITY` is a norm over a vector whose axes carry
-        // different units — `x`/`y` in game units, `z` in metres (see
-        // `GRAVITY_PER_TICK`). 8.0 is a sane horizontal ceiling and a
-        // meaningless vertical one: 8 m/tick is 800 m/s, so the safety
-        // net let every mis-united kick through untouched. That is how a
-        // hand-written `z` of 5.0 stayed in the engine as a 12.7 km apex
-        // — nothing was in a position to notice.
-        //
-        // 40 m is comfortably above the highest ball in football (a
-        // goalkeeper's kick from hand tops out near 30 m) so this never
-        // binds on a legitimate strike, and it is a hard ceiling on how
-        // wrong a future unit slip can go.
-        const MAX_APEX_METRES: f32 = 40.0;
-        let max_vertical = Ball::launch_speed_for_apex(MAX_APEX_METRES);
+        self.position.z = self.position.z.max(0.0);
+        // A controlled landing was cushioned at the boot. Reflecting the
+        // last downward step again would take a second bite out of its roll.
+        if self.position.z == 0.0 && self.is_carried() && self.velocity.z < 0.0 {
+            self.velocity.z = 0.0;
+        }
+        Self::advance_velocity(self.position.z, &mut self.velocity, &mut self.spin);
+    }
 
-        // Air drag: affects aerial balls (proportional to v²). Lives on
-        // the ball module beside gravity and rolling friction so the
-        // trajectory SOLVERS can invert the same number the physics
-        // applies — see `crate::r#match::engine::ball::ball::AIR_DRAG_PER_TICK`, which folds the
-        // coefficient, the mass and the sub-step into one decay.
-        const AIR_DRAG_PER_TICK: f32 = ball::AIR_DRAG_PER_TICK;
-
-        // Velocity-proportional rolling decay per 10ms tick. The value now
-        // lives on the ball module so the physics and the pass-weighting
-        // that inverts it cannot drift apart — see `GROUND_FRICTION` for
-        // the derivation from the real 15%-per-second figure, and for why
-        // the previous 0.006 forced the pass-overshoot hack.
-        const GROUND_FRICTION_COEFFICIENT: f32 = GROUND_FRICTION;
-
-        // CRITICAL: Global velocity sanity check - prevent cosmic-speed balls
-        // Check for NaN or infinity and reset to zero
-        if self.velocity.x.is_nan()
-            || self.velocity.y.is_nan()
-            || self.velocity.z.is_nan()
-            || self.velocity.x.is_infinite()
-            || self.velocity.y.is_infinite()
-            || self.velocity.z.is_infinite()
-        {
-            self.velocity = Vector3::zeros();
+    /// Resolve impact before deciding between flight and roll. A ball
+    /// above the grass still falls, even at the apex of a vertical lob.
+    pub(super) fn advance_velocity(
+        height: f32,
+        velocity: &mut Vector3<f32>,
+        spin: &mut Vector3<f32>,
+    ) {
+        if !velocity.iter().all(|v| v.is_finite()) {
+            *velocity = Vector3::zeros();
+            *spin = Vector3::zeros();
+            return;
+        }
+        if height <= 0.0 && velocity.z < 0.0 {
+            Self::bounce_on_turf(velocity, spin);
+        }
+        if height > 0.0 || velocity.z > 0.0 {
+            Self::advance_air(velocity, spin);
             return;
         }
 
-        // Clamp the vertical axis on its own terms, BEFORE the norm below
-        // — trimming `z` first means the norm clamp is not asked to
-        // absorb a launch that is wrong by three orders of magnitude, and
-        // so cannot shrink a perfectly good horizontal component along
-        // with it.
-        if self.velocity.z > max_vertical {
-            self.velocity.z = max_vertical;
-        }
-
-        // One unit for the cap and for the drag below — see
-        // `Ball::flight_speed`.
-        let mut velocity_norm = Ball::flight_speed(self.velocity);
-
-        // Clamp velocity if it exceeds maximum
-        if velocity_norm > MAX_VELOCITY {
-            self.velocity *= MAX_VELOCITY / velocity_norm;
-            velocity_norm = MAX_VELOCITY;
-        }
-
-        // Resolve impact before deciding between flight and rolling. In
-        // particular a descending ball in the last few centimetres of
-        // flight still has its full impact velocity.
-        if self.position.z <= 0.0 && self.velocity.z < 0.0 {
-            self.position.z = 0.0;
-            Self::bounce_on_turf(&mut self.velocity, &mut self.spin);
-            velocity_norm = Ball::flight_speed(self.velocity);
-        }
-
-        // **A BALL OFF THE GROUND IS NEVER "NEARLY STOPPED".**
-        //
-        // The settle branch at the bottom zeroes the velocity and puts the
-        // ball on the deck, and it fired on total SPEED alone. A ball that
-        // is airborne and slow is a ball that has yet to fall — one lying
-        // against the goal netting, one at the top of a clipped lob — and
-        // for those the branch did two wrong things at once: it cancelled
-        // the velocity so gravity never reached it again, and it wrote
-        // `position.z = 0`, teleporting it to the floor from wherever it
-        // was. Measured off a real recording: a ball held under the roof
-        // netting hung at 2.24 m for a third of a second and then dropped
-        // 2.24 m in a single tick.
-        //
-        // Anything above the deck therefore takes the aerial branch however
-        // slowly it is moving, and gravity brings it down at gravity's pace.
-        let airborne = self.position.z > 0.0 || self.velocity.z > 0.0;
-        if velocity_norm > BallRoll::STOPPED || airborne {
-            if !airborne {
-                // GROUND PHYSICS: Rolling friction proportional to velocity (smooth deceleration)
-                let horizontal_speed_sq =
-                    self.velocity.x * self.velocity.x + self.velocity.y * self.velocity.y;
-
-                if horizontal_speed_sq > BallRoll::STOPPED.powi(2) {
-                    // Apply friction as a multiplier for smooth exponential decay
-                    // friction_factor < 1.0 means the ball gradually slows down
-                    let friction_factor = 1.0 - GROUND_FRICTION_COEFFICIENT;
-                    self.velocity.x *= friction_factor;
-                    self.velocity.y *= friction_factor;
-                }
-
-                // Keep ball on ground, but allow upward kicks to take effect
-                // (positive z velocity means ball is being kicked into the air)
-                if self.velocity.z <= 0.0 {
-                    self.velocity.z = 0.0;
-                    self.position.z = 0.0;
-                }
-            } else {
-                // AERIAL PHYSICS: Air drag (proportional to v²) + gravity
-                // + Magnus. Air drag is gentler than ground friction for
-                // realistic flight.
-
-                // Air drag: F = -C·|v|·v, integrated over the sub-step the
-                // coefficient was fitted against. Gravity comes from the
-                // shared per-tick constant so the pass solver and the
-                // landing projection cannot drift away from the physics
-                // (see `crate::r#match::engine::ball::ball::GRAVITY_PER_TICK`).
-                if velocity_norm > AIR_DRAG_FLOOR {
-                    self.velocity -= (AIR_DRAG_PER_TICK * velocity_norm) * self.velocity;
-                }
-                self.velocity.z -= GRAVITY_PER_TICK;
-
-                // The only force here that is not parallel to travel —
-                // this is what curls a shot, whips a cross away from the
-                // keeper, and makes a topspun ball dip.
-                self.velocity += SpinModel::magnus_accel(self.spin, self.velocity);
-                self.spin = SpinModel::decayed(self.spin);
-            }
+        let speed = velocity.xy().norm();
+        if speed > BallRoll::STOPPED {
+            *velocity *= (1.0 - GROUND_FRICTION) * (Self::MAX_FLIGHT_SPEED / speed).min(1.0);
         } else {
-            // Ball has nearly stopped ON THE GROUND — see `airborne` above —
-            // so bring it to complete rest smoothly rather than instantly.
-            self.velocity *= 0.8; // Smooth final decay
-
-            // Only fully stop when truly negligible
-            if self.velocity.norm_squared() < 0.0001 {
-                // 0.01^2
-                self.velocity = Vector3::zeros();
-                // **…but a ball somebody is CARRYING is not lying on the
-                // grass, and its height is not this branch's to write.**
-                //
-                // A ball carried by a man standing still has next to no
-                // velocity, so it lands here, and the height it is
-                // climbing towards (`carry_height`, 1.15 m in a keeper's
-                // gloves) was flattened back to zero every time. The carry
-                // climbs at 0.10 m a tick and the `airborne` test above
-                // reads `z > 0.1`, so a gather off the deck settled into a
-                // perfect two-cycle: 0 → 0.10 → 0 → 0.10, for the whole
-                // two-to-five-second hold.
-                //
-                // On screen that is the keeper standing over the ball
-                // rather than holding it, which is the artefact
-                // `carry_height` was written to fix — reintroduced from
-                // the other side. Seen in `dev_match gather`: z pinned at
-                // 0.10 for 400 consecutive ticks of `HELD`.
-                if self.current_owner.is_none() {
-                    self.position.z = 0.0;
-                }
-                self.spin = Vector3::zeros();
+            *velocity *= 0.8;
+            if velocity.norm_squared() < 0.0001 {
+                *velocity = Vector3::zeros();
+                *spin = Vector3::zeros();
             }
         }
     }
@@ -458,87 +321,59 @@ impl Ball {
         !self.held_in_hands && self.position.z > Self::DECK
     }
 
-    /// **The touch** — the tick a man's foot, chest or head meets a ball he
-    /// is taking.
-    ///
-    /// The one place a ball coming under control has its motion written:
-    /// its pace across the grass drops to his, once, where it was met, and
-    /// from then on it is carried ([`Self::carry`]). Nothing is moved — the
-    /// ball is where he met it. A ball met above the deck stops climbing
-    /// and loses its spin, and gravity brings it down to him. A heavy touch
-    /// or a miscontrol is not this: it leaves the ball loose from the same
-    /// spot (`apply_failed_first_touch`).
+    /// Cushion the ball where it was met. Keep the incoming velocity
+    /// available for a first-time strike. Later taps are not receptions.
     pub(crate) fn touch(&mut self, owner: u32, carrier: Carrier) {
         self.reception = Some(Reception {
             by: owner,
             velocity: self.velocity,
         });
         self.controlled_by = Some(owner);
-        self.velocity.x = carrier.velocity.x;
-        self.velocity.y = carrier.velocity.y;
         self.velocity.z = self.velocity.z.min(0.0);
         self.spin = Vector3::zeros();
+        Dribble::receive(self, carrier);
     }
 
-    /// One tick of a ball he controls: it moves with him, plus a pull
-    /// toward him — his feet, or the hands of a keeper holding it.
-    ///
-    /// The pull is toward his position, not a point led along his run: a
-    /// ball carried ahead of him swung round his body on every turn and sat
-    /// out of a tackler's reach, which cost two tackles a team a match. The
-    /// viewer draws the ball at his boot.
-    ///
-    /// The motion is velocity and nothing else. The pull is first order
-    /// and bounded per axis, so the gap closes at no more than a slow walk
-    /// (a keeper's arms: 5 m/s) and never overshoots, and the ball is never
-    /// written onto him: a ball coming from behind a man used to reverse
-    /// onto his centre in one tick, which is the snap the replay showed.
-    ///
-    /// A ball he took above the deck is carried across the grass but falls
-    /// under gravity alone, and when it reaches the deck
-    /// [`finish_control`](Self::finish_control) asks whether he is still
-    /// under it.
-    fn carry(&mut self, carrier: Carrier) {
-        let bound = if self.held_in_hands {
-            Self::HANDS_BOUND
-        } else {
-            Self::CARRY_BOUND
-        };
-        let pull = |gap: f32| (gap * Self::CARRY_GAIN).clamp(-bound, bound);
+    /// The goalkeeper's hands are a continuous constraint. A catch
+    /// away from the body comes in at a bounded reach speed.
+    fn carry_in_hands(&mut self, carrier: Carrier) {
+        let pull = |gap: f32| (gap * 0.15).clamp(-Self::HANDS_BOUND, Self::HANDS_BOUND);
         self.velocity.x = carrier.velocity.x + pull(carrier.position.x - self.position.x);
         self.velocity.y = carrier.velocity.y + pull(carrier.position.y - self.position.y);
         self.spin = Vector3::zeros();
-        let falling = self.settling_out_of_the_air();
-        if falling {
-            self.take_control_of_the_flight();
+        let z = if carrier.position.z > 0.0 {
+            carrier.position.z
         } else {
-            let z = if self.held_in_hands && carrier.position.z > 0.0 {
-                carrier.position.z
-            } else {
-                self.carry_height()
-            };
-            self.velocity.z = (z - self.position.z).clamp(-Self::CARRY_RATE, Self::CARRY_RATE);
-        }
+            self.carry_height()
+        };
+        self.velocity.z = (z - self.position.z).clamp(-Self::CARRY_RATE, Self::CARRY_RATE);
         self.apply_movement();
-        if falling {
-            self.finish_control(carrier.position);
-        }
     }
 
-    /// **A ball taken out of the air comes down under gravity.** He has
-    /// stopped it, not headed it on: it does not climb again. Across the
-    /// grass it is carried; the fall is left to gravity alone, because a
-    /// ball lowered faster than gravity — 10 m/s straight down from as high
-    /// as 6.68 m, 77 times a match — was what the replay showed as a ball
-    /// stopping dead in the sky over a man and dropping onto him.
-    #[inline]
-    fn take_control_of_the_flight(&mut self) {
-        self.velocity.z = self.velocity.z.min(0.0);
-        #[cfg(feature = "match-logs")]
-        if !self.control_noted {
-            self.control_noted = true;
-            StrikeCensus::note_control(self.position.z);
+    fn carry(&mut self, carrier: Carrier) {
+        if self.held_in_hands {
+            self.carry_in_hands(carrier);
+            return;
         }
+        if self.settling_out_of_the_air() {
+            #[cfg(feature = "match-logs")]
+            if !self.control_noted {
+                self.control_noted = true;
+                StrikeCensus::note_control(self.position.z);
+            }
+            // The reception already set the departure velocity. Gravity,
+            // drag and the player's run decide whether he gets under it.
+            self.apply_movement();
+            self.finish_control(carrier.position);
+            return;
+        }
+        if self.position.z > 0.0 {
+            self.velocity.z = self.velocity.z.min(0.0).max(-self.position.z);
+        } else {
+            self.velocity.z = 0.0;
+            Dribble::step(self, carrier);
+        }
+        self.apply_movement();
     }
 
     /// …and the landing. The ball has reached his feet: is he still
@@ -576,6 +411,7 @@ impl Ball {
         StrikeCensus::note_control_lost();
         self.previous_owner = self.current_owner;
         self.current_owner = None;
+        self.controlled_by = None;
         self.ownership_duration = 0;
         // The same brief separation window `apply_failed_first_touch`
         // opens, so the ball is not re-claimed in place on the next tick
@@ -650,12 +486,26 @@ impl Ball {
             self.apply_movement();
             return;
         }
-        if !self.held_in_hands && self.controlled_by != Some(owner) {
-            if gap_sq > LOOSE_CLAIM_DISTANCE * LOOSE_CLAIM_DISTANCE {
+        if !self.held_in_hands {
+            let outside = gap_sq > LOOSE_CLAIM_DISTANCE * LOOSE_CLAIM_DISTANCE;
+            let relative = self.velocity - carrier.velocity;
+            let closing = dx * relative.x + dy * relative.y > 0.0;
+            if self.controlled_by != Some(owner) {
+                // A grant can precede the touch. A ball rolling away
+                // beyond the boot stays free until he catches it.
+                let away = gap_sq > Self::AT_FEET.powi(2) && !closing;
+                if outside || (away && !self.settling_out_of_the_air()) {
+                    self.apply_movement();
+                    return;
+                }
+                self.touch(owner, carrier);
+            } else if outside && !closing && !self.settling_out_of_the_air() {
+                // A push he cannot follow is live for a challenge.
+                self.controlled_by = None;
+                self.claim_cooldown = 0;
                 self.apply_movement();
                 return;
             }
-            self.touch(owner, carrier);
         }
         self.carry(carrier);
     }
@@ -800,7 +650,6 @@ impl Ball {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::f32::consts::PI;
 
     /// Fly a ball to a given horizontal distance and report how far it
     /// drifted sideways, using the real integrator.
@@ -953,10 +802,7 @@ mod tests {
         }
     }
 
-    /// The vertical axis is in METRES while `x`/`y` are in game units, so
-    /// the engine's `MAX_VELOCITY` norm cannot police it — 8.0 there means
-    /// 800 m/s of climb. Every unit slip the flight census found was a
-    /// hand-written `z` that this guard now catches.
+    /// A vertical launch has its own ceiling in metres.
     #[test]
     fn no_kick_can_climb_higher_than_a_football_ever_goes() {
         let mut ball = Ball::with_coord(840.0, 545.0);
@@ -1086,9 +932,8 @@ mod tests {
         );
     }
 
-    /// **The touch writes the pace, never the place.** On the contact tick
-    /// the ball's velocity across the grass becomes the man's, it stops
-    /// climbing and spinning, and it is exactly where he met it.
+    /// A clean touch absorbs most of the incoming speed where it meets
+    /// the receiver, leaving a small cushion back towards his stance.
     #[test]
     fn a_clean_touch_takes_his_pace_where_the_ball_is() {
         let man = Carrier {
@@ -1103,11 +948,12 @@ mod tests {
             let met = ball.position;
             ball.touch(7, man);
             assert_eq!(ball.position, met, "the touch moved the ball");
-            assert_eq!(
-                (ball.velocity.x, ball.velocity.y),
-                (man.velocity.x, man.velocity.y),
-                "the ball left the contact at {:?}, not at his pace",
-                ball.velocity
+            assert!(within_the_carry_bound(ball.velocity - man.velocity));
+            assert!(
+                (ball.velocity - man.velocity)
+                    .xy()
+                    .dot(&(man.position - met).xy())
+                    > 0.0
             );
             assert!(ball.velocity.z <= 0.0, "a touched ball climbed on");
             assert_eq!(ball.spin, Vector3::zeros());
@@ -1168,33 +1014,107 @@ mod tests {
         assert_eq!(ball.current_owner, Some(7));
     }
 
-    /// **A turn carries the ball round; it is never written onto him.** A
-    /// man running at 5 m/s who turns back the way he came takes the ball
-    /// with him, never faster than a slow walk relative to his body and
-    /// every tick by its own velocity, and ends with it at his feet.
     #[test]
-    fn a_turn_carries_the_ball_round_without_writing_it_onto_him() {
+    fn a_turn_cannot_redirect_a_ball_thirty_centimetres_away() {
         let mut man = Carrier {
             position: Vector3::new(300.0, 272.0, 0.0),
-            velocity: Vector3::new(0.4, 0.0, 0.0),
+            velocity: Vector3::new(0.0, 0.4, 0.0),
         };
         let mut ball = Ball::with_coord(840.0, 545.0);
-        ball.position = man.position + Vector3::new(1.5, 0.0, 0.0);
+        ball.position = man.position + Vector3::x() * 2.4;
+        ball.velocity = Vector3::x() * 0.43;
+        ball.current_owner = Some(7);
+        ball.controlled_by = Some(7);
+        let start = ball.position;
+        for _ in 0..10 {
+            step_with(&mut ball, &mut man);
+        }
+        let travel = BallRoll::distance(0.43, 10.0);
+        assert!((ball.position.x - start.x - travel).abs() < 0.001);
+        assert_eq!(ball.position.y, start.y);
+        assert_eq!(ball.controlled_by, None);
+    }
+
+    #[test]
+    fn closing_on_a_slow_roll_does_not_push_it_out_of_reach() {
+        let mut man = Carrier {
+            position: Vector3::new(300.0, 272.0, 0.0),
+            velocity: Vector3::x() * 0.40,
+        };
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.position = man.position + Vector3::x() * 4.9;
+        ball.velocity = Vector3::x() * 0.08;
         ball.current_owner = Some(7);
         ball.touch(7, man);
-        for tick in 0..80 {
-            if tick < 10 {
-                let (sin, cos) = (PI / 10.0).sin_cos();
-                let v = man.velocity;
-                man.velocity = Vector3::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos, 0.0);
-            }
-            let relative = step_with(&mut ball, &mut man);
-            assert!(
-                within_the_carry_bound(relative),
-                "tick {tick}: the ball jumped {relative:?} relative to him"
-            );
+        for _ in 0..10 {
+            step_with(&mut ball, &mut man);
+            assert!(ball.velocity.x <= 0.08);
         }
         assert!(Ball::at_feet(ball.position, man.position));
+    }
+
+    #[test]
+    fn a_grant_cannot_reel_in_a_ball_rolling_away() {
+        let mut man = Carrier {
+            position: Vector3::new(300.0, 272.0, 0.0),
+            velocity: Vector3::zeros(),
+        };
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.position = man.position + Vector3::x() * 2.4;
+        ball.velocity = Vector3::x() * 0.2;
+        ball.current_owner = Some(7);
+        let start = ball.position;
+        for _ in 0..10 {
+            step_with(&mut ball, &mut man);
+        }
+        assert_eq!(ball.controlled_by, None);
+        assert!((ball.position.x - start.x - BallRoll::distance(0.2, 10.0)).abs() < 0.001);
+    }
+
+    #[test]
+    fn a_runner_pushes_the_ball_then_catches_it_again() {
+        let mut man = Carrier {
+            position: Vector3::new(300.0, 272.0, 0.0),
+            velocity: Vector3::x() * 0.4,
+        };
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.position = man.position;
+        ball.current_owner = Some(7);
+        let mut touches = Vec::new();
+        let mut widest = 0.0_f32;
+        let mut catching = false;
+        for tick in 0..300 {
+            let from = ball.position;
+            let gap = from.x - man.position.x;
+            let speed = ball.velocity.x;
+            step_with(&mut ball, &mut man);
+            if ball.velocity.x > speed + 0.001 {
+                assert!(gap.abs() <= Ball::AT_FEET);
+                touches.push(tick);
+            }
+            widest = widest.max(gap);
+            catching |= gap > Ball::AT_FEET && ball.velocity.x < man.velocity.x;
+            assert_eq!(ball.current_owner, Some(7));
+        }
+        assert!((4..=7).contains(&touches.len()), "{touches:?}");
+        assert!(touches.windows(2).all(|t| t[1] - t[0] >= 35), "{touches:?}");
+        assert!(catching && widest > 2.4, "lead {widest} units");
+    }
+
+    #[test]
+    fn a_stationary_player_does_not_drag_a_resting_ball_in() {
+        let mut man = Carrier {
+            position: Vector3::new(300.0, 272.0, 0.0),
+            velocity: Vector3::zeros(),
+        };
+        let mut ball = Ball::with_coord(840.0, 545.0);
+        ball.position = man.position + Vector3::x() * 3.2;
+        ball.current_owner = Some(7);
+        let placed = ball.position;
+        for _ in 0..150 {
+            step_with(&mut ball, &mut man);
+        }
+        assert_eq!(ball.position, placed);
     }
 
     /// **A ball taken out of the air comes down at his feet.**

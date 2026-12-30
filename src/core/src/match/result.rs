@@ -2,6 +2,7 @@ mod keeper_motion;
 
 use crate::MatchRuntime;
 use crate::r#match::engine::MATCH_TIME_INCREMENT_MS;
+use crate::r#match::shared_states::ChallengeKind;
 use keeper_motion::KeeperTrack;
 use nalgebra::Vector3;
 use rustc_hash::FxHashMap;
@@ -330,9 +331,19 @@ impl Serialize for PlayerStateEntry {
     }
 }
 
+/// The instant a boot goes in, including misses and fouls. The position
+/// replay needs this even when the diagnostic event log is disabled.
+#[derive(Debug, Clone, Copy, Serialize)]
+struct TackleSample {
+    t: u64,
+    id: u32,
+    slide: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ResultMatchPositionData {
     keeper_motion: KeeperTrack,
+    tackles: Vec<TackleSample>,
     ball: Vec<ResultPositionDataItem>,
     /// Last observation at the stored position, including identical samples.
     ball_still_until: u64,
@@ -449,18 +460,22 @@ impl Serialize for ResultMatchPositionData {
         S: Serializer,
     {
         let has_states = self.track_events && !self.player_states.is_empty();
-        // Ball, players, the event log where there is one, and the state
-        // lines where there are any. See the note below for the fifth key that
-        // used to be here and was never read.
         let keepers = !self.keeper_motion.is_empty();
-        let field_count =
-            2 + usize::from(self.track_events) + usize::from(has_states) + usize::from(keepers);
+        let tackles = !self.tackles.is_empty();
+        let field_count = 2
+            + usize::from(self.track_events)
+            + usize::from(has_states)
+            + usize::from(keepers)
+            + usize::from(tackles);
         let mut map = serializer.serialize_map(Some(field_count))?;
 
         map.serialize_entry("ball", &self.ball)?;
         map.serialize_entry("players", &self.players)?;
         if keepers {
             map.serialize_entry("keeperMotion", &self.keeper_motion)?;
+        }
+        if tackles {
+            map.serialize_entry("tackles", &self.tackles)?;
         }
 
         if self.track_events {
@@ -504,6 +519,7 @@ impl ResultMatchPositionData {
         let capacity = if track_positions { 44 } else { 0 };
         ResultMatchPositionData {
             keeper_motion: KeeperTrack::new(),
+            tackles: Vec::new(),
             ball: Vec::new(),
             ball_still_until: 0,
             players: FxHashMap::with_capacity_and_hasher(capacity, Default::default()),
@@ -645,6 +661,12 @@ impl ResultMatchPositionData {
                 }
             }
 
+            chunk.tackles.extend(
+                self.tackles
+                    .iter()
+                    .filter(|sample| (start_time..end_time).contains(&sample.t)),
+            );
+
             // Filter passes and events for this time window
             if self.track_events {
                 chunk.passes = self
@@ -709,6 +731,16 @@ impl ResultMatchPositionData {
     #[inline]
     pub fn is_tracking_positions(&self) -> bool {
         self.track_positions
+    }
+
+    pub(crate) fn add_tackle(&mut self, t: u64, id: u32, kind: ChallengeKind) {
+        if self.track_positions && kind != ChallengeKind::Dive {
+            self.tackles.push(TackleSample {
+                t,
+                id,
+                slide: kind == ChallengeKind::Slide,
+            });
+        }
     }
 
     /// Whether a sample taken at `timestamp` is being kept outright, rather
@@ -1067,6 +1099,7 @@ impl ResultMatchPositionData {
                 .any(|(start, end)| timestamp >= *start && timestamp <= *end)
         };
         self.keeper_motion = self.keeper_motion.windows(segments);
+        self.tackles.retain(|sample| covered(sample.t));
         self.ball.retain(|item| covered(item.timestamp));
         self.players.retain(|_, samples| {
             samples.retain(|item| covered(item.timestamp));
@@ -1737,6 +1770,30 @@ mod height_recording_tests {
 #[cfg(test)]
 mod event_stream_clip_tests {
     use super::*;
+
+    #[test]
+    fn attempts_follow_positions_across_chunks_without_the_event_log() {
+        let mut data = ResultMatchPositionData::new().with_scope(RecordingScope::Goals);
+        for t in [30, 990, 1_020, 1_980, 90_000] {
+            data.add_ball_positions(t, Vector3::new(t as f32, 272., 0.));
+        }
+        data.add_tackle(970, 8, ChallengeKind::Block);
+        data.add_tackle(1_000, 7, ChallengeKind::Slide);
+        data.add_tackle(1_100, 1, ChallengeKind::Dive);
+        data.add_tackle(90_000, 7, ChallengeKind::Slide);
+        data.finish(120_000);
+        assert_eq!(data.tackles.len(), 2);
+        let chunks = data.split_into_chunks(1_000);
+        assert_eq!(chunks[0].tackles.len(), 1);
+        assert!(!chunks[0].tackles[0].slide);
+        assert_eq!(chunks[1].tackles.len(), 1);
+        assert!(chunks[1].tackles[0].slide);
+        assert_eq!(chunks[1].tackles[0].id, 7);
+        assert!(!data.is_tracking_events());
+        let mut empty = ResultMatchPositionData::empty();
+        empty.add_tackle(970, 8, ChallengeKind::Block);
+        assert!(empty.tackles.is_empty());
+    }
 
     /// A tracked recording of `duration_ms`, scoring at each time in `goals`,
     /// with a pass, an event and a state change on every sample — dense enough

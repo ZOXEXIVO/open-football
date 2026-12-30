@@ -128,7 +128,8 @@ impl DefenderTacklingState {
         // concentration blend — suppresses fouls.
         let profile = DefenderSkillProfile::from_ctx(ctx);
         BlockChallenge {
-            tackle: sc::defensive_duel(ctx.player, minute),
+            tackle: sc::defensive_duel(ctx.player, minute)
+                + BlockChallenge::shoulder_advantage(ctx, opponent),
             carry: TackleDecision::carrier_threat(ctx, opponent),
             aggression: ctx.player.skills.mental.aggression,
             discipline: profile.discipline,

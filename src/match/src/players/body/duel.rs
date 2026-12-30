@@ -1,4 +1,4 @@
-//! Close marking, holding off a challenge and a standing tackle.
+//! Close marking, shielding and standing or sliding challenges.
 use super::{Joint, Limb};
 use glam::{Quat, Vec2, Vec3};
 
@@ -13,6 +13,7 @@ pub(crate) struct Duel {
     pub foot: f32,
     pub extend: f32,
     pub load: f32,
+    pub slide: f32,
 }
 
 impl Duel {
@@ -26,7 +27,12 @@ impl Duel {
 
     pub(super) fn pose(self, joint: &Joint, free: Quat) -> Quat {
         let close = self.crowd.length_squared();
-        let guard = self.jockey.max(self.shield).max(self.load).max(close);
+        let guard = self
+            .jockey
+            .max(self.shield)
+            .max(self.load)
+            .max(close)
+            .max(self.slide);
         if guard < 1e-4 {
             return free;
         }
@@ -37,8 +43,8 @@ impl Duel {
         // Pull the elbow back if there is no space to extend the forearm.
         let twist = self.side * (0.32 * self.shield - 0.18 * self.jockey + 0.25 * close)
             - 0.27 * self.foot * self.extend;
-        let bank = 0.14 * self.side * close + 0.21 * self.foot * self.load;
-        let pitch = 0.13 * self.jockey + 0.075 * self.shield + 0.21 * self.load;
+        let bank = 0.14 * self.side * close + self.foot * (0.21 * self.load + 0.31 * self.slide);
+        let pitch = 0.13 * self.jockey + 0.075 * self.shield + 0.21 * self.load - 0.94 * self.slide;
         match joint.limb {
             Limb::Torso => {
                 free * Quat::from_rotation_y(twist)
@@ -60,7 +66,11 @@ impl Duel {
                     + (0.86 * outside - 0.48) * self.extend;
                 let arm =
                     Quat::from_rotation_z(side * spread.max(0.20)) * Quat::from_rotation_x(sweep);
+                // Brace on the trailing side and keep the other arm clear.
+                let brace = Quat::from_rotation_z(side * (1.32 - 0.87 * outside))
+                    * Quat::from_rotation_x(0.52 * outside);
                 free.slerp(arm, (guard * (0.51 + 0.38 * near)).max(self.load))
+                    .slerp(brace, self.slide)
             }
             Limb::Elbow => {
                 let flex = 0.69 + near * close * 0.63 - 0.38 * self.extend;

@@ -331,7 +331,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         Self::sample_box_episode(field, context);
 
         let timer = MatchProfiler::start(MatchPhase::Players);
-        Self::play_players(field, context, tick_ctx, events);
+        Self::play_players(field, context, tick_ctx, events, match_data);
         #[cfg(feature = "match-logs")]
         relocation.at(field, tc::STAGE_PLAY_PLAYERS);
         timer.finish();

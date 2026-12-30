@@ -4304,25 +4304,12 @@ impl PlayerEventDispatcher {
         final_velocity.x *= weight;
         final_velocity.y *= weight;
 
-        // Safety net only — `calculate_pass_velocity` is budgeted by
-        // construction, so this should never bind. It clamps the
-        // HORIZONTAL speed alone, along its own direction, and leaves the
-        // height out of it.
-        //
-        // Never clamp the magnitude of a ballistic vector. That is what
-        // broke the pass model: `v * (CAP / |v|)` shrinks the forward
-        // component along with the vertical one, and because range goes as
-        // v² a modest-looking ×0.42 rescale left 18% of the distance. A
-        // goalkeeper's 50 m kick came out as a 4 m-high pop that landed
-        // 1.8 m from his own boot, which then fed a pick-up → kick →
-        // pick-up cycle he never escaped.
-        let horizontal_sq =
-            final_velocity.x * final_velocity.x + final_velocity.y * final_velocity.y;
-        if horizontal_sq > Self::MAX_PASS_VELOCITY * Self::MAX_PASS_VELOCITY {
-            let scale = Self::MAX_PASS_VELOCITY / horizontal_sq.sqrt();
-            final_velocity.x *= scale;
-            final_velocity.y *= scale;
-        }
+        // An overhit pass still has to fit the launch budget. Keep the
+        // chosen lift and limit the pace along the intended line.
+        let budget = Ball::horizontal_budget(Self::MAX_PASS_VELOCITY, final_velocity.z);
+        let horizontal = final_velocity.xy().cap_magnitude(budget);
+        final_velocity.x = horizontal.x;
+        final_velocity.y = horizontal.y;
 
         #[cfg(feature = "match-logs")]
         Self::note_pass_flight(
@@ -4419,7 +4406,7 @@ impl PlayerEventDispatcher {
         // delivery asked to swing asks for a physically impossible
         // rotation, and an unclamped Magnus force is a catapult. See
         // `SpinModel::clamped`.
-        field.ball.spin = if placement.swing_units.abs() > f32::EPSILON {
+        let spin = if placement.swing_units.abs() > f32::EPSILON {
             let speed =
                 (final_velocity.x * final_velocity.x + final_velocity.y * final_velocity.y).sqrt();
             if speed > 0.05 && placement.actual_horizontal_distance > 1.0 {
@@ -4471,6 +4458,10 @@ impl PlayerEventDispatcher {
             }
         }
 
+        // Recording the contact cancels incoming spin. The outgoing
+        // rotation belongs to the new flight.
+        field.ball.spin = spin;
+
         // Record the passer in recent passers history before clearing
         // ownership. The team and tick ride along so the assist resolver
         // can tell a teammate's pass from an opponent's and a live chain
@@ -4488,45 +4479,7 @@ impl PlayerEventDispatcher {
         field.ball.controlled_by = None;
         field.ball.pass_target_player_id = Some(event_model.to_player_id);
 
-        // In-flight protection window — keeps the intended receiver's
-        // 40u claim privilege live until the ball actually arrives.
-        //
-        // Why: ground passes decay at 0.985/tick (1.5% per tick). Solving
-        // x(t) = v0(1 - 0.985^t)/0.015 with v0 = d × 0.015 × overshoot
-        // gives an actual arrival time of ~135-170 ticks for a 30u pass,
-        // ~190-260 for a 60u, ~260-340 for a 100u+. Prior window of
-        // 40/60/80 ticks covered only the first 25-30% of the flight —
-        // once it expired, anyone within 5u of the CURRENT (still mid-
-        // flight) ball position could claim, and the chasing defender
-        // typically beat the intended receiver to it. Population pass
-        // accuracy sat at ~50% vs real-football ~85% for that reason.
-        // Sizing the window to match the physical flight time keeps the
-        // receiver's priority through arrival; defenders still get the
-        // ball when the receiver doesn't actually reach the landing spot.
-        // Size the window to the ball's ACTUAL flight rather than to a
-        // distance band. Solving `d(T) = v0 (1 - k^T) / (1 - k)` for T
-        // gives the tick the ball reaches its target; the fixed
-        // 120/180/240 bands were hand-fitted to the old friction and
-        // under-covered the longer, more realistic flights the fixed
-        // `GROUND_FRICTION` produces. An expired window is not harmless:
-        // it ends the receiver's exclusive claim mid-pass and lets the
-        // ball be taken in open play — the same failure the shot path
-        // had (see the `ticks_to_goal` window in `handle_shoot_event`).
-        // 1.35 margin absorbs the receiver's last stride.
-        //
-        // Both legs read the DELIVERED velocity. They used to read the
-        // pre-clamp horizontal speed, which after the magnitude rescale
-        // was up to 5× what the ball actually left with — so the window
-        // was sized for a 50 m flight the ball never made, and stayed
-        // armed for four seconds over a ball lying still. Nothing but the
-        // intended receiver may claim inside the window (see
-        // `Ball::process_ownership`), so an oversized one is not a
-        // harmless over-estimate: it freezes the ball in place while the
-        // designated chaser jogs alongside it unable to touch it.
-        // Lives in [`FlightProtection`] now, so the clearance, the punt
-        // and the punch can be sized off the same physics instead of off
-        // a flat 40-tick literal that expired two and a half seconds
-        // before the ball came down.
+        // Keep the receiver's priority until the struck ball can reach him.
         field.ball.flags.in_flight_state =
             FlightProtection::for_pass(final_velocity, placement.actual_horizontal_distance);
     }
@@ -4709,15 +4662,8 @@ impl PlayerEventDispatcher {
         }
     }
 
-    /// Horizontal speed ceiling for a pass, in u/tick. 3.2 u/tick = 40 m/s
-    /// — elite piledriver territory, never beaten by a real outfield pass,
-    /// and the same figure `MAX_SHOT_VELOCITY` uses.
-    ///
-    /// Purely horizontal. With the vertical axis in metres the two
-    /// components no longer share a scale, so there is no meaningful
-    /// magnitude to cap — and, more to the point, no way for a magnitude
-    /// cap to eat the forward pace again. It also sits under the ball's
-    /// global `MAX_VELOCITY` (8.0), whose clamp DOES rescale.
+    /// Pace available for a pass in horizontal units per tick (40 m/s).
+    /// A loft spends part of that budget lifting the ball.
     const MAX_PASS_VELOCITY: f32 = 3.2;
 
     /// Solve the full launch vector for a pass.
@@ -4804,12 +4750,10 @@ impl PlayerEventDispatcher {
                     }
                     _ => Ball::launch_for_range(distance, vertical, 0.0),
                 } * weighting;
-                if horizontal.is_finite() && horizontal <= Self::MAX_PASS_VELOCITY {
-                    return Vector3::new(
-                        direction.x * horizontal,
-                        direction.y * horizontal,
-                        vertical,
-                    );
+                let launch =
+                    Vector3::new(direction.x * horizontal, direction.y * horizontal, vertical);
+                if Ball::flight_speed(launch) <= Self::MAX_PASS_VELOCITY {
+                    return launch;
                 }
             }
             // The ball would have to be struck harder than a pass to cover
@@ -4844,14 +4788,9 @@ impl PlayerEventDispatcher {
             _ => 1.0,
         };
         let driven = Vector3::new(rolling_velocity.x * pace, rolling_velocity.y * pace, 0.0);
-        let speed = (driven.x * driven.x + driven.y * driven.y).sqrt();
-        let scale = if speed > Self::MAX_PASS_VELOCITY {
-            Self::MAX_PASS_VELOCITY / speed
-        } else {
-            1.0
-        };
-
-        Vector3::new(driven.x * scale, driven.y * scale, lift.max(0.0))
+        let budget = Ball::horizontal_budget(Self::MAX_PASS_VELOCITY, lift);
+        let driven = driven.cap_magnitude(budget);
+        Vector3::new(driven.x, driven.y, lift.max(0.0))
     }
 
     /// Records a possession gain on the claimant's team coach if this
@@ -9516,7 +9455,7 @@ mod pass_ballistics_tests {
     /// touches down.
     fn air_range(v: &Vector3<f32>) -> f32 {
         let vh = (v.x * v.x + v.y * v.y).sqrt();
-        vh * Ball::hang_ticks(v.z)
+        Ball::ballistic_range(vh, v.z, 0.0)
     }
 
     /// Peak height in metres.
@@ -9576,7 +9515,7 @@ mod pass_ballistics_tests {
         // metres it hung for 0.5 s, and the only way to cover ground in
         // that window was to strike the ball at 85 m/s.
         let v = solve(240.0, TrajectoryType::HighArc, 2);
-        let seconds = Ball::hang_ticks(v.z) / 100.0;
+        let seconds = Ball::ballistic_arrival(v.xy().norm(), v.z, 0.0, 0.0).1 as f32 / 100.0;
         assert!(
             (1.5..3.5).contains(&seconds),
             "30 m cross hung for {seconds:.2} s"
@@ -9584,7 +9523,7 @@ mod pass_ballistics_tests {
 
         // …and it is struck at a speed a human leg can produce. 1u = 0.125 m
         // over a 10 ms tick, so 1 u/tick = 12.5 m/s.
-        let speed = (v.x * v.x + v.y * v.y).sqrt() * 12.5;
+        let speed = Ball::flight_speed(v) * 12.5;
         assert!(speed < 30.0, "30 m cross struck at {speed:.0} m/s");
     }
 
@@ -9654,10 +9593,7 @@ mod pass_ballistics_tests {
     }
 
     #[test]
-    fn every_launch_respects_the_horizontal_cap() {
-        // Honoured by construction so the ball's global `MAX_VELOCITY`
-        // clamp — which DOES rescale, and would re-introduce the original
-        // bug — can never fire on a pass.
+    fn every_launch_respects_the_combined_speed_cap() {
         for &trajectory in &[
             TrajectoryType::Ground,
             TrajectoryType::LowDriven,
@@ -9668,10 +9604,10 @@ mod pass_ballistics_tests {
             for distance in [5.0, 40.0, 120.0, 300.0, 840.0] {
                 for seed in 0..8 {
                     let v = solve(distance, trajectory, seed);
-                    let vh = (v.x * v.x + v.y * v.y).sqrt();
+                    let speed = Ball::flight_speed(v);
                     assert!(
-                        vh <= PlayerEventDispatcher::MAX_PASS_VELOCITY + 1e-3,
-                        "{trajectory:?} over {distance}u struck at {vh:.2} u/tick"
+                        speed <= PlayerEventDispatcher::MAX_PASS_VELOCITY + 1e-3,
+                        "{trajectory:?} over {distance}u struck at {speed:.2} u/tick"
                     );
                     // Nothing goes into orbit either.
                     assert!(

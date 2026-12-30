@@ -1,5 +1,7 @@
 {
   "league_phase": "联赛阶段",
+  "goals_for_short": "进球",
+  "goals_against_short": "失球",
   "goals_for": "进球",
   "goals_against": "失球",
   "aggregate": "总比分",

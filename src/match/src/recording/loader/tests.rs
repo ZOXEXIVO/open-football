@@ -29,6 +29,7 @@ fn pump(
 
 fn json(index: usize) -> Delivery {
     let doc = r#"{"ball":[[0,10,20,1]],"players":{"4":[[10,7,9]],"6":[[10,2,1,1.5]]},
+        "tackles":[{"t":20,"id":6,"slide":true}],
         "events":[{"timestamp":25,"category":"ball","description":"kick"},
                   {"timestamp":15,"category":"player","description":"run"}],
         "states":{"4":[[10,"Player: Sprint"]]}}"#;
@@ -156,6 +157,11 @@ fn worker_and_fallback_yield_after_a_player_then_resume_without_losing_height() 
                     z: 1.,
                 }],
                 events: Vec::new(),
+                tackles: vec![TackleSample {
+                    t: 20,
+                    id: 6,
+                    slide: true,
+                }],
                 states: HashMap::new(),
                 keeper: None,
                 positions: vec![10., 7., 9., 0., 10., 2., 1., 1.5],
@@ -168,6 +174,9 @@ fn worker_and_fallback_yield_after_a_player_then_resume_without_losing_height() 
         replay.receive(delivery);
         let Recording { loader, tracks, .. } = &mut replay;
         loader.read_on(tracks, || true);
+        assert_eq!(tracks.tackles.len(), 1);
+        let attempt = tracks.tackles[0];
+        assert_eq!((attempt.t, attempt.id, attempt.slide), (20, 6, true));
         assert_eq!(tracks.players.len(), 1);
         assert!(!loader.covers(0.));
         loader.read_on(tracks, || false);
@@ -197,10 +206,12 @@ fn eviction_and_reload_keep_each_event_and_state_once() {
     replay.playback.seek_to(0.5);
     assert_eq!(pump(&mut replay, 0., []), [Request::Chunk(10)]);
     assert!(replay.tracks.states.is_empty() && replay.tracks.events.is_empty());
+    assert!(replay.tracks.tackles.is_empty());
     replay.playback.seek_to(0.);
     assert_eq!(pump(&mut replay, 0., []), [Request::Chunk(0)]);
     replay.tracks.events_at(0., true);
     pump(&mut replay, 0., [json(0), json(0)]);
+    assert_eq!(replay.tracks.tackles.len(), 1);
     assert_eq!(replay.tracks.events_at(50., false).len(), 2);
     assert_eq!(
         replay.tracks.states.get_mut(&4).unwrap().name_at(20.),

@@ -149,6 +149,30 @@ The matched batch met 39 of 58 checks, up from 35. Resampling the 30 seeds acros
 
 The separate generated-squad run of `realism 100` in `.dev/match` with LTO disabled produced 28.45 shots, 3.44 expected goals and 3.14 goals per game, with 574.3 passes per team. It exited with status 1 because only 34 of 58 checks were in range. The local `artifacts/continuation/report.html` links to the position data, four replays, individual incidents, calibration results and reproduction notes.
 
+### Defender challenges and clearances, 30 December 2026
+
+The comparison used revision `e1769d656` with and without the defender changes. Both runs used the same 30 seeds for each of three formation pairings, with starters at 14 and substitutes at 11. The matches diverge after different decisions. The figures cover both teams.
+
+| Measure | Before | After |
+|---|---:|---:|
+| Defender standing tackles won / attempted in 90 matches | 1,388 / 2,452 | 1,392 / 2,450 |
+| Defender slides won / attempted in 90 matches | 46 / 171 | 100 / 289 |
+| Fouls from defender slides in 90 matches | 43 | 50 |
+| Credited defender tackles per match | 16.10 | 16.80 |
+| Defender clearances per match, including headers | 19.56 | 22.94 |
+| Of those, inside the penalty area | 11.64 | 10.06 |
+| Fouls per match, all players | 27.20 | 26.99 |
+| Shots per match | 22.03 | 20.80 |
+| Goals per match including own goals | 2.21 | 2.20 |
+
+A defender keeping pace alongside a runner could spend the duel beyond the 1.25 m standing range while still close enough to play the ball. A slide now covers that opening up to 1.875 m. Both players and the ball must be within reach. A win can knock the ball free. Credited tackles also include other changes of possession, so the two challenge rows alone do not give the total.
+
+The extra clearances came outside the box. Defenders can now read an approaching challenge and clear earlier if no safe pass is available. Resampling the 30 seeds across all three pairings gave a 95% interval of +2.00 to +4.72 defender clearances per match. The effect on total defender tackles is less certain (−0.46 to +1.82).
+
+For the flight check, a temporary trace followed kicks from the defender clearing state in the defending half through the first bounce, intervening touch or exit from play. It excluded headers, passes to a named teammate and miscues. The median distance across the ground rose from 30.0 to 39.8 m. The number reaching the other half during this flight rose from 2 of 1,078 to 133 of 1,335. Under immediate pressure, 132 of 382 clean kicks crossed halfway after the change. A wide clearance can reach safety without crossing halfway.
+
+Run `cargo test -p core --profile fast --features match-logs --lib carry_batch_tests::carry_batch -- --ignored --nocapture` to repeat the match comparison. The `backs` rows give the fixture number, defender tackles, clearances and clearances inside the box. The summary separates standing and sliding attempts, then reports clearance decisions by reason.
+
 ## Check skill effects
 
 Use the same formation on both sides. Each command compares one position over six squad draws with three home-and-away pairs per draw. Each pair uses the same match seed for its two legs.

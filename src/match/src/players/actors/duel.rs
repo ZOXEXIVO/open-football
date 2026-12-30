@@ -21,18 +21,12 @@ struct Tackle {
     foot: f32,
     extend: f32,
     load: f32,
+    slide: f32,
 }
 
 impl Contest {
     pub(super) fn observe(players: &mut [PlayerSlot], ball: &BallState) {
-        let owner = ball.nearest.and_then(|(id, range)| {
-            (ball.on_pitch
-                && ball.held_by.is_none()
-                && range < Actors::AT_HIS_FEET
-                && ball.position.y < 0.48
-                && ball.velocity.length_squared() < Actors::LOOSE.powi(2))
-            .then_some(id)
-        });
+        let owner = ball.dribbler;
         let team = players
             .iter()
             .find(|p| p.shown && Some(p.actor.id) == owner)
@@ -102,6 +96,7 @@ impl Contest {
             foot: step.map_or(0., |t| t.foot),
             extend: step.map_or(0., |t| t.extend) * active,
             load: step.map_or(0., |t| t.load) * active,
+            slide: step.map_or(0., |t| t.slide) * active,
         }
     }
 }
@@ -154,17 +149,30 @@ impl PlayerActor {
         duel.tackle = tackle;
     }
 
-    // A defender can spend several seconds in "Tackling" without putting a
-    // boot in. Commit only at a recorded attempt and keep that foot through
-    // the recovery even if the ball changes sides on the intervening frame.
-    fn tackle(&self, context: &Animate<'_>, bounds: (f64, f64), range: f32) -> Option<Tackle> {
+    // Older recordings only name successful tackles in the event stream.
+    fn attempt(
+        &self,
+        context: &Animate<'_>,
+        bounds: (f64, f64),
+        range: f32,
+    ) -> Option<(f64, bool)> {
+        let tracks = context.tracks?;
+        let now = context.playback.time_ms;
+        let end = (now + 210.).min(bounds.1);
+        let start = (now - 760.).max(bounds.0);
+        let index = tracks.tackles.partition_point(|s| (s.t as f64) < start);
+        if let Some(sample) = tracks.tackles[index..]
+            .iter()
+            .take_while(|s| s.t as f64 <= end)
+            .find(|s| s.id == self.id && (s.slide || s.t as f64 >= now - 330.))
+        {
+            return Some((sample.t as f64, sample.slide));
+        }
         if range > 2.4 && self.contest.tackle.is_none() {
             return None;
         }
-        let events = &context.tracks?.events;
-        let now = context.playback.time_ms;
+        let events = &tracks.events;
         let start = (now - 330.).max(bounds.0);
-        let end = (now + 210.).min(bounds.1);
         let index = events.partition_point(|e| (e.timestamp as f64) < start);
         let at = events[index..]
             .iter()
@@ -178,6 +186,12 @@ impl PlayerActor {
                         == Some(self.id)
             })?
             .timestamp as f64;
+        Some((at, false))
+    }
+
+    // Keep the striking foot through recovery even if the ball changes sides.
+    fn tackle(&self, context: &Animate<'_>, bounds: (f64, f64), range: f32) -> Option<Tackle> {
+        let (at, slide) = self.attempt(context, bounds, range)?;
         let foot = self.contest.tackle.filter(|t| t.at == at).map_or_else(
             || {
                 let delta = context.ball.position - self.previous.unwrap_or_default();
@@ -190,10 +204,13 @@ impl PlayerActor {
             },
             |t| t.foot,
         );
-        let ms = (now - at) as f32;
+        let ms = (context.playback.time_ms - at) as f32;
         Some(Tackle {
             at,
             foot,
+            slide: f32::from(slide)
+                * Actors::ease((ms + 210.) / 210.)
+                * Actors::ease((760. - ms) / 580.),
             extend: Actors::ease((ms + 155.) / 155.) * Actors::ease((245. - ms) / 245.),
             load: Actors::ease((ms + 210.) / 175.) * Actors::ease((330. - ms) / 260.),
         })

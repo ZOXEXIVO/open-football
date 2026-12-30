@@ -2,7 +2,9 @@
 //! Pending fetches keep only a weak reference to the receiving session.
 
 use super::loader::{Delivery, Recording, Request, Weave};
-use super::replay::{ChunkPayload, MatchEvent, RecordingMetadata, Sample, StateEntry};
+use super::replay::{
+    ChunkPayload, MatchEvent, RecordingMetadata, Sample, StateEntry, TackleSample,
+};
 use crate::app::browser::Browser;
 use crate::app::config::ViewerConfig;
 use crate::app::perf::FrameCost;
@@ -27,6 +29,8 @@ use web_time::Instant;
 struct Residue {
     #[serde(default)]
     events: Vec<MatchEvent>,
+    #[serde(default)]
+    tackles: Vec<TackleSample>,
     #[serde(default)]
     states: HashMap<u32, Vec<StateEntry>>,
     #[serde(default, rename = "keeperMotion")]
@@ -342,6 +346,7 @@ impl Workshop {
             Weave {
                 ball,
                 events: residue.events,
+                tackles: residue.tackles,
                 states: residue.states,
                 keeper: residue.keeper,
                 positions,
@@ -374,6 +379,7 @@ mod tests {
             Weave {
                 ball: Vec::new(),
                 events: residue.events,
+                tackles: residue.tackles,
                 states: residue.states,
                 keeper: residue.keeper,
                 positions: Vec::new(),

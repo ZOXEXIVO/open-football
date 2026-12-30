@@ -1,5 +1,7 @@
 {
   "league_phase": "Phase de ligue",
+  "goals_for_short": "BP",
+  "goals_against_short": "BC",
   "goals_for": "Buts pour",
   "goals_against": "Buts contre",
   "aggregate": "Cumul",

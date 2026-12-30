@@ -42,15 +42,7 @@ impl StateProcessingHandler for DefenderPressingState {
                 DefenderState::Jockeying,
             ));
         }
-        let distance = carrier.distance(ctx);
-        let lead = RecoveryChallenge::lead(ctx, carrier.position);
-        if RecoveryChallenge::is_available(ctx, distance, lead)
-            && RecoveryChallenge::is_eligible(ctx)
-            && ctx
-                .context
-                .rng
-                .bernoulli(RecoveryChallenge::commits_now(ctx, distance, lead))
-        {
+        if RecoveryChallenge::defender_slides(ctx, &carrier) {
             return Some(
                 StateChangeResult::with_defender_state(DefenderState::Tackling)
                     .with_staged_challenge(ChallengeKind::Slide),

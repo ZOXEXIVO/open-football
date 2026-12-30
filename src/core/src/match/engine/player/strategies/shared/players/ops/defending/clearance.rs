@@ -3,7 +3,7 @@
 //!
 //! Two places call for it, read the same way:
 //!
-//! * [`ClearanceCall`]: a defender in his own penalty area clears it.
+//! * [`ClearanceCall`]: a defender under pressure in or near his area.
 //! * [`TouchlineCall`]: anyone pinned against his own touchline in his own
 //!   half, with an opponent within a stride, puts it out up the line.
 //!
@@ -25,6 +25,7 @@
 //!   one get rid of it.
 
 use crate::r#match::defenders::states::DefenderState;
+use crate::r#match::engine::ball::ball::AerialReach;
 use crate::r#match::events::Event;
 use crate::r#match::midfielders::states::shared::LaneAhead;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
@@ -32,6 +33,7 @@ use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
 use crate::r#match::player::strategies::players::ops::forward_shot_decision::mid_run_diag::ClearDiag;
 use crate::r#match::player::strategies::shared::players::ops::defender_skill::DefenderSkillProfile;
 use crate::r#match::player::strategies::shared::team::KeeperVoice;
+use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{MatchContext, MatchPlayerLite, StateChangeResult, StateProcessingContext};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::TouchlineCallDiag;
@@ -62,7 +64,11 @@ impl DefensiveRelease {
         match self {
             Self::Clear => {
                 #[cfg(feature = "match-logs")]
-                ClearDiag::note(0);
+                ClearDiag::note(if ctx.ball().in_own_penalty_area() {
+                    0
+                } else {
+                    9
+                });
                 StateChangeResult::with_defender_state(DefenderState::Clearing)
             }
             Self::Outlet(target) => StateChangeResult::with_defender_state_and_event(
@@ -95,6 +101,8 @@ impl ClearanceCall {
     /// Ball within this of your own goal is the danger zone. 132u =
     /// 16.5 m, the depth of the penalty area.
     const DANGER_DEPTH: f32 = 132.0;
+    /// Also protect the space just outside the box, up to 28 m from goal.
+    const APPROACH: f32 = 224.0;
 
     /// A team-mate with an opponent inside this is not an outlet. 56u =
     /// 7 m — near enough that the opponent reads the pass and arrives
@@ -150,30 +158,76 @@ impl ClearanceCall {
         })
     }
 
-    /// Just outside the area, a defender turned towards goal can be
-    /// trapped before he can turn upfield. Look for a short escape
-    /// first. A sprint away from the press still belongs to the carrier.
+    /// Outside the box, compare the press with the defender's next step.
+    /// Running upfield only relieves pressure if it opens the gap.
     fn trapped_in_front_of_box(ctx: &StateProcessingContext) -> Option<DefensiveRelease> {
-        let goal = ctx.ball().direction_to_own_goal();
-        let from = ctx.player.position;
-        let away = ctx.player.side?.forward_dir_x();
-        if (from - goal).xy().norm() > 224.0
-            || ctx.player.velocity.x * away > 0.16
-            || !ctx.players().opponents().exists(12.0)
-        {
+        if ctx.ball().distance_to_own_goal() > Self::APPROACH {
             return None;
         }
-        let outlet = ctx.players().teammates().nearby(144.0).any(|mate| {
-            (mate.position.x - from.x) * away >= 0.0
-                && ctx
-                    .tick_context
-                    .grid
-                    .opponents(mate.id, 32.0)
-                    .next()
-                    .is_none()
-                && ctx.player().has_clear_pass(mate.id)
-        });
-        (!outlet).then_some(DefensiveRelease::Clear)
+        const NEXT_STEP: f32 = 25.0; // 250 ms of movement
+        let from = ctx.player.position;
+        let away = ctx.player.side?.forward_dir_x();
+        let trapped = ctx
+            .players()
+            .opponents()
+            .nearby(Self::SQUEEZE_FAR)
+            .any(|opponent| {
+                let gap = opponent.position - from;
+                let relative = opponent.velocity(ctx) - ctx.player.velocity;
+                let next = gap + relative * NEXT_STEP;
+                gap.xy().norm() <= TackleEngagement::CONTACT
+                    || next.xy().norm() < Self::SQUEEZE_NEAR
+                    || (gap.xy().norm() < Self::SQUEEZE_NEAR && ctx.player.velocity.x * away <= 0.0)
+            });
+        if !trapped {
+            return None;
+        }
+        // Play the escape we actually checked. Falling through to the
+        // general pass search can send it back into the same pressure.
+        let outlet = ctx
+            .players()
+            .teammates()
+            .nearby(144.0)
+            .filter(|mate| Self::escapes_pressure(ctx, mate, 40.0))
+            .filter_map(|mate| {
+                let odds = ctx.player().clear_pass(mate.id)?;
+                Some((mate.id, odds.price(1.0)))
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1));
+        Some(outlet.map_or(DefensiveRelease::Clear, |(id, _)| {
+            DefensiveRelease::Outlet(id)
+        }))
+    }
+
+    /// An opponent can meet the next touch. Strike as soon as the ball
+    /// is playable instead of spending another five AI ticks setting up.
+    pub fn first_time(ctx: &StateProcessingContext) -> bool {
+        ctx.player.has_ball(ctx)
+            && ctx.tick_context.positions.ball.position.z <= AerialReach::VOLLEY
+            && (ctx.ball().in_own_penalty_area()
+                || ctx.ball().distance_to_own_goal() <= Self::APPROACH)
+            && ctx.players().opponents().exists(Self::SQUEEZE_NEAR)
+    }
+
+    fn escapes_pressure(ctx: &StateProcessingContext, mate: &MatchPlayerLite, space: f32) -> bool {
+        let Some(side) = ctx.player.side else {
+            return false;
+        };
+        let from = ctx.player.position;
+        let goal = ctx.ball().direction_to_own_goal();
+        let ahead = side.forward_delta(from.x, mate.position.x);
+        let across_goal =
+            (from.y - goal.y) * (mate.position.y - goal.y) < 0.0 && ahead < Self::SQUEEZE_NEAR;
+        ahead >= 0.0
+            && !across_goal
+            && !mate.tactical_positions.is_goalkeeper()
+            && mate.distance(ctx) >= TackleEngagement::COMMIT
+            && ctx
+                .tick_context
+                .grid
+                .opponents(mate.id, space)
+                .next()
+                .is_none()
     }
 
     /// Should this defender clear it?
@@ -261,29 +315,18 @@ impl ClearanceCall {
             .passing()
             .find_best_pass_option_with_distance(Self::OUTLET_RANGE)?;
 
-        // A team-mate with a man on him is not an out.
-        let marked = ctx
-            .players()
-            .opponents()
-            .all()
-            .any(|o| (o.position - mate.position).magnitude() < Self::OUTLET_MARKED);
-        if marked {
+        if !ctx.player().has_clear_pass(mate.id) {
             return None;
         }
-
-        // …and neither is a ball played BACKWARDS across your own area
-        // while somebody is closing you down. Under real pressure the
-        // only safe direction is away from goal.
         if squeeze > 0.5 {
-            let own_goal = ctx.ball().direction_to_own_goal();
-            let mine = (ctx.player.position - own_goal).magnitude();
-            let theirs = (mate.position - own_goal).magnitude();
-            if theirs < mine {
-                return None;
-            }
+            return Self::escapes_pressure(ctx, &mate, Self::OUTLET_MARKED).then_some(mate);
         }
-
-        Some(mate)
+        ctx.tick_context
+            .grid
+            .opponents(mate.id, Self::OUTLET_MARKED)
+            .next()
+            .is_none()
+            .then_some(mate)
     }
 }
 

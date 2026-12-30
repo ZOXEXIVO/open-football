@@ -295,28 +295,7 @@ impl Ball {
         if self.velocity.z <= 0.0 && self.position.z <= arrival_height {
             return Some((self.position, 0));
         }
-        let horizontal = self.velocity.x.hypot(self.velocity.y);
-        // Straight down is a legitimate flight and has no heading — there
-        // is nowhere for it to land but under itself.
-        let heading = Vector3::new(self.velocity.x, self.velocity.y, 0.0)
-            .try_normalize(1.0e-4)
-            .unwrap_or_else(Vector3::zeros);
-        let (range, ticks) =
-            Self::ballistic_arrival(horizontal, self.velocity.z, self.position.z, arrival_height);
-        // `ballistic_arrival` reports the turf, not the band, for a ball
-        // that never comes down through it — a flight that ends on the
-        // deck has no drop point at heading height.
-        if self.position.z + Self::apex_for_launch(self.velocity.z) < arrival_height {
-            return None;
-        }
-        Some((
-            Vector3::new(
-                self.position.x + heading.x * range,
-                self.position.y + heading.y * range,
-                arrival_height,
-            ),
-            ticks,
-        ))
+        self.drop_at(arrival_height)
     }
 
     /// Alert the winner as the ball approaches. Preserve the flight until

@@ -6,8 +6,9 @@
 //!   site uses to pick a launch velocity for a range, an apex, or an
 //!   arrival.
 //! * [`motion`] — the per-tick integration: drag, gravity, friction,
-//!   spin ([`SpinModel`](motion::SpinModel)), owner tracking, and the
+//!   spin ([`SpinModel`](motion::SpinModel)), receptions, and the
 //!   boundary inset.
+//! * [`dribble`] — touches and the roll between them.
 //! * [`aerial`] — the ball above head height: how high a footballer can
 //!   reach ([`AerialReach`]), and the decided-contest delivery that is
 //!   chosen at the strike and applied on arrival.
@@ -15,6 +16,7 @@
 
 pub mod aerial;
 pub mod ballistics;
+pub(super) mod dribble;
 pub mod motion;
 pub mod roll;
 

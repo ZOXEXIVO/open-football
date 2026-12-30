@@ -127,6 +127,7 @@ impl Sampling {
             self.coming,
             self.arriving,
         );
+        ball.dribbler = ball.read_dribble(recording);
     }
 }
 
@@ -289,19 +290,8 @@ impl Squad {
                 }
                 claims.offer(claim);
             }
-            if self.ball.held_by.is_none()
-                && self.ball.velocity.length() < Actors::LOOSE
-                && self.ball.position.y < Actors::HEADED
-                && self
-                    .ball
-                    .nearest
-                    .is_some_and(|(id, range)| id == actor.id && range < Actors::AT_HIS_FEET)
-                && !actor.playing_it_away()
-            {
-                dribbler = Some((
-                    actor.id,
-                    slot.root.transform_point(actor.ball_at_his_feet()),
-                ));
+            if self.ball.dribbler == Some(actor.id) && !actor.playing_it_away() {
+                dribbler = Some((actor, &slot.root));
             }
         }
         if self.ball.on_pitch {
@@ -309,9 +299,21 @@ impl Squad {
             if let Some(centre) = secured {
                 ball.cradle_offset = centre - ball.position;
             }
+            let delta = recording.playback.match_delta();
+            let previous = ball.push_offset();
             ball.dribble(dribbler, &recording.playback);
-            ball.drawn =
-                Some(claims.drawn(ball.carried(), ball.led_by.map(|by| (by, ball.lead)), held));
+            // Roll at the speed of the visible push. Keep the recorded
+            // velocity for flight, strike detection and glove contacts.
+            let mut roll = ball.velocity;
+            if ball.push.is_some() && ball.lead > 0.9 && delta > 0. {
+                roll += (ball.push_offset() - previous) / delta;
+            }
+            Actors::turn_ball(ball, delta, recording.playback.seeked, roll);
+            ball.drawn = Some(claims.drawn(
+                ball.carried(),
+                ball.led_by.map(|by| (by, Actors::ease(ball.lead))),
+                held,
+            ));
         }
     }
 

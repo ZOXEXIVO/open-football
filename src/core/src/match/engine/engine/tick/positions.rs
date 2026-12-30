@@ -131,6 +131,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         context: &mut MatchContext,
         tick_context: &GameTickContext,
         events: &mut EventCollection,
+        match_data: &mut ResultMatchPositionData,
     ) {
         let ball_owned = tick_context.ball.is_owned;
         let ball_owner = tick_context.ball.current_owner;
@@ -169,7 +170,15 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
                     );
                     return;
                 }
-                player.update(idx, context, tick_context, events)
+                // A challenge can start and finish between two position
+                // samples. Only a resolved attempt starts a fresh cooldown.
+                let before = player.tackle_cooldown;
+                player.update(idx, context, tick_context, events);
+                if player.tackle_cooldown > before
+                    && let Some(kind) = player.staged_challenge
+                {
+                    match_data.add_tackle(context.total_match_time, player.id, kind);
+                }
             });
     }
 

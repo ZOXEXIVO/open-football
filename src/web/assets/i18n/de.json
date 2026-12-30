@@ -1,5 +1,7 @@
 {
   "league_phase": "Ligaphase",
+  "goals_for_short": "T",
+  "goals_against_short": "GT",
   "goals_for": "Tore",
   "goals_against": "Gegentore",
   "aggregate": "Gesamt",

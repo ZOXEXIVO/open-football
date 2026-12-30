@@ -604,76 +604,23 @@ pub struct BallState {
     /// is: a pass about to be taken on somebody's boot. See
     /// [`Actors::next_reception`].
     pub reception: Option<Impact>,
-    /// **Whose feet the ball is drawn AT** rather than where the recording
-    /// puts it, how far off that is, and the ramp on it.
-    ///
-    /// The engine carries a dribbled ball on the man's own centre — measured
-    /// over a recording, a median of 3 cm from him and 4 cm BEHIND — so it
-    /// was drawn inside his stance, between his boots, and a pass arrived
-    /// by stopping dead on his chest line. The same design as the hold
-    /// above: an offset with a ramp, applied to wherever the ball really
-    /// is, so a ball he plays away never gets dragged back to his foot.
-    /// See [`PlayerActor::ball_at_his_feet`].
+    /// A close ground carry inferred from relative motion in the recording.
+    pub(crate) dribbler: Option<u32>,
+    /// The latest push in world space. Keep its correction separate from
+    /// the recorded path so a release continues along the actual flight.
+    pub(crate) push: Option<dribble::Push>,
     pub led_by: Option<u32>,
     pub lead_offset: Vec3,
     pub lead: f32,
 }
 
 impl BallState {
-    fn carried(&self) -> Vec3 {
-        self.position + self.cradle_offset * self.cradle + self.lead_offset * self.lead
+    fn push_offset(&self) -> Vec3 {
+        self.lead_offset * Actors::ease(self.lead)
     }
 
-    /// Blend the touches of the current stride using this frame's carrier and pose.
-    fn dribble(&mut self, dribbler: Option<(u32, Vec3)>, playback: &Playback) {
-        let delta = playback.match_delta();
-        let wanted = match dribbler {
-            Some((by, point)) => {
-                let offset = point - self.position;
-                // Eased between two men contesting it as well, so a ball
-                // that changes feet rolls from one boot to the other
-                // rather than jumping.
-                let was = self.lead_offset;
-                self.lead_offset = if playback.seeked || self.lead < 1e-3 {
-                    offset
-                } else {
-                    // Settle a change of possession gently. Once in control,
-                    // let the ball keep up with the boot's shorter touch.
-                    let settled = Actors::ease((self.lead - 0.6) / 0.38)
-                        * Actors::ease((0.55 - offset.distance(was)) / 0.40);
-                    let time = Actors::LEAD_SETTLE * (1. - 0.79 * settled);
-                    was + (offset - was) * BallSpin::approach(time, delta)
-                };
-                self.led_by = Some(by);
-                1.0
-            }
-            None => 0.0,
-        };
-        let response = if wanted > 0.0 {
-            Actors::LEAD_RESPONSE.0
-        } else {
-            Actors::LEAD_RESPONSE.1
-        };
-        self.lead = if self.held_by.is_some() && !playback.seeked {
-            // Picked up off his feet — a throw-in taken off the line, a
-            // keeper gathering one at his boots — it goes from the feet
-            // to the hands as fast as the hands take it. Let go at its
-            // own pace, the ball rose half a metre in a frame.
-            self.lead.min(1.0 - self.cradle)
-        } else {
-            self.lead
-                + (wanted - self.lead)
-                    * if playback.seeked {
-                        1.0
-                    } else {
-                        BallSpin::approach(response, delta)
-                    }
-        };
-        // His, for as long as any of it is drawn at his feet: a trap is
-        // held off a ball until it has left them.
-        if self.lead < 1e-3 {
-            self.led_by = None;
-        }
+    fn carried(&self) -> Vec3 {
+        self.position + self.cradle_offset * self.cradle + self.push_offset()
     }
 }
 
@@ -1298,19 +1245,12 @@ impl Actors {
     /// engine has him stand holding it. At a kick's pace it went up there in
     /// two frames.
     const WIND_UP: f32 = 0.40;
-    /// Distance, in metres, inside which the ball counts as at a player's
-    /// feet. Measured: somebody is within 1.4 m of a slow ball in 72% of
-    /// frames, and the man who has it is a median of 6 cm from it.
-    const AT_HIS_FEET: f32 = 1.15;
+    /// A new dribble needs a ground contact close to the stance.
+    const AT_HIS_FEET: f32 = 0.29;
     /// Ball speed above which nobody is dribbling it — it has been played.
     const LOOSE: f32 = 9.0;
-    /// Seconds of match time the lead takes to come on and to let go —
-    /// the cradle's own pair, and for the same reason: he plays it away
-    /// faster than he takes it in.
-    const LEAD_RESPONSE: (f32, f32) = (0.14, 0.06);
-    /// …and over which the point it sits at moves, from where he met it to
-    /// where he pushes it. The first touch.
-    const LEAD_SETTLE: f32 = 0.12;
+    /// Time to blend into and out of a push, in match seconds.
+    const LEAD_RESPONSE: (f32, f32) = (0.30, 0.22);
     /// How far ahead of the playhead an arrival is looked for, in probes of
     /// the recording's own step. Longer than a kick's backswing: a foot goes
     /// out to a pass while the pass is still a few metres off.
@@ -2376,6 +2316,9 @@ impl Actors {
                     if step.length() > Self::BALL_TELEPORT {
                         ball_state.spin = Vec3::ZERO;
                         ball_state.flight = None;
+                        ball_state.push = None;
+                        ball_state.led_by = None;
+                        ball_state.lead = 0.;
                         Vec3::ZERO
                     } else {
                         step
@@ -2408,7 +2351,6 @@ impl Actors {
                     BallSpin::approach(response, delta)
                 };
 
-            Self::turn_ball(ball_state, delta, playback.seeked);
             // Keepers aim their hands at this position during animation.
             // The final boot and head contacts need the resulting pose.
             ball_state.drawn = Some(ball_state.carried());
@@ -2419,6 +2361,7 @@ impl Actors {
             ball_state.flight = None;
             ball_state.held_by = None;
             ball_state.cradle = 0.0;
+            ball_state.push = None;
             ball_state.led_by = None;
             ball_state.lead = 0.0;
             ball_state.drawn = None;
@@ -3096,7 +3039,7 @@ impl Actors {
 
     /// Advances the ball's rotation for this frame, from where its own path
     /// says it should be turning. See [`BallSpin`].
-    fn turn_ball(ball: &mut BallState, delta: f32, seeked: bool) {
+    fn turn_ball(ball: &mut BallState, delta: f32, seeked: bool, roll: Vec3) {
         if seeked {
             // The jump is the playhead's, not the ball's: there is no
             // trajectory across it to read a rotation from.
@@ -3154,7 +3097,7 @@ impl Actors {
             // hundredths of a second of touching down, which is what turns a
             // backspun ball round and checks it.
             ball.flight = None;
-            let rolling = BallSpin::rolling(ball.velocity);
+            let rolling = BallSpin::rolling(roll);
             ball.spin += (rolling - ball.spin) * BallSpin::approach(BallSpin::GRIP_RESPONSE, delta);
         }
 
@@ -3412,14 +3355,7 @@ impl Actors {
         // …and nobody is dribbling anything in the seconds after a goal,
         // however close he happens to be standing to a ball that is
         // sitting in the netting behind him.
-        let dribbling = ball.on_pitch
-            && !gathering
-            && !heedless
-            && ball.velocity.length() < Self::LOOSE
-            && ball.position.y < Self::HEADED
-            && ball
-                .nearest
-                .is_some_and(|(id, range)| id == actor.id && range < Self::AT_HIS_FEET);
+        let dribbling = ball.dribbler == Some(actor.id) && !gathering && !heedless;
         actor.carrying +=
             (f32::from(dribbling) - actor.carrying) * if playback.seeked { 1.0 } else { pace };
     }
@@ -5100,13 +5036,6 @@ impl PlayerActor {
         (at.x.signum(), at)
     }
 
-    /// Use the same foot and phase as the boot target, in the open hip frame.
-    fn ball_at_his_feet(&self) -> Vec3 {
-        let run = (self.speed / Actors::SPRINT).clamp(0.0, 1.0);
-        let touch = Dribble::new(Complexion::footedness(self.id), self.pose.duel, run);
-        Quat::from_rotation_y(self.open) * touch.ball(self.phase, self.pose.duel, run)
-    }
-
     /// How far the whole figure has gone over, as the pitch and roll the
     /// [`Carriage`] takes.
     ///
@@ -5625,6 +5554,7 @@ impl PlayerActor {
 }
 
 mod aerial;
+mod dribble;
 mod duel;
 mod footing;
 mod gesture;
@@ -10964,21 +10894,6 @@ mod receptions {
                 .collect(),
         );
         assert!(Actors::next_reception(&mut rolling, 300.0).is_none());
-    }
-
-    #[test]
-    fn the_ball_is_drawn_at_his_boot() {
-        let mut actor = PlayerActor::new(7, false, true);
-        let standing = actor.ball_at_his_feet();
-        assert!(
-            standing.z >= 0.25,
-            "a ball at a standing man's feet is {:.2} m ahead of him",
-            standing.z
-        );
-        assert_eq!(standing.x.signum(), Complexion::footedness(7));
-        actor.speed = 4.5;
-        let running = actor.ball_at_his_feet();
-        assert!(running.z > standing.z + 0.15);
     }
 
     #[test]

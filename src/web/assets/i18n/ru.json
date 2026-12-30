@@ -1,5 +1,7 @@
 {
   "league_phase": "Общий этап",
+  "goals_for_short": "ЗМ",
+  "goals_against_short": "ПМ",
   "goals_for": "Забито",
   "goals_against": "Пропущено",
   "aggregate": "Сумма",

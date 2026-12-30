@@ -1,5 +1,7 @@
 {
   "league_phase": "Fase de liga",
+  "goals_for_short": "GF",
+  "goals_against_short": "GC",
   "goals_for": "A favor",
   "goals_against": "En contra",
   "aggregate": "Global",

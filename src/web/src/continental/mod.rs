@@ -1,6 +1,6 @@
 use crate::{
     I18n,
-    views::{MenuSection, SubTitleFlag},
+    views::{ClubCountryFlag, MenuSection, SubTitleFlag},
 };
 use askama::Template;
 use core::SimulatorData;
@@ -39,6 +39,7 @@ pub(crate) struct CompetitionPage {
 #[derive(Default)]
 pub(crate) struct Edition {
     years: Vec<u16>,
+    selected_year: Option<u16>,
     stage: &'static str,
     groups: Vec<Group>,
     ties: Vec<Tie>,
@@ -53,6 +54,7 @@ struct Group {
 
 struct Row {
     club: ClubLink,
+    flag: Option<ClubCountryFlag>,
     played: u8,
     won: u8,
     drawn: u8,
@@ -62,20 +64,28 @@ struct Row {
     points: u8,
     zone: &'static str,
 }
+
 struct ClubLink {
     name: String,
     slug: String,
 }
+
 struct Tie {
-    stage: &'static str,
+    stage: CompetitionStage,
     home: ClubLink,
     away: ClubLink,
+    home_won: bool,
+    away_won: bool,
     first: Option<(u8, u8)>,
     second: Option<(u8, u8)>,
     aggregate: Option<(u16, u16)>,
     shootout: Option<(u8, u8)>,
+}
+
+struct Round<'a> {
+    stage: &'static str,
     single: bool,
-    winner: Option<ClubLink>,
+    ties: &'a [Tie],
 }
 
 impl ClubLink {
@@ -99,34 +109,49 @@ impl ClubLink {
 }
 
 impl Tie {
+    fn single(stage: CompetitionStage) -> bool {
+        matches!(
+            stage,
+            CompetitionStage::Final | CompetitionStage::Qualifying
+        )
+    }
+
     /// Display every score in the order of the two links on this row.
     fn new(round: CompetitionStage, tie: &KnockoutTie, club: &impl Fn(u32) -> ClubLink) -> Self {
-        let single = matches!(
-            round,
-            CompetitionStage::Final | CompetitionStage::Qualifying
-        );
         let second = tie.leg2_score.map(|(a, b)| (b, a));
         let aggregate = tie
             .leg1_score
             .zip(second)
             .map(|((h, a), (hh, aa))| (u16::from(h) + u16::from(hh), u16::from(a) + u16::from(aa)));
         Self {
-            stage: Edition::label(round, true),
+            stage: round,
             home: club(tie.home_team),
             away: club(tie.away_team),
+            home_won: tie.winner == Some(tie.home_team),
+            away_won: tie.winner == Some(tie.away_team),
             first: tie.leg1_score,
             second,
             aggregate,
-            single,
             shootout: tie
                 .shootout
-                .map(|(a, b)| if single { (a, b) } else { (b, a) }),
-            winner: tie.winner.map(club),
+                .map(|(a, b)| if Self::single(round) { (a, b) } else { (b, a) }),
         }
     }
 }
 
 impl Edition {
+    /// Keep the draw order within each round and show the latest round first.
+    fn rounds(&self) -> impl Iterator<Item = Round<'_>> {
+        self.ties
+            .chunk_by(|a, b| a.stage == b.stage)
+            .rev()
+            .map(|ties| Round {
+                stage: Self::label(ties[0].stage, self.league),
+                single: Tie::single(ties[0].stage),
+                ties,
+            })
+    }
+
     fn label(stage: CompetitionStage, league: bool) -> &'static str {
         match stage {
             CompetitionStage::GroupStage if league => "league_phase",
@@ -145,7 +170,7 @@ impl Edition {
         }
     }
 
-    fn tables(&mut self, groups: &[GroupTable], club: &impl Fn(u32) -> ClubLink, i18n: &I18n) {
+    fn tables(&mut self, groups: &[GroupTable], data: &SimulatorData, i18n: &I18n) {
         self.league = groups.len() == 1 && groups[0].rows.len() == 36;
         for (i, g) in groups.iter().enumerate() {
             let name = if self.league {
@@ -159,7 +184,8 @@ impl Edition {
                 .iter()
                 .enumerate()
                 .map(|(index, r)| Row {
-                    club: club(r.team_id),
+                    club: ClubLink::new(data, i18n, r.team_id),
+                    flag: ClubCountryFlag::for_club(data, r.team_id, i18n),
                     played: r.played,
                     won: r.won,
                     drawn: r.drawn,
@@ -183,6 +209,7 @@ impl CompetitionPage {
         year: Option<u16>,
     ) -> Edition {
         let mut page = Edition {
+            selected_year: year,
             stage: "stage_not_started",
             ..Default::default()
         };
@@ -211,7 +238,7 @@ impl CompetitionPage {
         } else {
             return page;
         };
-        page.tables(groups, &club, i18n);
+        page.tables(groups, data, i18n);
         for (round, ties) in rounds {
             page.ties
                 .extend(ties.iter().map(|tie| Tie::new(*round, tie, &club)));
@@ -235,6 +262,9 @@ impl CompetitionPage {
 }
 
 #[cfg(test)]
+mod route_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
@@ -251,12 +281,12 @@ mod tests {
         let mut tie = KnockoutTie::new(1, 2);
         tie.record_leg1(1, 0);
         let initial = Tie::new(CompetitionStage::RoundOf32, &tie, &club);
-        assert!(initial.winner.is_none() && initial.aggregate.is_none());
+        assert!(!initial.home_won && !initial.away_won && initial.aggregate.is_none());
         tie.record_leg2_with_shootout(1, 0, Some((5, 4)));
         let row = Tie::new(CompetitionStage::RoundOf32, &tie, &club);
         assert_eq!(row.aggregate, Some((1, 1)));
         assert_eq!(row.shootout, Some((4, 5)));
-        assert_eq!(row.winner.unwrap().name, "2");
+        assert!(row.away_won && !row.home_won);
     }
 
     #[test]
@@ -309,7 +339,7 @@ mod tests {
             let old = CompetitionPage::edition(&data, &i18n, Some(&cup), Some(2022));
             assert_eq!(old.groups.len(), 8);
             assert!(!old.league && old.champion.is_some());
-            assert!(old.ties[0].single && old.ties[0].winner.is_some());
+            assert!(old.rounds().next().unwrap().single && old.ties[0].away_won);
             assert_eq!(old.ties[0].shootout, Some((4, 5)));
             assert_eq!(old.years, vec![2026, 2022]);
         }

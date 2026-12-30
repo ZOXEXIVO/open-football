@@ -1,16 +1,14 @@
 //! **Delivering a decided aerial contest** — the arm the aerial contest
 //! finishes through, for a cross and a corner alike.
 //!
-//! It used to end with a straight write of `b.position`, which is the
-//! "ball teleports on corners" report. The result now reaches the winner
-//! on the ball's own flight, or turned the last stride onto him, and is
-//! applied on arrival.
+//! A contest can award the opportunity to meet a cross. Its trajectory
+//! still determines whether the winner actually makes contact.
 
 use crate::r#match::engine::ball::ball::Ball;
 #[cfg(feature = "match-logs")]
 use crate::r#match::engine::ball::ball::teleport as tc;
 use crate::r#match::engine::ball::ball::{
-    AerialDelivery, AerialOutcome, AerialReach, DeliveryIntent, FlightProtection, KICKABLE_DISTANCE,
+    AerialDelivery, AerialOutcome, AerialReach, DeliveryIntent, FlightProtection,
 };
 use crate::r#match::engine::engine::*;
 #[cfg(feature = "match-logs")]
@@ -23,6 +21,7 @@ use std::sync::atomic::Ordering;
 /// The resolved shape of one aerial delivery: who it is for, where it is
 /// aimed, and what he will do when it arrives.
 struct AerialDeliveryPlan {
+    #[cfg(feature = "match-logs")]
     winner_pos: Vector3<f32>,
     winner_id: u32,
     head_height: f32,
@@ -107,10 +106,12 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
             field.ball.aerial_contest_winner = Some(plan.winner_id);
         }
 
-        let kept = Self::kept_delivery_flight(field, &plan);
-        // Not lifted again: it carries on at about its own pace and drops
-        // the last of the way onto him, which is his stride to meet it.
-        let launch = Ball::ballistic_launch_arriving_at(field.ball.position, plan.target, 0.0);
+        let kept = Self::kept_delivery_flight(field);
+        let launch = if kept.is_none() {
+            Ball::ballistic_launch_arriving_at(field.ball.position, plan.target, 0.0)
+        } else {
+            None
+        };
 
         #[cfg(feature = "match-logs")]
         Self::note_delivery_arming(source, &field.ball, &plan, kept, launch);
@@ -183,6 +184,7 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         };
 
         AerialDeliveryPlan {
+            #[cfg(feature = "match-logs")]
             winner_pos,
             winner_id,
             head_height,
@@ -192,50 +194,16 @@ impl<const W: usize, const H: usize> FootballEngine<W, H> {
         }
     }
 
-    /// **A ball already in the heading band is not launched again.**
-    ///
-    /// The contest fires on a ball descending through [1.5, 2.9] m with
-    /// the winner a stride and a jump from where it comes down, and a
-    /// second launch there is a ball nobody touched taking off again.
-    ///
-    /// Measured over 200 matches before this existed, per arming:
-    ///
-    /// | source | armed at | to travel | turned | peak |
-    /// |---|---|---|---|---|
-    /// | corner won | 2.07 m | 27.3 m | 6° | 7.07 m |
-    /// | corner behind | 2.07 m | 23.2 m | 3° | 7.07 m |
-    /// | **open cross** | **2.82 m** | **3.0 m** | **41°, 19% past 90°** | **6.82 m** |
-    ///
-    /// Four metres straight up to travel three, 4.45 times a match,
-    /// with nobody within a stride of it. That is the reported *"the
-    /// ball bounces off an invisible object above the player"*.
-    ///
-    /// The ball is already where the delivery was going to put it, so
-    /// it keeps its own flight and the delivery is aimed at where that
-    /// flight actually arrives. `PlayerReach::can_strike` at the
-    /// arrival is still what makes the winner reach it, and the
-    /// deadline is still what ends it if he never does.
-    ///
-    /// `OF_DELIVERY_RELAUNCH=1` restores the unconditional launch.
-    fn kept_delivery_flight(
-        field: &MatchField,
-        plan: &AerialDeliveryPlan,
-    ) -> Option<(Vector3<f32>, u32)> {
-        if MatchContext::delivery_relaunch_flat() {
+    /// A runner can win the contest on the strength of his closing
+    /// speed. Even when he is still outside kicking range, a descending
+    /// cross keeps its momentum. He has to meet it on that path.
+    fn kept_delivery_flight(field: &MatchField) -> Option<(Vector3<f32>, u32)> {
+        let ball = &field.ball;
+        if MatchContext::delivery_relaunch_flat() || ball.velocity.z > 0.0 || ball.position.z <= 0.0
+        {
             return None;
         }
-        // Descending, and no higher than a man can head it: this
-        // contest was resolved in mid-flight, not at a strike.
-        field
-            .ball
-            .natural_drop(AerialReach::ATTACKED)
-            .filter(|_| {
-                field.ball.velocity.z <= 0.0 && field.ball.position.z <= AerialReach::HIGHEST
-            })
-            // …and only if it comes down on him. A man a stride off its
-            // line who has won it meets it; left on its own flight it
-            // dropped beside him and nobody headed it.
-            .filter(|(drop, _)| (drop - plan.winner_pos).xy().norm() <= KICKABLE_DISTANCE)
+        ball.natural_drop(AerialReach::ATTACKED)
     }
 
     /// Arm a delivery that has a flight to run: the ball keeps the solved

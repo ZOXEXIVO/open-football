@@ -4,7 +4,7 @@
 
 use super::playback::{Playback, RecordedSpans};
 use super::replay::{
-    ChunkPayload, MatchEvent, RecordingMetadata, ReplayTracks, Sample, StateEntry,
+    ChunkPayload, MatchEvent, RecordingMetadata, ReplayTracks, Sample, StateEntry, TackleSample,
 };
 use serde_json::value::RawValue;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -40,6 +40,7 @@ pub(super) enum Delivery {
 pub(super) struct Weave {
     pub(super) ball: Vec<Sample>,
     pub(super) events: Vec<MatchEvent>,
+    pub(super) tackles: Vec<TackleSample>,
     pub(super) states: HashMap<u32, Vec<StateEntry>>,
     pub(super) keeper: Option<Box<RawValue>>,
     /// Every player's samples, back to back, four floats per sample.
@@ -173,6 +174,7 @@ impl Recording {
                         chunk.events,
                         chunk.states,
                         chunk.keeper,
+                        chunk.tackles,
                     );
                     let players = Backlog::Quads {
                         positions: chunk.positions,

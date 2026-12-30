@@ -447,7 +447,7 @@ pub mod mid_run_diag {
     /// branch being narrowed was not the one firing. There are nine
     /// separate routes into that state across two files and no way to
     /// tell them apart from the outside.
-    pub const CLEAR_REASONS: usize = 9;
+    pub const CLEAR_REASONS: usize = 10;
     pub static CLEAR_BY_REASON: [AtomicU64; CLEAR_REASONS] =
         [const { AtomicU64::new(0) }; CLEAR_REASONS];
     pub const CLEAR_REASON_NAMES: [&str; CLEAR_REASONS] = [
@@ -460,6 +460,7 @@ pub mod mid_run_diag {
         "pass:no-safe-option",
         "pass:dangerous-position",
         "pass:65t-no-safe",
+        "approach:trapped",
     ];
 
     pub struct ClearDiag;

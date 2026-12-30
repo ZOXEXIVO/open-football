@@ -59,6 +59,44 @@ pub(super) fn surface_gap(r: &Rehearsal, kind: Strike) -> f32 {
 }
 
 #[test]
+fn a_ball_passing_a_stationary_player_stays_on_its_recorded_path() {
+    for (speed, height) in [(0.9, 0.), (3., 0.), (0.25, 0.35)] {
+        let mut game = play(speed, speed, height, false);
+        game.seek(CONTACT - 400.);
+        for _ in 0..48 {
+            game.tick();
+            let ball = &game.squad.ball;
+            assert_eq!(ball.dribbler, None);
+            assert_eq!(ball.drawn, Some(ball.position));
+        }
+    }
+}
+
+#[test]
+fn a_ball_thirty_centimetres_away_cannot_start_a_dribble() {
+    let mut game = play(0., 0., 0., false);
+    game.recording.tracks.ball = Default::default();
+    game.recording.tracks.ball.merge(
+        (0..=2700)
+            .step_by(30)
+            .map(|t| Sample {
+                t,
+                x: 420. + 0.30 / Field::METERS_PER_UNIT,
+                y: 272.5,
+                z: 0.,
+            })
+            .collect(),
+    );
+    game.seek(CONTACT);
+    for _ in 0..30 {
+        game.tick();
+        let ball = &game.squad.ball;
+        assert_eq!(ball.dribbler, None);
+        assert_eq!(ball.drawn, Some(ball.position));
+    }
+}
+
+#[test]
 fn a_stationary_kicker_sets_his_stance_before_the_backswing() {
     for speed in [-21., 21.] {
         let mut r = play(0., speed, 0., false);

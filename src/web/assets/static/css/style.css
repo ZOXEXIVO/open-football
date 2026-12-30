@@ -2644,6 +2644,140 @@ a.fm-seasonstep-arrow:hover {
     background: #e74c3c;
 }
 
+/* Continental competitions */
+
+.fm-continental .fm-panel {
+    container: continental / inline-size;
+    grid-template-columns: minmax(0, 1fr);
+}
+
+.fm-continental .fm-panel-head,
+.fm-continental .fm-legend {
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    line-height: 16px;
+}
+
+.fm-continental .fm-legend {
+    padding: 0;
+    background: none;
+    border: 0;
+}
+
+.fm-continental .fm-panel-head h3,
+.fm-continental .fm-panel-head a,
+.fm-continental .fm-standings .st-pts {
+    color: #e1e9ee;
+}
+
+.fm-continental .fm-legend span,
+.fm-continental .fm-panel-count,
+.fm-continental .fm-standings thead th,
+.fm-continental .fm-standings .st-pos,
+.fm-continental .fm-standings .st-gd {
+    color: #97aab6;
+}
+
+.fm-continental .fm-standings {
+    table-layout: fixed;
+}
+
+.fm-continental .fm-standings th,
+.fm-continental .fm-standings td {
+    padding: 7px 3px;
+    overflow-wrap: anywhere;
+}
+
+.fm-continental .fm-standings thead th {
+    font-size: 10px;
+}
+
+/* Use panel lengths so fixed-layout tables can reserve space for translated
+   headings and give the club name all remaining width. */
+.continental-table thead th:not(.st-club) {
+    width: max(20px, 6.5cqi);
+}
+
+.continental-table thead th.st-gd,
+.continental-table thead th.st-pts {
+    width: max(32px, 9cqi);
+}
+
+.continental-table .flag {
+    width: 16px;
+    height: 12px;
+    margin-right: 4px;
+    vertical-align: middle;
+}
+
+.continental-ties thead .ct-leg {
+    width: clamp(32px, 10cqi, 60px);
+}
+
+.continental-ties thead .ct-result {
+    width: clamp(86px, 21cqi, 114px);
+}
+
+.fm-continental .continental-ties tr > :first-child {
+    padding-left: 10px;
+    text-align: right;
+}
+
+.fm-continental .continental-ties tr > :last-child {
+    padding-right: 10px;
+    text-align: left;
+}
+
+.continental-ties a {
+    color: inherit;
+}
+
+.continental-ties a:hover {
+    text-decoration: underline !important;
+}
+
+.continental-ties tbody td.ct-winner,
+.continental-ties tbody td.ct-result {
+    color: #fff;
+    font-weight: 600;
+}
+
+.fm-continental .fa-check,
+.continental-ties .ct-result small {
+    font-size: 10px;
+    color: #68cf96;
+}
+
+.fm-continental .fa-check {
+    margin-inline: 2px;
+}
+
+.continental-ties .ct-result small {
+    display: block;
+    text-wrap: balance;
+}
+
+@container continental (max-width: 500px) {
+    .fm-continental .fm-standings th,
+    .fm-continental .fm-standings td {
+        padding-inline: 1px;
+        font-size: 12px;
+    }
+
+    .fm-continental .fm-standings thead th {
+        font-size: 9px;
+        letter-spacing: 0;
+    }
+
+    .continental-table .st-club a {
+        font-size: clamp(12px, 4cqi, 13px);
+    }
+
+    .continental-table .flag {
+        display: none;
+    }
+}
+
 /* ============================================
    LEAGUE PAGE - FIXTURES
    ============================================ */

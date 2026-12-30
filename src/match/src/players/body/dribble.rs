@@ -23,21 +23,13 @@ impl Dribble {
         Self { foot, reach }
     }
 
-    pub(crate) fn ball(self, phase: f32, duel: Duel, run: f32) -> Vec3 {
-        // One push per cycle. Most of the speed difference is just after
-        // contact, with a longer, slower return to the next touch.
-        let roll = |leg: f32| {
-            let at = (leg - Self::CONTACT).rem_euclid(TAU) / TAU;
-            Actors::ease(at / 0.35) * Actors::ease((1. - at) / 0.65)
-        };
-        let right = 0.5 + 0.5 * self.foot;
-        let pushed = roll(phase) * right + roll(phase + PI) * (1. - right);
-        let ahead = 0.33 * run * (1. - 0.63 * duel.shield) * pushed;
-        Vec3::new(
-            self.foot * (0.139 + 0.054 * duel.shield) - 0.102 * duel.crowd.x,
-            0.,
-            self.reach + 0.166 + Actors::BALL_RADIUS + ahead - 0.08 * duel.crowd.y,
-        )
+    /// Which boot meets the ball and where in the stride contact occurs.
+    pub(crate) fn contact(self) -> (f32, f32) {
+        if self.foot < 0. {
+            (-1., Self::CONTACT + PI)
+        } else {
+            (1., Self::CONTACT)
+        }
     }
 
     pub(super) fn touch(self, g: &Gait, side: f32, leg: f32, sole: &mut Vec3, foot: &mut Quat) {

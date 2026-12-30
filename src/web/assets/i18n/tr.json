@@ -1,5 +1,7 @@
 {
   "league_phase": "Lig aşaması",
+  "goals_for_short": "AG",
+  "goals_against_short": "YG",
   "goals_for": "Attığı gol",
   "goals_against": "Yediği gol",
   "aggregate": "Toplam",

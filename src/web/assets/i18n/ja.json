@@ -1,5 +1,7 @@
 {
   "league_phase": "リーグフェーズ",
+  "goals_for_short": "得点",
+  "goals_against_short": "失点",
   "goals_for": "得点",
   "goals_against": "失点",
   "aggregate": "合計",

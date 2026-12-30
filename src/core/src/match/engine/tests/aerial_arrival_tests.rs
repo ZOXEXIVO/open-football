@@ -110,6 +110,30 @@ fn tick(field: &mut MatchField, context: &mut MatchContext) {
 }
 
 #[test]
+fn awarding_a_cross_to_a_closing_runner_cannot_redirect_it_mid_air() {
+    let (mut field, _, winner) = delivery(18., 3.0);
+    let idx = field.player_index(winner).unwrap();
+    field.players[idx].velocity = Vector3::new(-0.55, 0., 0.);
+    let incoming = Vector3::new(0.0, 0.95, -0.035);
+    field.ball.velocity = incoming;
+    field.ball.spin.z = 0.28;
+    FootballEngine::<840, 545>::deliver_to_winner(
+        &mut field,
+        idx,
+        Vector3::new(840., 272., 0.),
+        Some(105),
+        1.2,
+        DeliveryIntent::Header,
+        true,
+        2,
+    );
+    assert_eq!(field.ball.velocity, incoming);
+    assert_eq!(field.ball.spin.z, 0.28);
+    let target = field.ball.aerial_delivery.unwrap().target;
+    assert!(target.y > field.ball.position.y && target.x < field.ball.position.x);
+}
+
+#[test]
 fn the_midfielder_takes_off_and_meets_a_dropping_corner_in_play() {
     // The last 90 ms of the cross before the old, flat-footed touch.
     let (mut field, mut context, other) = delivery(0.0, 3.0);

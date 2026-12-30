@@ -1189,7 +1189,7 @@ fn move_player(field: &mut MatchField, id: u32, to: Vector3<f32>) {
 ///
 /// Nothing draws a ball across the grass to a man: one he was given a
 /// stride and a half ahead keeps its own motion until his foot reaches it,
-/// and from that tick it moves with him at his pace, from where he met it.
+/// then a push sends it ahead of his stride.
 #[test]
 fn a_ball_granted_ahead_of_him_rolls_on_and_he_runs_onto_it() {
     let (mut field, _context, man) = field_with_a_man_at(Vector3::new(600.0, 272.0, 0.0));
@@ -1224,36 +1224,31 @@ fn a_ball_granted_ahead_of_him_rolls_on_and_he_runs_onto_it() {
         "touched from beyond his reach"
     );
 
-    // He runs onto it: his foot meets it, and it leaves the contact at his
-    // pace from where it was.
+    // At 37.5 cm he has the ball under control, but it should keep
+    // rolling at its own pace until he actually reaches it.
     let run = Vector3::new(0.5, 0.0, 0.0);
     let ball = field.ball.position;
-    let him = players
-        .iter_mut()
-        .find(|p| p.id == man)
-        .expect("the man is on the field");
-    him.position = Vector3::new(ball.x - 3.0, ball.y, 0.0);
-    him.velocity = run;
-    field.ball.update_velocity();
-    let met = field.ball.position;
-    field.ball.move_to_with_players(&players);
-    assert_eq!(
-        field.ball.controlled_by,
-        Some(man),
-        "his foot met it and nothing happened"
-    );
-    let step = field.ball.position - met;
-    assert!(
-        (step - field.ball.velocity).norm() < 1e-3,
-        "the ball was written to {:?} rather than moved",
-        field.ball.position
-    );
-    assert!(
-        (field.ball.velocity.x - run.x).abs() <= Ball::CARRY_BOUND + 1e-4
-            && field.ball.velocity.y.abs() <= Ball::CARRY_BOUND + 1e-4,
-        "the ball left the contact at {:?}, not at his pace",
-        field.ball.velocity
-    );
+    let index = players.iter().position(|p| p.id == man).unwrap();
+    players[index].position = Vector3::new(ball.x - 3.0, ball.y, 0.0);
+    players[index].velocity = run;
+    for _ in 0..15 {
+        let from = field.ball.position;
+        let reached = Ball::at_feet(from, players[index].position);
+        field.ball.update_velocity();
+        let rolling = field.ball.velocity;
+        field.ball.move_to_with_players(&players);
+        assert_eq!(field.ball.controlled_by, Some(man));
+        let step = field.ball.position - from;
+        assert!((step - field.ball.velocity).norm() < 1e-3);
+        if reached {
+            assert!(field.ball.velocity.x > run.x, "no push at the boot");
+            assert_eq!(field.ball.velocity.y, 0.0);
+            return;
+        }
+        assert_eq!(field.ball.velocity, rolling, "pushed from a distance");
+        players[index].position += run;
+    }
+    panic!("he never caught the slower ball");
 }
 
 /// A ball in a keeper's gloves is still brought into his body: that is his

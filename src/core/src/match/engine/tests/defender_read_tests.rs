@@ -6,17 +6,20 @@
 #![cfg(test)]
 
 use super::goal_celebration_tests::squad;
+use crate::club::player::traits::PlayerTrait;
 use crate::r#match::defenders::states::DefenderState;
 use crate::r#match::defenders::states::shared::{
     DefenderRead, DefensiveLine, DefensiveRecovery, DefensiveSlot, LineStep,
 };
-use crate::r#match::engine::ball::ball::{AwaitedRestart, PassOriginRestart, RestartQuiet};
+use crate::r#match::engine::ball::ball::{AwaitedRestart, Ball, PassOriginRestart, RestartQuiet};
+use crate::r#match::engine::engine::FootballEngine;
 use crate::r#match::engine::result::Score;
-use crate::r#match::events::Event;
+use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::midfielders::states::shared::MidfielderRead;
 use crate::r#match::passing::FlankPlay;
-use crate::r#match::player::events::{FoulSource, PlayerEvent};
+use crate::r#match::player::events::{FoulSource, PlayerEvent, PlayerEventDispatcher};
 use crate::r#match::player::state::PlayerState;
+use crate::r#match::player::strategies::defenders::states::clearing::DefenderClearingState;
 use crate::r#match::player::strategies::defenders::states::covering::DefenderCoveringState;
 use crate::r#match::player::strategies::defenders::states::heading::DefenderHeadingState;
 use crate::r#match::player::strategies::defenders::states::holding_line::DefenderHoldingLineState;
@@ -31,19 +34,22 @@ use crate::r#match::player::strategies::defenders::states::tackling::DefenderTac
 use crate::r#match::player::strategies::defenders::states::tracking_back::DefenderTrackingBackState;
 use crate::r#match::player::strategies::defenders::states::walking::DefenderWalkingState;
 use crate::r#match::player::strategies::players::ops::clearance::{
-    DefensiveRelease, TouchlineCall,
+    ClearanceCall, DefensiveRelease, TouchlineCall,
 };
 use crate::r#match::player::transition::TransitionSource;
 use crate::r#match::shared_states::{
-    BlockChallenge, ChallengeKind, ShapeTempo, TackleEngagement, TackleOutcome,
+    BlockChallenge, ChallengeKind, RecoveryChallenge, ShapeTempo, TackleDecision, TackleEngagement,
+    TackleOutcome,
 };
 use crate::r#match::{
     ActivityIntensity, ConditionContext, DefenceRefreshInputs, DefensiveDuty, DefensivePlan,
     GameTickContext, MatchContext, MatchField, MatchPlayerCollection, MatchRng, MovementEffort,
-    PlayerSide, StateChangeResult, StateProcessingContext, StateProcessingHandler,
+    PlayerSide, ResultMatchPositionData, StateChangeResult, StateProcessingContext,
+    StateProcessingHandler,
 };
 use crate::{PlayerFieldPositionGroup, PlayerPositionType};
 use nalgebra::Vector3;
+use serde_json::to_value;
 
 const HOME: u32 = 1;
 const AWAY: u32 = 2;
@@ -656,6 +662,149 @@ fn duel(gap: f32) -> Pitch {
     pitch
 }
 
+fn alongside_runner() -> Pitch {
+    let mut pitch = duel(2.0);
+    pitch.stand(DCL, 240., 284.).plan(AWAY);
+    pitch.put_in(DCL, DefenderState::Jockeying);
+    pitch.field.ball.controlled_by = Some(AWAY_FL);
+    pitch.field.get_player_mut(AWAY_FL).unwrap().velocity.x = -0.44;
+    let back = pitch.field.get_player_mut(DCL).unwrap();
+    back.velocity.x = -0.44;
+    back.stretch_ticks = 25;
+    back.skills.mental.aggression = 18.;
+    back.skills.mental.bravery = 16.;
+    back.skills.mental.decisions = 14.;
+    back.skills.technical.tackling = 16.;
+    back.traits.clear();
+    pitch
+}
+
+#[test]
+fn a_standing_tackle_is_better_timed_only_after_matching_the_runner() {
+    let mut pitch = alongside_runner();
+    let edge = |p: &Pitch| {
+        p.with_ctx(DCL, |ctx| {
+            let carrier = ctx.players().opponents().with_ball().next().unwrap();
+            BlockChallenge::shoulder_advantage(ctx, &carrier)
+        })
+    };
+    let back = pitch.field.get_player_mut(DCL).unwrap();
+    back.position.y = 280.;
+    back.contact_ticks = 1;
+    assert_eq!(edge(&pitch), 0.);
+    pitch.field.get_player_mut(DCL).unwrap().contact_ticks = 26;
+    assert!(edge(&pitch) > 0.);
+    pitch.field.get_player_mut(DCL).unwrap().velocity.x = 0.4;
+    assert_eq!(edge(&pitch), 0.);
+    pitch.stand(DCL, 234., 272.);
+    pitch.field.get_player_mut(DCL).unwrap().velocity.x = -0.44;
+    assert_eq!(edge(&pitch), 0.);
+}
+
+#[test]
+fn a_slide_from_the_side_depends_on_the_runner_and_the_defenders_temperament() {
+    let attempts = |aggression, traits, booked, speed, position| {
+        let mut pitch = alongside_runner();
+        pitch.context.rng = MatchRng::from_seed(472);
+        pitch.field.get_player_mut(AWAY_FL).unwrap().velocity.x = speed;
+        let back = pitch.field.get_player_mut(DCL).unwrap();
+        back.position = position;
+        back.skills.mental.aggression = aggression;
+        back.traits = traits;
+        back.yellow_cards = booked;
+        pitch.with_ctx(DCL, |ctx| {
+            let handler = DefenderJockeyingState::default();
+            (0..8000)
+                .filter(|_| {
+                    let kind = handler.process(ctx).and_then(|c| c.staged_challenge);
+                    assert_ne!(kind, Some(ChallengeKind::Block));
+                    kind == Some(ChallengeKind::Slide)
+                })
+                .count()
+        })
+    };
+    let side = Vector3::new(240., 284., 0.);
+    let dives = vec![PlayerTrait::DivesIntoTackles];
+    let stays = vec![PlayerTrait::StaysOnFeet];
+    let eager = attempts(18., dives.clone(), 0, -0.44, side);
+    assert!(eager > attempts(18., stays, 0, -0.44, side));
+    assert!(eager > attempts(18., dives.clone(), 1, -0.44, side));
+    assert!(eager > attempts(5., dives.clone(), 0, -0.44, side) * 2);
+    assert_eq!(attempts(18., dives.clone(), 0, 0., side), 0);
+    let head_on = Vector3::new(230., 272., 0.);
+    assert_eq!(attempts(18., dives, 0, -0.44, head_on), 0);
+}
+
+#[test]
+fn both_kinds_of_challenge_require_a_playable_ball() {
+    let mut pitch = alongside_runner();
+    pitch.field.get_player_mut(DCL).unwrap().contact_ticks = 1;
+    let eligible = |pitch: &Pitch| {
+        pitch.with_ctx(DCL, |ctx| {
+            [
+                TackleDecision::is_eligible(ctx),
+                RecoveryChallenge::is_eligible(ctx),
+            ]
+        })
+    };
+    assert_eq!(eligible(&pitch), [true; 2]);
+    pitch.field.ball.held_in_hands = true;
+    assert_eq!(eligible(&pitch), [false; 2]);
+    pitch.field.ball.held_in_hands = false;
+    pitch.field.ball.position.z = 4.;
+    assert_eq!(eligible(&pitch), [false; 2]);
+    pitch.field.ball.position = Vector3::new(280., 272., 0.);
+    assert_eq!(eligible(&pitch), [false; 2]);
+}
+
+#[test]
+fn a_defender_matching_a_runner_can_win_the_ball_in_one_recorded_slide() {
+    let mut pitch = alongside_runner();
+    let tick = GameTickContext::new(&pitch.field, &pitch.context.players);
+    let back = pitch.field.get_player(DCL).unwrap().clone();
+    // Replay the same picture, advancing just the defender's decision.
+    for player in &mut pitch.field.players {
+        player.off_pitch = player.id != DCL;
+    }
+    pitch.context.rng = MatchRng::from_seed(724);
+    let mut events = EventCollection::new();
+    for _ in 0..4000 {
+        *pitch.field.get_player_mut(DCL).unwrap() = back.clone();
+        let mut data = ResultMatchPositionData::new();
+        FootballEngine::<840, 545>::play_players(
+            &mut pitch.field,
+            &mut pitch.context,
+            &tick,
+            &mut events,
+            &mut data,
+        );
+        let won = events
+            .drain()
+            .any(|e| matches!(e, Event::PlayerEvent(PlayerEvent::TacklingBall(DCL))));
+        if pitch.field.get_player(DCL).unwrap().can_attempt_tackle() {
+            assert!(!won);
+            continue;
+        }
+        let doc = to_value(&data).unwrap();
+        let attempts = doc["tackles"].as_array().unwrap();
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0]["id"], DCL);
+        assert_eq!(attempts[0]["slide"], true);
+        if won {
+            pitch.field.get_player_mut(AWAY_FL).unwrap().off_pitch = false;
+            PlayerEventDispatcher::dispatch(
+                PlayerEvent::TacklingBall(DCL),
+                &mut pitch.field,
+                &mut pitch.context,
+                &mut data,
+            );
+            assert_ne!(pitch.field.ball.current_owner, Some(AWAY_FL));
+            return;
+        }
+    }
+    panic!("no clean win from the runner's shoulder");
+}
+
 #[test]
 fn a_defender_who_declines_the_challenge_keeps_containing() {
     let mut pitch = duel(TackleEngagement::CONTACT - 2.0);
@@ -1261,6 +1410,95 @@ fn a_full_back_with_room_toward_touch_can_keep_playing() {
     pitch.stand(AWAY_FL, 146.0, 52.0);
     pitch.stand(AWAY_FR, 190.0, 50.0);
     assert_eq!(pitch.with_ctx(DL, TouchlineCall::decide), None);
+}
+
+#[test]
+fn a_pressured_defender_does_not_pass_across_his_own_goal() {
+    let mut pitch = Pitch::new();
+    pitch
+        .stand(DL, 30., 90.)
+        .stand(DR, 30., 450.)
+        .stand(DCR, 100., 322.)
+        .stand(DCL, 100., 234.)
+        .on_the_ball(DCL)
+        .plan(HOME);
+    assert_eq!(pitch.with_ctx(DCL, ClearanceCall::decide), None);
+    pitch.stand(AWAY_FL, 84., 234.);
+    assert_eq!(
+        pitch.with_ctx(DCL, ClearanceCall::decide),
+        Some(DefensiveRelease::Clear)
+    );
+    let action = pitch.with_ctx(DCL, |ctx| DefenderRunningState::default().process(ctx));
+    assert_eq!(
+        action.and_then(|c| c.state),
+        Some(PlayerState::Defender(DefenderState::Clearing))
+    );
+}
+
+#[test]
+fn pressure_at_the_edge_of_the_box_requires_a_clear_exit() {
+    let mut pitch = Pitch::new();
+    pitch.stand(DCL, 162., 272.).on_the_ball(DCL).plan(HOME);
+    let release = |p: &Pitch| p.with_ctx(DCL, ClearanceCall::decide);
+    assert_eq!(release(&pitch), None);
+    pitch.stand(AWAY_FL, 142., 272.);
+    assert_eq!(release(&pitch), Some(DefensiveRelease::Clear));
+    pitch.field.get_player_mut(DCL).unwrap().velocity.x = 0.4;
+    assert_eq!(release(&pitch), None, "running clear");
+    pitch.field.get_player_mut(AWAY_FL).unwrap().velocity.x = 0.52;
+    assert_eq!(release(&pitch), Some(DefensiveRelease::Clear));
+    pitch.stand(MCL, 262., 272.);
+    assert_eq!(release(&pitch), Some(DefensiveRelease::Outlet(MCL)));
+    pitch.stand(AWAY_FR, 212., 272.);
+    assert_eq!(
+        release(&pitch),
+        Some(DefensiveRelease::Clear),
+        "interceptable"
+    );
+    pitch.stand(AWAY_FR, 261., 280.);
+    assert_eq!(release(&pitch), Some(DefensiveRelease::Clear), "marked");
+}
+
+#[test]
+fn a_hurried_defender_clears_long_upfield_from_either_box() {
+    for (id, attacker, x, direction) in [(DCL, AWAY_FL, 80., 1.), (202, MCL, 760., -1.)] {
+        let mut pitch = Pitch::new();
+        pitch.context.rng = MatchRng::from_seed(36);
+        pitch
+            .stand(id, x, 272.)
+            .on_the_ball(id)
+            .stand(attacker, x - direction * 16., 272.);
+        pitch.put_in(id, DefenderState::Clearing);
+        let back = pitch.field.get_player_mut(id).unwrap();
+        back.skills.physical.strength = 17.;
+        back.skills.technical.technique = 17.;
+        pitch.with_ctx(id, |ctx| {
+            let first = StateProcessingContext {
+                in_state_time: 0,
+                ..*ctx
+            };
+            let state = DefenderClearingState::default();
+            let mut clean = 0;
+            for _ in 0..24 {
+                let mut change = state.process(&first).expect("no time to wind up");
+                match change.events.drain().next().unwrap() {
+                    Event::PlayerEvent(PlayerEvent::ClearBall(by, v)) => {
+                        assert_eq!(by, id);
+                        assert!(v.x * direction > 0. && v.z > 0.);
+                        let carry = Ball::ballistic_range(v.xy().norm(), v.z, 0.) / 8.;
+                        assert!(carry >= 36., "only {carry} metres before bouncing");
+                        assert!(v.xy().norm() <= Ball::MAX_CLEARANCE_SPEED + 1e-5);
+                        clean += 1;
+                    }
+                    Event::PlayerEvent(PlayerEvent::MiscuedClearance(..)) => {}
+                    _ => panic!("expected a clearance"),
+                }
+            }
+            assert!(clean > 0);
+        });
+        pitch.field.ball.current_owner = None;
+        assert!(!pitch.with_ctx(id, ClearanceCall::first_time));
+    }
 }
 
 #[test]

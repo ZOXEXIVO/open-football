@@ -37,7 +37,8 @@ impl Stride {
         let moving = Joint::afoot(g);
         let pivot = g.pivot;
         let landing = g.land - g.split_step();
-        let guard = g.duel.jockey.max(g.duel.shield).max(g.duel.load);
+        let slide = g.duel.slide;
+        let guard = g.duel.jockey.max(g.duel.shield).max(g.duel.load).max(slide);
         let active = moving.max(pivot).max(g.ready).max(landing).max(guard) * (1. - g.split_step());
         let lateral = Joint::sidling(g);
         let retreat = Joint::backing(g);
@@ -62,6 +63,7 @@ impl Stride {
                 0.,
                 -0.045 * g.ready - 0.058 * braking - 0.055 * cutting + 0.024 * g.drive * moving,
             );
+        let shift = shift.lerp(Vec3::new(0.10 * g.duel.foot, 0., 0.16), slide);
         let compression = 0.072 * lateral
             + 0.052 * guard
             + 0.086 * g.duel.load
@@ -77,6 +79,9 @@ impl Stride {
         let vault = -0.036 * (1. - plant * plant) * moving;
         let bounce = (0.023 - 0.086 * plant * plant) * g.spring;
         let desired = vault + (bounce - vault) * run - compression.min(0.195);
+        // Lower the hips before solving both legs so the reaching boot
+        // travels along the grass and the trailing knee can fold.
+        let desired = desired + (0.22 - Physique::HIP - desired) * slide;
         let sockets =
             [-1., 1.].map(|s| shift + Self::socket(s, twist, roll) + Vec3::Y * Physique::HIP);
         let mut targets = [-1., 1.].map(|side| Target::at(g, side));
@@ -84,7 +89,7 @@ impl Stride {
             .iter_mut()
             .zip(sockets)
             .fold(desired, |y, (target, socket)| {
-                let limit = target.limit(socket);
+                let limit = target.limit(socket, slide);
                 // A rounded minimum keeps the knee from locking and snapping
                 // when the second foot starts to constrain the pelvis.
                 y.min(limit) - (0.061 - (limit - y).abs()).max(0.).powi(2) / 0.244
@@ -176,6 +181,17 @@ impl Target {
                 sole = sole.lerp(Vec3::new(side * 0.24, 0.007, -0.13), duel.extend);
                 foot = foot.slerp(Quat::from_rotation_y(side * 0.31), duel.extend);
             }
+            if duel.slide > 0. {
+                let leading = duel.foot * side > 0.;
+                let (across, reach, pitch) = if leading {
+                    (0.48, 0.96, -0.51)
+                } else {
+                    (0.31, 0.41, -0.10)
+                };
+                sole = sole.lerp(Vec3::new(side * across, 0.035, reach), duel.slide);
+                let boot = Quat::from_rotation_y(side * 0.37) * Quat::from_rotation_x(pitch);
+                foot = foot.slerp(boot, duel.slide);
+            }
         }
         Self {
             ankle: sole + foot * (Vec3::Y * Physique::SOLE),
@@ -222,13 +238,13 @@ impl Target {
         (height, pitch)
     }
 
-    fn limit(&mut self, socket: Vec3) -> f32 {
+    fn limit(&mut self, socket: Vec3, slide: f32) -> f32 {
         let length = Physique::THIGH + Physique::ANKLE.length() - 0.012;
         let line = self.ankle - socket;
         let flat = line.with_y(0.);
         // If a diagonal step would force the pelvis below a deep lunge,
         // shorten its ground projection while keeping the sole height.
-        let vertical = (-line.y - 0.18).max(0.);
+        let vertical = (-line.y - 0.18 - 0.55 * slide).max(0.);
         let reach = (length * length - vertical * vertical).max(0.).sqrt();
         let distance = flat.length();
         let span = distance.min(reach) - (0.06 - (distance - reach).abs()).max(0.).powi(2) / 0.24;
