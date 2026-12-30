@@ -807,9 +807,9 @@ impl TransferPlan {
 impl PlayerEditor {
     /// Direct editor move: the player joins `to_club_id` permanently, stated
     /// as a fact rather than put as a request. It completes through the
-    /// signing path the simulation's own transfers use. The editor grants
-    /// international clearance for this move and bypasses the window,
-    /// negotiation, budget and squad room checks.
+    /// signing path the simulation's own transfers use. The editor bypasses
+    /// age, international clearance, window, negotiation, budget and squad
+    /// room checks for this move.
     ///
     /// Only the club that owns a player can sell him, so a player out on loan
     /// and a move to the club he is already at are refused with nothing
@@ -1631,6 +1631,47 @@ mod tests {
     }
 
     #[test]
+    fn manual_loan_approves_a_second_international_move_at_sixteen() {
+        let mut sim = TransferFixture::international_youth_move();
+        assert_eq!(
+            PlayerEditor::transfer(&mut sim, 1, TransferFixture::BUYER, TransferFixture::FEE),
+            StatusCode::OK
+        );
+        let player = sim.player(1).unwrap();
+        assert!(!player.cleared_to_register(
+            Some(2),
+            1,
+            TransferFixture::BORROWER,
+            Fixture::date()
+        ));
+        let expiry = player.contract.as_ref().unwrap().expiration;
+
+        let runtime = Builder::new_current_thread().enable_all().build().unwrap();
+        let _runtime_guard = runtime.enter();
+        let state = ProfileFixture::state(sim);
+        let app = routes::PlayerActionsRoutes::create().with_state(state.clone());
+        let request = Request::post("/api/players/1/loan")
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"to_club_id":300,"seasons":1}"#))
+            .unwrap();
+        let response = runtime.block_on(app.oneshot(request)).unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let world = state.world.snapshot().unwrap();
+        let (loanee, team) = world.player_with_team(1).unwrap();
+        assert_eq!(team.club_id, TransferFixture::BORROWER);
+        assert_eq!(loanee.contract.as_ref().unwrap().expiration, expiry);
+        let loan = loanee.contract_loan.as_ref().unwrap();
+        assert_eq!(loan.loan_from_club_id, Some(TransferFixture::BUYER));
+        assert_eq!(loan.loan_to_club_id, Some(TransferFixture::BORROWER));
+        assert!(loanee.playing_record.approvals.is_empty());
+        assert!(!loanee.cleared_to_register(Some(1), 2, TransferFixture::BUYER, Fixture::date()));
+        let history = &world.country(1).unwrap().transfer_market.transfer_history;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].reason.key, "signing_reason_manual");
+    }
+
+    #[test]
     fn manual_signing_approves_the_same_international_move_after_release() {
         let mut sim = TransferFixture::international_youth_move();
         assert!(PlayerEditor::move_on_free(&mut sim, 1));
@@ -1647,22 +1688,37 @@ mod tests {
     }
 
     #[test]
-    fn manual_transfer_distinguishes_invalid_terms_from_missing_entities() {
+    fn manual_transfer_rejects_missing_entities() {
         let mut sim = TransferFixture::sim();
-        sim.player_mut(1).unwrap().birth_date = NaiveDate::from_ymd_opt(2010, 1, 1).unwrap();
-        for (player, club, expected) in [
-            (999, TransferFixture::BUYER, StatusCode::NOT_FOUND),
-            (1, 999, StatusCode::NOT_FOUND),
-            // The English minimum age for a professional contract is 17.
-            (1, TransferFixture::BUYER, StatusCode::BAD_REQUEST),
-        ] {
+        for (player, club) in [(999, TransferFixture::BUYER), (1, 999)] {
             assert_eq!(
                 PlayerEditor::transfer(&mut sim, player, club, 0.0),
-                expected
+                StatusCode::NOT_FOUND
             );
         }
         assert!(TransferFixture::held_by(&sim, TransferFixture::OWNER, 1).is_some());
         assert!(TransferFixture::history_row(&sim, 1).is_none());
+    }
+
+    #[test]
+    fn manual_signings_bypass_the_minimum_age_for_this_contract_only() {
+        for free in [false, true] {
+            let mut sim = TransferFixture::sim();
+            sim.player_mut(1).unwrap().birth_date = NaiveDate::from_ymd_opt(2010, 1, 1).unwrap();
+            sim.initialize_registration();
+            assert!(!sim.player(1).unwrap().permits_contract(Fixture::date(), 3));
+            if free {
+                assert!(PlayerEditor::move_on_free(&mut sim, 1));
+            }
+            assert_eq!(
+                PlayerEditor::transfer(&mut sim, 1, TransferFixture::BUYER, 0.0),
+                StatusCode::OK
+            );
+            let signed = TransferFixture::held_by(&sim, TransferFixture::BUYER, 1).unwrap();
+            assert!(signed.contract.is_some());
+            assert!(!signed.permits_contract(Fixture::date(), 3));
+            assert!(sim.free_agents.is_empty());
+        }
     }
 
     #[test]

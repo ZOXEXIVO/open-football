@@ -753,6 +753,152 @@ fn the_keeper_closes_a_breakaway_before_the_runner_reaches_the_box() {
     }
 }
 
+// Irtysh – Arsenal Tula, 47' (2027-11-17_130556_130501). Bogdanov and
+// Bolshakov every 300 ms from 3,019,950 ms to the first-time shot.
+// Only the two runners follow the replay. Levashov starts 5.55 m off
+// his line, already shuffling across, and the engine plays him from there.
+#[test]
+fn keeper_covers_bogdanovs_first_time_near_post_shot() {
+    let run = [
+        (723.9, 213.1, 700.6, 211.1),
+        (735.6, 202.2, 712.6, 203.0),
+        (747.1, 191.2, 725.5, 196.0),
+        (758.5, 180.0, 738.3, 187.4),
+        (769.7, 168.6, 751.0, 177.6),
+        (780.4, 156.9, 763.7, 167.8),
+    ];
+    for side in [PlayerSide::Right, PlayerSide::Left] {
+        let home = squad(1, 100);
+        let away = squad(2, 200);
+        let players = MatchPlayerCollection::from_squads(&home, &away);
+        let mut field = MatchField::new(840, 545, home, away);
+        let mut ctx = MatchContext::new(&field, players, Score::new(1, 2), false, false);
+        ctx.total_match_time = 3_019_950;
+        ctx.rng = MatchRng::from_seed(47);
+        ctx.tactical_home.defensive_line_x = 210.;
+        ctx.tactical_away.defensive_line_x = 630.;
+        let (keeper, runner, back) = if side == PlayerSide::Right {
+            (200, 109, 202)
+        } else {
+            (100, 209, 102)
+        };
+        let dir = -side.forward_dir_x();
+        let at = |x, y| match side {
+            PlayerSide::Right => Vector3::new(x, y, 0.),
+            PlayerSide::Left => Vector3::new(840. - x, 545. - y, 0.),
+        };
+        for (index, p) in field.players.iter_mut().enumerate() {
+            p.velocity = Vector3::zeros();
+            p.position = at(300. + (index % 4) as f32 * 30., 60. + index as f32 * 18.);
+            if p.id == keeper {
+                p.position = at(795.6, 250.7);
+                p.velocity = Vector3::new(0.033, -0.183, 0.) * dir;
+                // Approximate his listed ratings in the test squad.
+                p.skills.mental.raise_floor(10.);
+                p.skills.mental.positioning = 11.;
+                p.skills.mental.anticipation = 13.;
+                p.skills.goalkeeping.raise_floor(11.);
+                p.skills.goalkeeping.one_on_ones = 9.;
+                p.skills.physical.agility = 8.;
+                p.skills.physical.acceleration = 7.;
+                p.skills.physical.pace = 7.;
+                p.transition_to(
+                    PlayerState::Goalkeeper(GoalkeeperState::Standing),
+                    TransitionSource::Reset,
+                );
+            }
+        }
+        field.ball.kickoff_taker = None;
+        field.ball.position = at(739.5, 185.);
+        field.ball.velocity = Vector3::new(0.31734, -0.23414, 0.) * dir;
+        field.get_player_mut(runner).unwrap().position = at(run[0].0, run[0].1);
+        field.get_player_mut(back).unwrap().position = at(run[0].2, run[0].3);
+        let mut tick = GameTickContext::new(&field, &ctx.players);
+        let mut events = EventCollection::new();
+        for &(x, y, dx, dy) in &run[1..] {
+            for (id, to) in [(runner, at(x, y)), (back, at(dx, dy))] {
+                let p = field.get_player_mut(id).unwrap();
+                p.velocity = (to - p.position) / 30.;
+            }
+            for i in 0..30 {
+                if i % 2 == 0 {
+                    field.ball.current_tick_cached = ctx.current_tick();
+                    tick.update(&field, &ctx.players);
+                    tick.refresh_ball(&field);
+                    Engine::play_goalkeepers(&mut field, &mut ctx, &tick, &mut events);
+                    let p = field.get_player(keeper).unwrap();
+                    assert_eq!(
+                        p.state,
+                        PlayerState::Goalkeeper(GoalkeeperState::PreparingForSave)
+                    );
+                    assert!(p.keeper_motion.unwrap().action.is_none());
+                } else {
+                    field.get_player_mut(keeper).unwrap().move_to();
+                }
+                for id in [runner, back] {
+                    let p = field.get_player_mut(id).unwrap();
+                    p.position += p.velocity;
+                }
+                field.ball.update_velocity();
+                field.ball.apply_movement();
+                ctx.increment_time();
+            }
+        }
+
+        // Within 2.5 m of the near post when the ball is struck.
+        let set = field.get_player(keeper).unwrap().position;
+        assert!(
+            (set - at(840., 243.5)).norm() < 20.,
+            "{side:?} set at {set:?}"
+        );
+
+        // Launch velocity and spin fitted to the recorded low shot.
+        let b = &mut field.ball;
+        assert!((b.position - at(781.8, 153.8)).norm() < 0.1);
+        b.velocity = Vector3::new(dir * 1.1891, dir * 2.1858, 0.02485);
+        b.spin = Vector3::new(0., 0., -0.707);
+        b.previous_owner = Some(runner);
+        b.flags.in_flight_state = 60;
+        b.last_shot_struck_tick = ctx.current_tick();
+        b.cached_shot_target = Some(ShotTarget {
+            goal_line_y: at(840., 246.).y,
+            goal_line_z: 0.,
+            defending_side: side,
+            save_rolled: false,
+            block_rolled: true,
+            blocked_by: None,
+            deflected: false,
+            shooter_threat: 0.5,
+            struck_from: b.position,
+            seen_from: b.position,
+        });
+        let mut data = ResultMatchPositionData::empty();
+        let dive = (1..=48)
+            .find_map(|t| {
+                ctx.increment_time();
+                let play = if t % 2 == 1 {
+                    Engine::game_tick_light
+                } else {
+                    Engine::game_tick_inner
+                };
+                play(&mut field, &mut ctx, &mut data, &mut tick, &mut events);
+                let p = field.get_player(keeper).unwrap();
+                let action = p.keeper_motion.unwrap().action.filter(|a| a.flying())?;
+                assert!(
+                    (field.ball.position.x - p.position.x) * dir < 0.,
+                    "already beaten"
+                );
+                Some(action)
+            })
+            .expect("a dive before the ball passes the keeper");
+        assert_eq!(dive.kind, KeeperActionKind::Dive);
+        assert!(
+            (dive.target.y - set.y) * dir < 0.,
+            "dive towards the near post"
+        );
+    }
+}
+
 // Spartak v Baltika, 30'. From the end of the keeper's retreat at
 // 1,933,050 ms to Ugalde's last touch before shooting, every 150 ms.
 // The last pair in each frame is the recovering centre-back.

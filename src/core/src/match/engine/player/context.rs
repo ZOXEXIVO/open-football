@@ -912,6 +912,9 @@ pub struct BallMetadata {
     pub ownership_duration: u32,
     /// Ticks spent on the ball, excluding its journey to the receiver.
     pub control_ticks: u32,
+    /// Actual velocity for the carrier's footwork. The tactical velocity
+    /// is zero during control so other players ignore dribbling touches.
+    pub(crate) carry_velocity: Vector3<f32>,
     /// Identity of the controlled spell for a challenge spanning several ticks.
     pub(crate) carry_since: Option<u64>,
     /// How the ball reached the man who last touched it — what a
@@ -1123,6 +1126,7 @@ impl BallMetadata {
         self.is_in_flight_state = field.ball.flags.in_flight_state;
         self.current_owner = field.ball.current_owner;
         self.controlled_by = field.ball.controlled_by;
+        self.carry_velocity = field.ball.velocity;
         self.last_owner = field.ball.previous_owner;
         self.ownership_duration = field.ball.ownership_duration;
         self.carry_since = field
@@ -1232,6 +1236,7 @@ impl From<&MatchField> for BallMetadata {
             notified_len: 0,
             ownership_duration: 0,
             control_ticks: 0,
+            carry_velocity: Vector3::zeros(),
             carry_since: None,
             reception: None,
             recent_buf: [0; 5],

@@ -25,7 +25,7 @@ use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::shared_states::{
     BlockChallenge, ChallengeKind, ChallengeMoment, TackleDecision, TackleOutcome,
 };
-use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart};
+use crate::r#match::{MatchContext, MatchPlayer, PassOriginRestart, PlayerSide};
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::RestartCensus;
 use nalgebra::Vector3;
@@ -1988,7 +1988,7 @@ impl Ball {
 
         let minute = sc::minute_from_ticks(self.current_tick_cached);
 
-        if self.settle_current_owner(context, &scan) {
+        if self.settle_current_owner(context, players, &scan) {
             return;
         }
 
@@ -2290,9 +2290,49 @@ impl Ball {
         }
     }
 
+    /// A teammate can lose control and still be assigned the next touch.
+    /// If a roll will go in and only the keeper can reach it, let the
+    /// ordinary claim and handling rules decide his touch.
+    fn keeper_meets_loose_touch(
+        &self,
+        context: &MatchContext,
+        players: &[MatchPlayer],
+        scan: &LooseBallScan,
+    ) -> bool {
+        if scan.count != 1
+            || self.controlled_by.is_some()
+            || self.position.z > Self::DECK
+            || self.velocity.z > 0.
+            || self.restart_in_progress().is_some()
+        {
+            return false;
+        }
+        let Some(side) = players
+            .iter()
+            .find(|p| p.id == scan.ids[0])
+            .filter(|p| p.tactical_position.current_position.is_goalkeeper())
+            .and_then(|p| p.side)
+        else {
+            return false;
+        };
+        let goal = match side {
+            PlayerSide::Left => context.goal_positions.left,
+            PlayerSide::Right => context.goal_positions.right,
+        };
+        context
+            .penalty_area(side == PlayerSide::Left)
+            .contains(&self.position)
+            && BallRoll::goal_crossing(self.position, self.velocity, goal).is_some()
+    }
+
     /// Check if the current owner is nearby and whether an opponent is at
     /// the ball. Returns true when the scan must stop.
-    fn settle_current_owner(&mut self, context: &MatchContext, scan: &LooseBallScan) -> bool {
+    fn settle_current_owner(
+        &mut self,
+        context: &MatchContext,
+        players: &[MatchPlayer],
+        scan: &LooseBallScan,
+    ) -> bool {
         let Some(current_owner_id) = self.current_owner else {
             return false;
         };
@@ -2312,7 +2352,9 @@ impl Ball {
         // longer drags the ball to him, so a team-mate standing over it
         // while he closes the last stride is not a reason to take it
         // off him. An opponent over it is: he got there first.
-        if !opponent_nearby {
+        if !opponent_nearby
+            && (current_owner_nearby || !self.keeper_meets_loose_touch(context, players, scan))
+        {
             self.ownership_duration += 1;
             return true;
         }

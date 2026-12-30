@@ -5,9 +5,10 @@ mod low;
 use crate::club::player::skills::GoalkeeperSpeedContext;
 use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::{BallRoll, LOOSE_CLAIM_DISTANCE};
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::goalkeepers::states::shared::{
-    KeeperAerialClaim, KeeperDelivery, KeeperOneOnOne, KeeperRestPosition, KeeperSetPieceStance,
-    KeeperSetPosition, KeeperSweepLimit,
+    KeeperAerialClaim, KeeperDelivery, KeeperFeetDecision, KeeperOneOnOne, KeeperRestPosition,
+    KeeperSetPieceStance, KeeperSetPosition, KeeperSweepLimit,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
@@ -179,9 +180,23 @@ impl KeeperMotion {
             player.player_attributes.condition,
             GoalkeeperSpeedContext::Active,
         );
+        // As he accelerates, the earliest possible touch can move just
+        // outside his sweep limit. The ball may still roll into the area
+        // he defends. Look for a later touch there before giving up.
+        let defending = matches!(
+            player.state,
+            PlayerState::Goalkeeper(GoalkeeperState::TakeBall | GoalkeeperState::ComingOut)
+        ) && !ctx.tick_context.ball.is_owned
+            && ctx.tick_context.ball.pass_target != Some(player.id)
+            && ctx.tick_context.ball.restart_taker.is_none();
+        let limit = defending.then(|| GoalkeeperSkillProfile::from_ctx(ctx));
         let arrives = |when| {
-            let delta = Self::flat(at(when) - player.position);
+            let point = at(when);
+            let delta = Self::flat(point - player.position);
             stride.arrival(player, delta, LOOSE_CLAIM_DISTANCE, cap, when) <= when
+                && limit
+                    .as_ref()
+                    .is_none_or(|prof| KeeperSweepLimit::covers(ctx, point, prof))
         };
         let mut lo = 0.0;
         // A fast pass may be within a stride for only a few ticks. Search up to
@@ -287,17 +302,11 @@ impl KeeperMotion {
         }
         if depth * ctx.player.side?.forward_dir_x() <= 0.0
             || depth.abs() > 176.0
-            || depth * ball.velocity.x >= 0.0
             || ball.position.z > KeeperAerialClaim::MIN_HEIGHT
         {
             return None;
         }
-        let to_line = -depth / ball.velocity.x;
-        let y = ball.position.y + to_line * ball.velocity.y;
-        let speed = ball.velocity.xy().norm();
-        if !GoalFrame::holds(y - goal.y, 0.0) || speed * to_line > BallRoll::range(speed) {
-            return None;
-        }
+        let (y, distance) = BallRoll::goal_crossing(ball.position, ball.velocity, goal)?;
         let backpass = match flight.deliberate_kick_by {
             Some((id, _)) if id == ctx.player.id => return None,
             Some((_, team)) => team == ctx.player.team_id,
@@ -309,9 +318,10 @@ impl KeeperMotion {
         } else {
             // Leave aerial deliveries to the claim logic. Use the same
             // 2.4 second horizon as the ground interception search.
+            let speed = ball.velocity.xy().norm();
             if ball.position.z > GoalFrame::BALL_RADIUS
                 || ball.velocity.z > 0.0
-                || speed * to_line > BallRoll::distance(speed, Self::ROLL_HORIZON)
+                || distance > BallRoll::distance(speed, Self::ROLL_HORIZON)
                 || KeeperSetPieceStance::pending(ctx).is_some()
             {
                 return None;
@@ -379,9 +389,42 @@ impl KeeperMotion {
         v * v / (2.0 * Stride::of(ctx.player).brake * grip)
     }
 
+    /// Give a teammate running back through the goalmouth room to turn.
+    /// The ordinary resting tolerance can leave him level with the carrier
+    /// by the time the ball comes loose. Cover the angle without claiming it.
+    fn cover_teammate(ctx: &StateProcessingContext) -> Option<Vector3<f32>> {
+        let ball = &ctx.tick_context.ball;
+        let carrier = ball.controlled_by?;
+        let side = ctx.player.side?;
+        let dir = side.forward_dir_x();
+        if carrier == ctx.player.id
+            || ball.carry_velocity.x * dir >= -Self::RUN
+            || ctx.tick_context.positions.players.side(carrier) != Some(side)
+            || ball.restart_taker.is_some()
+            || ball.kickoff_taker.is_some()
+        {
+            return None;
+        }
+        let goal = ctx.ball().direction_to_own_goal();
+        let at = ctx.tick_context.positions.ball.position;
+        // Only between the posts and closer than the penalty spot.
+        if !(0.0..=88.0).contains(&((at.x - goal.x) * dir)) || (at.y - goal.y).abs() > GOAL_WIDTH {
+            return None;
+        }
+        let read = GoalkeeperSkillProfile::from_ctx(ctx).positioning;
+        let point = KeeperSetPosition::guard_point(
+            goal,
+            KeeperRestPosition::anticipated(at, ball.carry_velocity, read),
+            ctx.context.field_size.width as f32,
+            read,
+        );
+        ((point.x - ctx.player.position.x) * dir < 0.).then_some(point)
+    }
+
     fn retreat_point(ctx: &StateProcessingContext, state: GoalkeeperState) -> Option<Vector3<f32>> {
         match state {
             GoalkeeperState::PreparingForSave => Self::recover_angle(ctx),
+            GoalkeeperState::Standing | GoalkeeperState::Walking => Self::cover_teammate(ctx),
             GoalkeeperState::ReturningToGoal => {
                 // After a sweep he may still be sprinting away from his goal.
                 // Give the feet the recovery point so they brake immediately.
@@ -389,6 +432,55 @@ impl KeeperMotion {
                 let point = KeeperRestPosition::for_keeper(ctx);
                 let excess = (ctx.player.position.x - point.x) * ctx.player.side?.forward_dir_x();
                 (excess > KeeperRestPosition::SET_DEADZONE).then_some(point)
+            }
+            _ => None,
+        }
+    }
+
+    /// Follow the actual first touch until the ball settles at his feet or
+    /// reaches his hands. An assignment alone carries no control.
+    fn reception(
+        ctx: &StateProcessingContext,
+        state: GoalkeeperState,
+    ) -> Option<(KeeperIntent, Vector3<f32>)> {
+        let player = ctx.player;
+        let ball = &ctx.tick_context.ball;
+        if ball.current_owner != Some(player.id)
+            || ball.held_in_hands
+            || state == GoalkeeperState::GettingUp
+        {
+            return None;
+        }
+        if ball.controlled_by != Some(player.id) {
+            // His feet still need to meet the pass. A short shuffle puts
+            // him in its lane even when he cannot turn and run in time.
+            let point = Self::meeting(ctx);
+            let intent = if (point - player.position).norm() < 10.0 {
+                KeeperIntent::Set
+            } else {
+                KeeperIntent::Approach
+            };
+            return Some((intent, point));
+        }
+        let at = ctx.tick_context.positions.ball.position;
+        match state {
+            // The first touch is still rolling. Lead by the stopping
+            // distance at its pace so he can keep up while braking.
+            GoalkeeperState::TakeBall => {
+                let v = Self::flat(ball.carry_velocity);
+                let lead = v * (0.5 * v.norm() / Stride::of(player).brake);
+                let profile = GoalkeeperSkillProfile::from_ctx(ctx);
+                Some((
+                    KeeperIntent::Approach,
+                    KeeperSweepLimit::contain(ctx, at + lead, &profile),
+                ))
+            }
+            // First-touch control starts outside scoop range. Finish the
+            // last shuffle even if the ball has already stopped.
+            GoalkeeperState::PickingUpBall => Some((KeeperIntent::Set, at)),
+            GoalkeeperState::Distributing if KeeperFeetDecision::needs_step(ctx) => {
+                let offset = Self::flat(at - player.position).cap_magnitude(Ball::AT_FEET);
+                Some((KeeperIntent::Distribute, at - offset))
             }
             _ => None,
         }
@@ -430,19 +522,7 @@ impl KeeperMotion {
         {
             return (KeeperIntent::Set, Some(mark));
         }
-        if ball.current_owner == Some(player.id)
-            && ball.controlled_by != Some(player.id)
-            && !ball.held_in_hands
-            && state != GoalkeeperState::GettingUp
-        {
-            // His feet still need to meet the pass. A short shuffle puts
-            // him in its lane even when he cannot turn and run in time.
-            let point = Self::meeting(ctx);
-            let intent = if (point - player.position).norm() < 10.0 {
-                KeeperIntent::Set
-            } else {
-                KeeperIntent::Approach
-            };
+        if let Some((intent, point)) = Self::reception(ctx, state) {
             return (intent, Some(point));
         }
         if let Some(point) = Self::goal_line_cover(ctx) {
@@ -488,9 +568,6 @@ impl KeeperMotion {
                     KeeperIntent::Approach,
                     Some(KeeperSweepLimit::contain(ctx, target, &profile)),
                 )
-            }
-            GoalkeeperState::PickingUpBall if ball.current_owner == Some(player.id) => {
-                (KeeperIntent::Approach, Some(player.position))
             }
             GoalkeeperState::GettingUp => (KeeperIntent::Recover, None),
             GoalkeeperState::HoldingBall

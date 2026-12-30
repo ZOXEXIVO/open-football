@@ -1,5 +1,4 @@
 use crate::PlayerFieldPositionGroup;
-use crate::r#match::PlayerSide;
 use crate::r#match::events::Event;
 use crate::r#match::goalkeepers::states::shared::{
     ActivityIntensity, GoalkeeperCondition, KeeperFeetDecision, KeeperRelease,
@@ -7,6 +6,7 @@ use crate::r#match::goalkeepers::states::shared::{
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::events::{PassingEventContext, PlayerEvent};
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
+use crate::r#match::{Ball, PlayerSide};
 use crate::r#match::{
     ConditionContext, MatchPlayerLite, StateChangeResult, StateProcessingContext,
     StateProcessingHandler,
@@ -29,8 +29,7 @@ impl StateProcessingHandler for GoalkeeperDistributingState {
 
         // **A man has arrived while he was looking for a pass.**
         //
-        // This state stands perfectly still (`velocity` is a hard zero)
-        // for up to twenty ticks hunting an outlet at least 30u away that
+        // He normally plants his feet while looking for an outlet that
         // is not behind him and not in a blocked lane. With the ball on
         // the floor that is the single most dangerous place it can be:
         // `check_ball_ownership` gives a contested ball to the better
@@ -64,6 +63,17 @@ impl StateProcessingHandler for GoalkeeperDistributingState {
                         .with_reason("GK_DISTRIBUTING")
                         .build(ctx),
                 )),
+            ));
+        }
+
+        // With no short outlet, clear a heavy touch while it is still
+        // playable. Waiting here lets it run past his boot, costing him
+        // control and restarting the search each time he catches up.
+        if KeeperFeetDecision::needs_step(ctx)
+            && ctx.tick_context.ball.carry_velocity.xy().norm() > Ball::CARRY_BOUND
+        {
+            return Some(StateChangeResult::with_goalkeeper_state(
+                GoalkeeperState::Clearing,
             ));
         }
 

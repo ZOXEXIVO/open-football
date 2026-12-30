@@ -692,6 +692,8 @@ A goalkeeper not in possession SHALL make the same decision about the same situa
 - he sets himself for a struck shot;
 - a ball moving toward him from his own side's play does not set him for a save.
 
+The keeper SHALL cover the near post when an opponent controls the ball wide of the posts in his penalty area. When the ball rolls towards the byline there and an opponent is likely to reach it first inside the box, he SHALL adjust his depth before the first touch.
+
 When he already owns the ball, he SHALL always use the same decision between picking it up and playing it.
 
 #### Scenario: A cross while he is repositioning
@@ -705,6 +707,15 @@ When he already owns the ball, he SHALL always use the same decision between pic
 #### Scenario: A back-pass does not set him
 - **WHEN** a team-mate plays the ball back toward him at pace
 - **THEN** he does not set himself for a save
+
+#### Scenario: A first-time shot from a wide angle
+- **WHEN** an attacker wins the chase to a ball rolling away from the keeper towards the byline inside the area
+- **THEN** the keeper drops back to cover the near post while the ball is still loose
+- **AND** if the attacker shoots first time, the keeper reacts to the strike with his usual reaction time and reach
+
+#### Scenario: A defender can cut out the pass
+- **WHEN** the same ball will reach a defender before the attacker can play it
+- **THEN** the keeper leaves it to the defender without preparing for a save
 
 #### Scenario: A ball at his feet
 - **WHEN** a keeper wins the ball at his feet inside his area with an opponent closing
@@ -1684,6 +1695,34 @@ The simulated goalkeeper SHALL have a facing direction independent of his veloci
 - **WHEN** a rolling pass is assigned to the keeper while it is still outside his control radius
 - **THEN** he keeps moving into the path of the pass until his first touch
 - **AND** he uses his feet when the backpass cannot be handled
+
+#### Scenario: A through ball rolls into his sweep range
+- **WHEN** a keeper accelerates towards a through ball and the first place he could touch it shifts just beyond his sweep limit
+- **THEN** he keeps the pursuit if he can meet it later inside his range before another player
+- **AND** he gives it up if the ball stays out of reach
+
+#### Scenario: He finishes a controlled pickup
+- **WHEN** a legal loose ball comes under foot control just outside the keeper's scoop range
+- **THEN** he takes the remaining step towards it and attempts to gather it within normal reach
+- **AND** he can still lose the ball to a challenge before the pickup
+
+#### Scenario: A heavy backpass rolls across his stance
+- **WHEN** the keeper has controlled a backpass and the ball will miss his planted boot
+- **THEN** he moves with the first touch and plays the ball away if it is running beyond his control and no short pass is available
+- **AND** he uses his feet throughout, without repeatedly stopping to distribute and chasing the same touch again
+
+#### Scenario: A low ball is rolling inside the post
+- **WHEN** an unclaimed delivery will go in and he cannot meet it on his feet
+- **THEN** he attempts a low dive if his launch and extension can reach it and handling is legal
+- **AND** the keeper can gather a ball crossing his extended gloves from the side
+- **AND** a roll he can meet in stride allows him to stay on his feet
+
+#### Scenario: A teammate carries the ball towards his own goal
+- **WHEN** a teammate carries the ball towards his own goal between the posts and closer than the penalty spot
+- **THEN** a keeper standing high gives ground to cover the angle before the next touch
+- **AND** he leaves the ball with his teammate while it remains under control
+- **AND** if the teammate loses control and the keeper alone can reach the ball inside his area, he can play a roll that will cross the goal line between the posts
+- **AND** a roll that will stop short or pass wide stays with the teammate
 
 #### Scenario: He prepares a goal kick
 - **WHEN** the keeper backs away from the stationary ball to his run-up mark

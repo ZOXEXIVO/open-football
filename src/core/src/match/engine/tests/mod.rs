@@ -47,6 +47,8 @@ mod keeper_punt_tests;
 mod keeper_read_tests;
 mod keeper_release_tests;
 mod keeper_save_contact_tests;
+#[cfg(not(feature = "match-stub"))]
+mod keeper_scenario_tests;
 mod keeper_space_tests;
 mod keeper_tip_over_tests;
 mod kickoff_tests;

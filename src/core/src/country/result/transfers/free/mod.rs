@@ -3225,6 +3225,9 @@ impl MarketClearingBuyer {
 /// everything `Player::complete_free_agent_signing` needs to install the
 /// contract, seed the signing plan, and push the destination career row.
 struct BuyingClubSnapshot {
+    country_id: u32,
+    club_id: u32,
+    employment: EmploymentRules,
     to_info: TeamInfo,
     league_reputation: u16,
 }
@@ -3462,6 +3465,9 @@ impl GlobalFreeAgentPool {
             .map(|league| (league.name.clone(), league.slug.clone(), league.reputation))
             .unwrap_or_default();
         Some(BuyingClubSnapshot {
+            country_id: buying_country_id,
+            club_id: buying_club_id,
+            employment: EmploymentRules::for_code(&country.code),
             to_info: TeamInfo {
                 name: club.name.clone(),
                 slug: main_team.slug.clone(),
@@ -3727,16 +3733,20 @@ impl GlobalFreeAgentPool {
             mandate,
             origin_country_id,
         } = registration;
+        let Some(buyer) =
+            Self::buying_club(data, signing.buying_country_id, signing.buying_club_id)
+        else {
+            return false;
+        };
+        let years = terms.as_ref().and_then(|t| t.contract_years).unwrap_or(3);
+        if !buyer
+            .employment
+            .permits(player.registration_age(date), years)
+        {
+            return false;
+        }
         let _scope = SimulationProfiler::stage_scope("Register free agents", 4);
-        if !Self::complete_signing(
-            data,
-            player_idx,
-            signing.buying_country_id,
-            signing.buying_club_id,
-            terms.as_ref(),
-            mandate,
-            date,
-        ) {
+        if !Self::complete_signing(data, player_idx, buyer, terms.as_ref(), mandate, date) {
             return false;
         }
 
@@ -3770,8 +3780,8 @@ impl GlobalFreeAgentPool {
         true
     }
 
-    /// As with a permanent move from a club, the editor grants international
-    /// clearance for this signing. Contract rules still apply at completion.
+    /// As with a permanent move from a club, the editor approves this signing
+    /// regardless of age or international clearance.
     pub fn editor_signing(
         data: &mut SimulatorData,
         transfer: &DeferredTransfer,
@@ -3780,11 +3790,15 @@ impl GlobalFreeAgentPool {
         let Some(player_idx) = data.free_agents.slot_of(transfer.player_id) else {
             return false;
         };
+        let Some(buyer) =
+            Self::buying_club(data, transfer.buying_country_id, transfer.buying_club_id)
+        else {
+            return false;
+        };
         let signed = Self::complete_signing(
             data,
             player_idx,
-            transfer.buying_country_id,
-            transfer.buying_club_id,
+            buyer,
             transfer.personal_terms.as_ref(),
             transfer.mandate,
             date,
@@ -3793,21 +3807,6 @@ impl GlobalFreeAgentPool {
             ApproachPass::cleanup_player_transfer_interest(data, transfer.player_id);
         }
         signed
-    }
-
-    fn signing_rules(
-        data: &SimulatorData,
-        slot: usize,
-        country: u32,
-        terms: Option<&PersonalTermsOffer>,
-        day: NaiveDate,
-    ) -> Option<EmploymentRules> {
-        let rules = EmploymentRules::for_code(&data.country(country)?.code);
-        let player = &data.free_agents[slot];
-        let years = terms.and_then(|t| t.contract_years).unwrap_or(3);
-        rules
-            .permits(player.registration_age(day), years)
-            .then_some(rules)
     }
 
     fn register_free_signing(
@@ -3839,26 +3838,15 @@ impl GlobalFreeAgentPool {
     fn complete_signing(
         data: &mut SimulatorData,
         player_idx: usize,
-        buying_country_id: u32,
-        buying_club_id: u32,
+        snapshot: BuyingClubSnapshot,
         terms: Option<&PersonalTermsOffer>,
         mandate: Option<SigningMandate>,
         date: NaiveDate,
     ) -> bool {
-        // Capture the destination snapshot while we hold the read borrow;
-        // we'll need it after we mutate the pool.
-        let Some(snapshot) =
-            GlobalFreeAgentPool::buying_club(data, buying_country_id, buying_club_id)
-        else {
-            return false;
-        };
-
-        let Some(rules) = Self::signing_rules(data, player_idx, buying_country_id, terms, date)
-        else {
-            return false;
-        };
+        let buying_country_id = snapshot.country_id;
+        let buying_club_id = snapshot.club_id;
         let mut player = data.free_agents.swap_remove(player_idx);
-        player.playing_record.employment = rules;
+        player.playing_record.employment = snapshot.employment;
         let player_id = player.id;
         let origin_country_id = player
             .free_agent_state()

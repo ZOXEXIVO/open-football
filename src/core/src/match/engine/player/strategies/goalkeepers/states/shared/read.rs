@@ -7,7 +7,8 @@
 //! priority order, and a state takes the doors above its own level and does
 //! its own work at it.
 
-use crate::r#match::engine::ball::ball::{BallRoll, LOOSE_CLAIM_DISTANCE};
+use crate::r#match::engine::ball::ball::{Ball, BallRoll, LOOSE_CLAIM_DISTANCE};
+use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::goalkeepers::states::GoalkeeperPunchingState;
 use crate::r#match::goalkeepers::states::shared::{
     KeeperAerialClaim, KeeperBallClaim, KeeperDebug, KeeperDelivery, KeeperFeetDecision,
@@ -15,12 +16,12 @@ use crate::r#match::goalkeepers::states::shared::{
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::events::PlayerEvent;
-use crate::r#match::player::keeper_motion::KeeperMotion;
+use crate::r#match::player::keeper_motion::{KeeperMotion, LowInterception};
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
 use crate::r#match::{
-    ClaimOutcome, MatchPlayerLite, SaveOutcome, StateChangeResult, StateProcessingContext,
-    VectorExtensions,
+    ClaimOutcome, MatchPlayerLite, PlayerSide, SaveOutcome, StateChangeResult,
+    StateProcessingContext, VectorExtensions,
 };
 
 /// The doors of the read, highest priority first.
@@ -130,6 +131,11 @@ impl KeeperRead {
     fn doors(ctx: &StateProcessingContext, doors: impl Iterator<Item = ReadLevel>) -> Reading {
         let here = ctx.player.state;
         for door in doors {
+            if door == ReadLevel::Smother
+                && let Some(change) = Self::low_cover(ctx)
+            {
+                return Reading::Go(change);
+            }
             let Some(next) = Self::door(ctx, door) else {
                 continue;
             };
@@ -140,6 +146,33 @@ impl KeeperRead {
             };
         }
         Reading::Clear
+    }
+
+    /// Can he run straight through this roll without changing stride?
+    /// A plant and turn can take longer than the time left to touch it.
+    fn meets_in_stride(ctx: &StateProcessingContext) -> bool {
+        let ball = &ctx.tick_context.positions.ball;
+        Ball::will_reach(
+            ball.position,
+            ball.velocity - ctx.player.velocity,
+            ball.position,
+            ctx.player.position,
+        )
+    }
+
+    /// A missed pass can still run inside the post. Look one gathering
+    /// radius ahead so he can launch before the ordinary pickup starts.
+    fn low_cover(ctx: &StateProcessingContext) -> Option<StateChangeResult> {
+        if ctx.ball().distance() >= 2. * Self::GATHER_REACH
+            || !Self::his_loose_ball(ctx)
+            || !ctx.ball().handling_verdict().is_legal()
+            || KeeperMotion::goal_line_cover(ctx).is_none()
+            || Self::meets_in_stride(ctx)
+            || KeeperMotion::ground_interception(ctx).1
+        {
+            return None;
+        }
+        LowInterception::loose(ctx)
     }
 
     /// The state a door leads to, if it is open.
@@ -399,7 +432,10 @@ impl KeeperRead {
             return false;
         }
         let (point, reachable) = KeeperMotion::ground_interception(ctx);
-        if !reachable || !KeeperSweepLimit::covers(ctx, point, &prof) {
+        let running_onto_it = chasing
+            && ctx.ball().distance() < 2. * Self::GATHER_REACH
+            && Self::meets_in_stride(ctx);
+        if (!reachable && !running_onto_it) || !KeeperSweepLimit::covers(ctx, point, &prof) {
             return false;
         }
         if incoming {
@@ -436,18 +472,63 @@ impl KeeperRead {
         !covered && KeeperBallClaim::first_to(ctx, point)
     }
 
-    /// A covered carrier close in, or a ball coming at him off the
-    /// opponents' play. His own side's ball never sets him.
+    /// A wide attacker can shoot across the keeper before the ball ever
+    /// travels towards him. Set on the near post before the first touch.
     fn threatened(ctx: &StateProcessingContext) -> bool {
-        if Self::carrier(ctx).is_some_and(|carrier| carrier.distance(ctx) < Self::CLOSE_CARRIER) {
+        let carrier = Self::carrier(ctx);
+        if carrier.is_some_and(|p| p.distance(ctx) < Self::CLOSE_CARRIER) {
+            return true;
+        }
+        let ball = &ctx.tick_context.positions.ball;
+        if ctx.ball().in_own_penalty_area()
+            && (ball.position.y - ctx.ball().direction_to_own_goal().y).abs() > GOAL_WIDTH
+            && (carrier.is_some() || Self::wide_reception(ctx))
+        {
             return true;
         }
         let anticipation = GoalkeeperSkillProfile::from_ctx(ctx).positioning;
         ctx.ball().is_towards_player_with_angle(0.6)
             && ctx.ball().on_own_side()
             && (KeeperDebug::calm_off() || !ctx.team().is_control_ball())
-            && ctx.tick_context.positions.ball.velocity.norm() > 0.5
+            && ball.velocity.norm() > 0.5
             && ctx.ball().distance() < Self::INCOMING * (1.0 + anticipation * 0.5)
+    }
+
+    /// A roll towards the byline matters only if an opponent can get
+    /// there first and still play it in the box. The chase already prices
+    /// both sides along the path, including a pass awaiting its receiver.
+    fn wide_reception(ctx: &StateProcessingContext) -> bool {
+        let Some(side) = ctx.player.side else {
+            return false;
+        };
+        let tick = ctx.tick_context;
+        let ball = &tick.positions.ball;
+        if ctx.team().is_control_ball()
+            || tick.ball.controlled_by.is_some()
+            || tick.ball.cached_shot_target.is_some()
+            || tick.ball.restart_taker.is_some()
+            || tick.ball.kickoff_taker.is_some()
+            || ball.position.z > Self::GROUND_BALL
+            || ball.velocity.x * side.forward_dir_x() >= -BallRoll::STOPPED
+        {
+            return false;
+        }
+        let Some(runner) = tick.chase.best(side.opposite()) else {
+            return false;
+        };
+        if tick
+            .chase
+            .best(side)
+            .is_some_and(|back| back.cost <= runner.cost)
+        {
+            return false;
+        }
+        let speed = ball.velocity.xy().norm();
+        let touch =
+            ball.position + ball.velocity * (BallRoll::distance(speed, runner.cost) / speed);
+        ctx.context
+            .penalty_area(side == PlayerSide::Left)
+            .contains(&touch)
     }
 
     /// Far enough off his spot that he runs back rather than adjusts: 12.5

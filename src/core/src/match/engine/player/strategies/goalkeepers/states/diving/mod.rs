@@ -153,18 +153,18 @@ impl GoalkeeperDivingState {
         if let Some(m) = ctx.player.keeper_motion
             && let Some(a) = m.action.filter(|a| a.kind == KeeperActionKind::Smother)
         {
+            // A lateral roll can cross the outstretched gloves without
+            // heading towards his body. Test the actual dive axis.
             let gap = ctx.tick_context.positions.ball.position - ctx.player.position;
             if LowInterception::hand_stretch(gap, a.axis, a.extension(m.now), ctx.player.height)
                 > 1.
             {
                 return false;
             }
-        }
-        let ball_distance = ctx.ball().distance();
-        // Must be flying toward the GK or very close.
-        if ball_distance > 5.0 && !ctx.ball().is_towards_player_with_angle(0.6) {
+        } else if ctx.ball().distance() > 5.0 && !ctx.ball().is_towards_player_with_angle(0.6) {
             return false;
         }
+        let ball_distance = ctx.ball().distance();
 
         let prof = GoalkeeperSkillProfile::from_ctx(ctx);
 

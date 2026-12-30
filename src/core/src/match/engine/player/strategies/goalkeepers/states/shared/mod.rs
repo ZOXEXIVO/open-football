@@ -1,5 +1,4 @@
 use crate::club::player::skills::GoalkeeperSpeedContext;
-use crate::r#match::MatchContext;
 use crate::r#match::engine::ball::ball::contest::save::SaveModel;
 use crate::r#match::engine::ball::ball::{
     AerialReach, BallRoll, DeadBall, GRAVITY_PER_TICK, MAX_OWNER_TRACK_DISTANCE, ShotTarget,
@@ -20,8 +19,8 @@ use crate::r#match::player::strategies::players::ops::goalkeeper_skill::Goalkeep
 use crate::r#match::player::strategies::players::ops::skill_composites as sc;
 use crate::r#match::shared_states::TackleEngagement;
 use crate::r#match::{
-    ClaimIntent, GameTickContext, MatchPlayer, MatchPlayerLite, PlayerSide, StateChangeResult,
-    StateProcessingContext,
+    Ball, ClaimIntent, GameTickContext, MatchContext, MatchPlayer, MatchPlayerLite, PlayerSide,
+    StateChangeResult, StateProcessingContext,
 };
 #[cfg(feature = "match-logs")]
 use crate::mid_run_diag::KeeperCommitDiag;
@@ -1332,6 +1331,23 @@ impl KeeperFeetDecision {
     const PRESS_RANGE: f32 = 40.0;
     /// How wide he looks for bodies committing into his area.
     const CROWD_RANGE: f32 = 130.0;
+
+    /// A controlled touch can still roll across his stance. If it will
+    /// reach a planted boot, let it come without starting a dribble.
+    pub(crate) fn needs_step(ctx: &StateProcessingContext) -> bool {
+        let ball = &ctx.tick_context.ball;
+        let roll = &ctx.tick_context.positions.ball;
+        ball.controlled_by == Some(ctx.player.id)
+            && !ball.held_in_hands
+            && roll.position.z <= Ball::DECK
+            && !Ball::travel_passes(
+                roll.position,
+                ball.carry_velocity,
+                roll.landing_position,
+                ctx.player.position,
+                Ball::AT_FEET,
+            )
+    }
 
     /// The decision, for a ball this keeper already owns on the floor.
     pub fn choose(ctx: &StateProcessingContext) -> FeetChoice {

@@ -920,9 +920,8 @@ impl TransferExecutor {
         success
     }
 
-    /// Confirming a permanent move in the editor grants international
-    /// clearance for this registration only. The destination's contract
-    /// rules and any existing pre-contract still apply.
+    /// The editor approves this registration regardless of age or international
+    /// clearance. Later negotiations still use the destination's employment rules.
     pub fn editor_transfer(
         data: &mut SimulatorData,
         transfer: &DeferredTransfer,
@@ -931,12 +930,9 @@ impl TransferExecutor {
         let Some(player) = data.player(transfer.player_id) else {
             return false;
         };
-        let Some(country) = data.country(transfer.buying_country_id) else {
-            return false;
-        };
         if transfer.is_loan
             || player.pending_pre_contract().is_some()
-            || !Self::valid_contract(player, transfer, country, date)
+            || data.country(transfer.buying_country_id).is_none()
         {
             return false;
         }

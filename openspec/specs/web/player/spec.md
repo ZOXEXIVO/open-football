@@ -714,7 +714,9 @@ an active loan, view/edit contract terms, execute a manual transfer, and execute
 
 A manual transfer SHALL state the move as a fact and complete it through the same signing path the simulation's own
 transfers use. It SHALL NOT be refused for the transfer window, the buying club's budget or squad room, or the route
-between the two countries. An editor's move is a decision already taken, not a request for one.
+between the two countries. Manual transfers, free-agent signings and loans SHALL bypass international clearance
+and minimum signing age checks for that move alone. Subsequent simulated moves and contract negotiations SHALL
+apply ordinary eligibility rules.
 
 Only the club that owns a player can sell the player. A manual transfer SHALL therefore be refused for:
 
@@ -723,8 +725,8 @@ Only the club that owns a player can sell the player. A manual transfer SHALL th
 
 Neither refusal changes anything.
 
-A manual loan SHALL require an existing parent agreement covering the entire spell, no pending pre-contract or
-future purchase, and clearance to register at the destination. The loan SHALL leave the parent agreement unchanged.
+A manual loan SHALL require an existing parent agreement covering the entire spell and no pending pre-contract
+or future purchase. The loan SHALL leave the parent agreement unchanged.
 
 #### Scenario: Manual release to free agency
 - **WHEN** an editor triggers the release action for a rostered player
@@ -774,8 +776,17 @@ future purchase, and clearance to register at the destination. The loan SHALL le
 - **THEN** the editor receives HTTP 400 and the contract, both rosters, finances, registration and history stay unchanged
 - **AND** a separately agreed renewal covering May allows the editor to submit the same loan again
 
-#### Scenario: A loan conflicts with an agreed move or lacks clearance
-- **WHEN** the player has a pending pre-contract or future purchase, or lacks the required registration clearance
+#### Scenario: An editor lends a minor abroad after a permanent transfer
+- **WHEN** an editor transfers a 16-year-old to a foreign club and immediately loans him to a club in another country without separate clearance
+- **THEN** both moves succeed and the loan names the new owner and borrower
+- **AND** neither move adds a reusable registration approval
+
+#### Scenario: An editor signs a player below the destination's minimum age
+- **WHEN** an editor signs a 16-year-old from another club or from the free-agent pool in a country with a minimum signing age of 17
+- **THEN** the club registers the player and the minimum age still applies to subsequent negotiations
+
+#### Scenario: A loan conflicts with an agreed move
+- **WHEN** the player has a pending pre-contract or future purchase
 - **THEN** the editor receives HTTP 400 before the player moves or a loan is recorded
 
 #### Scenario: A two-season loan crosses a different calendar

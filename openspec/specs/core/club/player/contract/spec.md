@@ -16,6 +16,8 @@ A player's contract SHALL be composed of salary, term, bonuses (signing, loyalty
 
 The applicable association and season SHALL determine the minimum signing age, eligible agreement type and maximum term on the signing date. Proposals, renewals, transfers and the exercise of agreed options SHALL observe the same limits. A future start date SHALL NOT justify an impermissible term today. An invalid proposal SHALL require new agreement before it can replace existing commitments.
 
+An editor may complete a manual transfer or free-agent signing below the minimum signing age. The destination's employment rules SHALL still govern subsequent contract negotiations.
+
 #### Scenario: A 17-year-old signs under a three-year limit
 - **WHEN** a player eligible for professional terms at 17 receives a five-year development offer under the English under-18 rules
 - **THEN** he cannot sign that offer even if he will be 18 on arrival

@@ -607,6 +607,58 @@ fn a_back_pass_does_not_set_him() {
 }
 
 #[test]
+fn keeper_sets_for_a_wide_first_touch_and_stays_set_for_the_carrier() {
+    let (mut field, context, keeper) = scene((814.0, GOAL_Y));
+    let runner = outfielders(&field, PlayerSide::Left)[0];
+    put(&mut field, runner, 760.0, GOAL_Y - 97.0);
+    field.ball.current_tick_cached = context.current_tick();
+    field.ball.position = Vector3::new(770.0, GOAL_Y - 110.0, 0.0);
+    field.ball.velocity = Vector3::new(0.28, -0.20, 0.0);
+    for controlled in [false, true] {
+        if controlled {
+            put(&mut field, runner, 769.0, GOAL_Y - 109.0);
+            field.ball.current_owner = Some(runner);
+            field.ball.controlled_by = Some(runner);
+            field.ball.velocity = Vector3::zeros();
+        }
+        for state in READERS {
+            assert_eq!(
+                destination(&mut field, &context, keeper, state),
+                GoalkeeperState::PreparingForSave,
+                "from {state:?}, controlled={controlled}"
+            );
+        }
+    }
+}
+
+#[test]
+fn keeper_leaves_a_safe_wide_ball_to_his_defence() {
+    let (mut field, context, keeper) = scene((814.0, GOAL_Y));
+    let runner = outfielders(&field, PlayerSide::Left)[0];
+    let back = outfielders(&field, PlayerSide::Right)[0];
+    put(&mut field, runner, 760.0, GOAL_Y - 97.0);
+    field.ball.current_tick_cached = context.current_tick();
+    field.ball.position = Vector3::new(770.0, GOAL_Y - 110.0, 0.0);
+    field.ball.velocity = Vector3::new(0.28, -0.20, 0.0);
+    let sets = |field: &mut MatchField| {
+        destination(field, &context, keeper, GoalkeeperState::Standing)
+            == GoalkeeperState::PreparingForSave
+    };
+    // The attacker is closer now, but the defender is in the path.
+    put(&mut field, back, 786.0, GOAL_Y - 121.0);
+    assert!(!sets(&mut field));
+    put(&mut field, back, 700.0, GOAL_Y - 80.0);
+    assert!(sets(&mut field));
+    field.ball.pass_target_player_id = Some(back);
+    assert!(!sets(&mut field), "his own side's pass");
+    field.ball.pass_target_player_id = None;
+    field.ball.velocity.x = -0.28;
+    assert!(!sets(&mut field), "rolling away from goal");
+    field.ball.velocity = Vector3::new(0.9, -1.7, 0.0);
+    assert!(!sets(&mut field), "overhit beyond the runner");
+}
+
+#[test]
 fn a_ball_at_his_feet_is_one_decision_from_every_state() {
     let (mut field, context, keeper) = scene((818.0, GOAL_Y));
     let presser = outfielders(&field, PlayerSide::Left)[0];

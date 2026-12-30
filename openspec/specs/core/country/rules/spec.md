@@ -50,6 +50,8 @@ At each permitted submission the club SHALL choose a lawful squad from observabl
 
 Every recruiting route SHALL identify changes of registration association, including signings of unattached players, loans and each leg of a loan-back. Before committing to an immediate move and again before completing it, the clubs SHALL check the player's age at registration, the applicable rule and the status of any required approval. A restricted under-18 move SHALL require an evidenced exception and the applicable authority's clearance. A permitted conditional future agreement SHALL confer no early registration or playing rights. A failed or pending clearance SHALL leave the current spell and transfer settlement intact.
 
+An editor's manual transfer, free-agent signing or loan SHALL grant clearance for that registration only. The system SHALL record the new registration without adding an approval for later moves.
+
 #### Scenario: A cross-border loan at 17
 - **WHEN** a 17-year-old registered in Norway is proposed for a loan to Russia without an approved exception
 - **THEN** the move cannot take effect even if the player holds a Russian passport or the clubs agree a permanent move with a loan back

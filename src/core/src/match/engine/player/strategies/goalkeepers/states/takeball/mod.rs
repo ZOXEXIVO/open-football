@@ -61,7 +61,10 @@ impl StateProcessingHandler for GoalkeeperTakeBallState {
         }
         if ctx.tick_context.ball.restart_taker != Some(ctx.player.id)
             && ctx.tick_context.ball.pass_target != Some(ctx.player.id)
+            // He may have no time to plant at the predicted meeting
+            // point and still be running across to block the goal line.
             && !KeeperRead::can_sweep(ctx)
+            && KeeperMotion::goal_line_cover(ctx).is_none()
         {
             Self::note_exit(ctx, 3);
             return KeeperRead::from(ctx, ReadLevel::Threat).go();

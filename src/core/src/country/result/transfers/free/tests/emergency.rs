@@ -2642,81 +2642,85 @@ fn unmarked_depth_cover_request_keeps_legacy_instant_signing() {
 
 #[test]
 fn pool_executor_writes_single_history_row_on_success() {
-    let date = EmergencyFillFixtures::d(2026, 6, 10);
-    let mut pool_player = EmergencyFillFixtures::player(9400, PlayerPositionType::MidfielderCenter);
-    let yesterday = date.pred_opt().unwrap();
-    pool_player.birth_date = EmergencyFillFixtures::d(2008, 6, 10);
-    pool_player.record_registration(101, 2, EmergencyFillFixtures::d(2025, 8, 1));
-    pool_player.playing_record.close(yesterday);
-    pool_player.ensure_free_agent_state(yesterday, 4000);
-    let main = EmergencyFillFixtures::team(10, "FC", "fc", Vec::new());
-    let club = EmergencyFillFixtures::club(100, "FC", main);
-    let country = EmergencyFillFixtures::country(vec![club]);
-    let continent = Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
-    let mut data = SimulatorData::new(
-        date.and_hms_opt(12, 0, 0).unwrap(),
-        vec![continent],
-        GlobalCompetitions::new(Vec::new()),
-    );
-    data.free_agents.push(pool_player);
+    // A domestic signing must wait for the English minimum age of 17.
+    // An international signing without clearance must wait until 18.
+    for (origin, birth_year) in [(1, 2009), (2, 2008)] {
+        EmergencyFillFixtures::check_signing_on_birthday(origin, birth_year);
+    }
+}
 
-    let signing = GlobalFreeAgentSigning {
-        agreed_terms: None,
-        negotiation_id: None,
-        player_id: 9400,
-        player_name: "Pool P9400".to_string(),
-        buying_country_id: 1,
-        buying_club_id: 100,
-        reason: TransferReason::key(TransferNeedReason::DepthCover.as_signing_reason_key()),
-        terms: None,
-    };
-    // A market signing still needs clearance from his previous association
-    // until his eighteenth birthday, even after release.
-    assert!(!GlobalFreeAgentPool::execute_signing(
-        &mut data,
-        &signing,
-        yesterday,
-        &[]
-    ));
-    assert!(data.free_agents.find(9400).is_some());
-    assert!(
-        data.country(1)
-            .unwrap()
+impl EmergencyFillFixtures {
+    fn check_signing_on_birthday(origin: u32, birth_year: i32) {
+        let date = Self::d(2026, 6, 10);
+        let mut pool_player = Self::player(9400, PlayerPositionType::MidfielderCenter);
+        let yesterday = date.pred_opt().unwrap();
+        pool_player.birth_date = Self::d(birth_year, 6, 10);
+        pool_player.record_registration(101, origin, Self::d(2025, 8, 1));
+        pool_player.playing_record.close(yesterday);
+        pool_player.ensure_free_agent_state(yesterday, 4000);
+        let main = Self::team(10, "FC", "fc", Vec::new());
+        let club = Self::club(100, "FC", main);
+        let country = Self::country(vec![club]);
+        let continent = Continent::new(1, "Europe".to_string(), vec![country], Vec::new());
+        let mut data = SimulatorData::new(
+            date.and_hms_opt(12, 0, 0).unwrap(),
+            vec![continent],
+            GlobalCompetitions::new(Vec::new()),
+        );
+        data.free_agents.push(pool_player);
+
+        let signing = GlobalFreeAgentSigning {
+            agreed_terms: None,
+            negotiation_id: None,
+            player_id: 9400,
+            player_name: "Pool P9400".to_string(),
+            buying_country_id: 1,
+            buying_club_id: 100,
+            reason: TransferReason::key(TransferNeedReason::DepthCover.as_signing_reason_key()),
+            terms: None,
+        };
+        assert!(!GlobalFreeAgentPool::execute_signing(
+            &mut data,
+            &signing,
+            yesterday,
+            &[]
+        ));
+        assert!(data.free_agents.find(9400).is_some());
+        assert!(
+            data.country(1)
+                .unwrap()
+                .transfer_market
+                .transfer_history
+                .is_empty()
+        );
+        assert!(GlobalFreeAgentPool::execute_signing(
+            &mut data,
+            &signing,
+            date,
+            &[]
+        ));
+        assert!(data.free_agents.is_empty(), "player leaves the pool");
+        let country = data.country(1).unwrap();
+        let rows: Vec<_> = country
             .transfer_market
             .transfer_history
-            .is_empty()
-    );
-    assert!(GlobalFreeAgentPool::execute_signing(
-        &mut data,
-        &signing,
-        date,
-        &[]
-    ));
-    assert!(data.free_agents.is_empty(), "player leaves the pool");
-    let country = data.country(1).unwrap();
-    let rows: Vec<_> = country
-        .transfer_market
-        .transfer_history
-        .iter()
-        .filter(|t| t.player_id == 9400)
-        .collect();
-    assert_eq!(
-        rows.len(),
-        1,
-        "the executor is the single writer of the history row"
-    );
-    assert_eq!(
-        rows[0].reason.key,
-        TransferNeedReason::DepthCover.as_signing_reason_key()
-    );
-    assert!(
-        country.clubs[0]
-            .teams
-            .teams
             .iter()
-            .any(|t| t.players.players.iter().any(|p| p.id == 9400)),
-        "player must land on the buying club's roster"
-    );
+            .filter(|t| t.player_id == 9400)
+            .collect();
+        assert_eq!(
+            rows.len(),
+            1,
+            "the executor is the single writer of the history row"
+        );
+        assert_eq!(
+            rows[0].reason.key,
+            TransferNeedReason::DepthCover.as_signing_reason_key()
+        );
+        assert!(
+            country.clubs[0].teams.contains_player(9400),
+            "player must land on the buying club's roster"
+        );
+    }
 }
 
 #[test]

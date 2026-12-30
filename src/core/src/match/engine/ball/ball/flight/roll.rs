@@ -1,4 +1,6 @@
+use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::{Ball, GROUND_FRICTION};
+use nalgebra::Vector3;
 
 /// How far a ball rolling on the ground will still travel.
 ///
@@ -38,6 +40,25 @@ impl BallRoll {
     #[inline]
     pub fn range(speed: f32) -> f32 {
         ((speed - Self::STOPPED) * Self::KEPT / (1.0 - Self::KEPT)).max(0.0)
+    }
+
+    /// Where a ground roll crosses between the posts, and the distance
+    /// along its path. A roll that will stop short poses no such threat.
+    pub(crate) fn goal_crossing(
+        at: Vector3<f32>,
+        velocity: Vector3<f32>,
+        goal: Vector3<f32>,
+    ) -> Option<(f32, f32)> {
+        let depth = at.x - goal.x;
+        if depth * velocity.x >= 0. {
+            return None;
+        }
+        let along = -depth / velocity.x;
+        let y = at.y + along * velocity.y;
+        let speed = velocity.xy().norm();
+        let distance = speed * along;
+        (GoalFrame::holds(y - goal.y, 0.) && distance <= Self::range(speed))
+            .then_some((y, distance))
     }
 
     /// The speed that leaves a ball at rest `distance` units on: the
