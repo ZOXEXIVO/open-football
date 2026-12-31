@@ -10472,7 +10472,7 @@ html.match-scroll-locked body {
 }
 
 /* Keep the version and country prompt together when the controls need a second row. */
-@media (max-width: 479.98px) {
+@media (max-width: 679.98px) {
     .fm-header:has(> .fm-home-logo) {
         flex-wrap: wrap;
     }
@@ -10491,8 +10491,11 @@ html.match-scroll-locked body {
     .fm-home-logo ~ .fm-header-actions .fm-date {
         flex: 1;
         flex-direction: row;
-        gap: 6px;
+        flex-wrap: wrap;
+        align-content: center;
+        column-gap: 6px;
         justify-content: flex-end;
+        white-space: nowrap;
     }
 }
 
@@ -10658,6 +10661,10 @@ html.match-scroll-locked body {
     .fm-ai-icon-robot,
     .fm-ai-icon-about {
         display: none;
+    }
+
+    .fm-home-logo ~ .fm-header-actions .fm-ai-icon {
+        display: flex;
     }
 }
 
