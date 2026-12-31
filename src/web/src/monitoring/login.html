@@ -1,0 +1,32 @@
+<main class="access">
+    <div class="pitch" aria-hidden="true">
+        <svg viewBox="0 0 360 480" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <g stroke="currentColor" stroke-width="1.6" opacity=".6">
+                <path d="M22 18H338V462H22ZM22 240H338M85 18V89H275V18M85 462V391H275V462M137 18V46H223V18M137 462V434H223V462"/>
+                <circle cx="180" cy="240" r="44"/><circle cx="180" cy="240" r="2"/>
+                <path d="M148 89Q180 123 212 89M148 391Q180 357 212 391M22 31Q35 31 35 18M22 449Q35 449 35 462M338 31Q325 31 325 18M338 449Q325 449 325 462"/>
+            </g>
+            <g stroke="currentColor" stroke-linecap="round">
+                <path stroke-width="2" stroke-dasharray="4 7" d="M180 420 125 348 86 244 180 189 262 250 286 124 180 71"/>
+                <path d="m192 67-12 4 4 12" stroke-width="2"/>
+                <path d="M53 324h1m71 24h1m109 0h1m50-24h1M86 244h1m93-55h1m81 61h1M74 124h1m211 0h1M180 420h1" stroke-width="14"/>
+                <circle cx="180" cy="71" r="22" opacity=".45"/><circle cx="180" cy="71" r="12" fill="currentColor"/>
+            </g>
+        </svg>
+    </div>
+    <section class="signin">
+        <div class="eyebrow"><i class="fa-solid fa-shield-halved" aria-hidden="true"></i>{{ i18n.t("mon_title") }}</div>
+        <h1>{{ i18n.t("mon_login") }}</h1>
+        <p>{{ i18n.t("mon_login_hint") }}</p>
+        {% if !message.is_empty() %}<p role="alert">{{ i18n.t(message) }}</p>{% endif %}
+        <form method="post" action="/monitoring/login?{{ view.query() }}">
+            <label>{{ i18n.t("mon_user") }}
+                <input name="username" autocomplete="username" required autofocus maxlength="256" autocapitalize="none" spellcheck="false">
+            </label>
+            <label>{{ i18n.t("mon_password") }}
+                <input name="password" type="password" autocomplete="current-password" maxlength="1024" required>
+            </label>
+            <button class="primary">{{ i18n.t("mon_login") }} <i class="fa-solid fa-arrow-right" aria-hidden="true"></i></button>
+        </form>
+    </section>
+</main>

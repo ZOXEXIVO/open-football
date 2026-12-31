@@ -18,6 +18,7 @@ mod game;
 pub mod i18n;
 mod leagues;
 mod r#match;
+mod monitoring;
 mod national_competitions;
 mod player;
 mod playoffs;
@@ -47,6 +48,7 @@ pub use worker::{
 };
 pub use world::World;
 
+use crate::monitoring::Monitoring;
 use crate::routes::ServerRoutes;
 use axum::response::IntoResponse;
 use database::DatabaseEntity;
@@ -67,7 +69,9 @@ impl FootballSimulatorServer {
     }
 
     pub async fn run(&self) {
-        let app = ServerRoutes::create()
+        let monitoring = Monitoring::new(Arc::clone(&self.data.i18n));
+        let app = monitoring
+            .attach(ServerRoutes::create().with_state(self.data.clone()))
             .layer(
                 ServiceBuilder::new()
                     // Catch panics in handlers and convert them to 500 errors
@@ -78,8 +82,7 @@ impl FootballSimulatorServer {
                         )
                             .into_response()
                     })),
-            )
-            .with_state(self.data.clone());
+            );
 
         let addr = SocketAddr::from(([0, 0, 0, 0], 18000));
 
@@ -93,10 +96,13 @@ impl FootballSimulatorServer {
 
         info!("listen at: http://localhost:18000");
 
-        if let Err(e) = axum::serve(listener, app).await {
+        let cleanup = monitoring.cleanup();
+        let service = app.into_make_service_with_connect_info::<SocketAddr>();
+        if let Err(e) = axum::serve(listener, service).await {
             error!("Server error: {}", e);
             error!("Server stopped unexpectedly, but not crashing the process");
         }
+        cleanup.abort();
     }
 }
 

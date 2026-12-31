@@ -1,0 +1,90 @@
+{% let blocked = view.blocked() %}
+{% let query = view.query() %}
+{% let label = view.label() %}
+{% let action = view.action() %}
+<main class="panel">
+    <section class="summary">
+        <div>
+            <h1>{{ i18n.t("mon_title") }}</h1>
+            <p>{{ i18n.t("mon_hint") }}</p>
+        </div>
+        <dl>
+            <div><dt>{{ i18n.t("mon_hits") }}</dt><dd>{{ clients.hits }}</dd></div>
+            <div><dt>{{ i18n.t("mon_active") }}</dt><dd>{{ clients.active }}</dd></div>
+            <div><dt>{{ i18n.t("mon_blocked") }}</dt><dd>{{ clients.blocked }}</dd></div>
+        </dl>
+    </section>
+    <section class="workspace">
+        <nav class="tabs">
+            <a href="{{ view.section("active") }}"{% if !blocked %} aria-current="page"{% endif %}>
+                <i class="fa-solid fa-users" aria-hidden="true"></i>{{ i18n.t("mon_active") }}
+            </a>
+            <a href="{{ view.section("blocked") }}"{% if blocked %} aria-current="page"{% endif %}>
+                <i class="fa-solid fa-ban" aria-hidden="true"></i>{{ i18n.t("mon_blocked") }}
+            </a>
+            <a class="refresh" href="{{ view.url() }}" title="{{ i18n.t("mon_refresh") }}" aria-label="{{ i18n.t("mon_refresh") }}"><i class="fa-solid fa-rotate" aria-hidden="true"></i></a>
+        </nav>
+        <div class="tools">
+            <form method="get" action="/monitoring" class="search">
+                <input type="hidden" name="lang" value="{{ view.lang }}">
+                <input type="hidden" name="tab" value="{{ view.tab }}">
+                <input type="search" name="q" value="{{ view.q }}" maxlength="128" placeholder="{{ i18n.t("mon_find") }}" aria-label="{{ i18n.t("mon_find") }}">
+                <button aria-label="{{ i18n.t("search") }}" title="{{ i18n.t("search") }}"><i class="fa-solid fa-magnifying-glass" aria-hidden="true"></i></button>
+                {% if !view.q.is_empty() %}
+                <a class="clear" href="{{ view.section(view.tab) }}" aria-label="{{ i18n.t("mon_clear") }}" title="{{ i18n.t("mon_clear") }}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></a>
+                {% endif %}
+            </form>
+            <form method="post" action="/monitoring/{{ action }}?{{ query }}" class="manual">
+                <input type="hidden" name="csrf" value="{{ csrf }}">
+                <input name="ip" required maxlength="45" placeholder="IPv4 / IPv6" aria-label="{{ i18n.t("mon_ip") }}" spellcheck="false" autocomplete="off">
+                <button class="primary">{{ i18n.t(label) }}</button>
+            </form>
+        </div>
+        {% if !message.is_empty() %}<p role="alert">{{ i18n.t(message) }}</p>{% endif %}
+        {% if clients.rows.is_empty() %}
+        <div class="empty">
+            <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
+            {% if !view.q.is_empty() %}{{ i18n.t("mon_no_match") }}
+            {% else if blocked %}{{ i18n.t("mon_no_blocks") }}
+            {% else %}{{ i18n.t("mon_no_traffic") }}{% endif %}
+        </div>
+        {% else %}
+        <table>
+            <thead>
+                <tr>
+                    <th scope="col">{{ i18n.t("mon_ip") }}</th>
+                    <th scope="col">{{ i18n.t("mon_hits") }} ↓</th>
+                    <th scope="col">{{ i18n.t("mon_seen") }} · UTC</th>
+                    <th scope="col">User-Agent</th>
+                    <th scope="col">{{ i18n.t("mon_action") }}</th>
+                </tr>
+            </thead>
+            <tbody>
+            {% for client in clients.rows %}
+            <tr>
+                <th scope="row" dir="ltr">{{ client.ip }}</th>
+                <td data-label="{{ i18n.t("mon_hits") }}">{{ client.hits }}</td>
+                <td data-label="{{ i18n.t("mon_seen") }} · UTC">{{ client.last_seen() }}</td>
+                <td dir="auto" class="agent">{% if client.agent.is_empty() %}—{% else %}{{ client.agent }}{% endif %}</td>
+                <td class="action">
+                    <form method="post" action="/monitoring/{{ action }}?{{ query }}">
+                        <input type="hidden" name="csrf" value="{{ csrf }}">
+                        <input type="hidden" name="ip" value="{{ client.ip }}">
+                        <button class="{{ action }}" aria-label="{{ i18n.t(label) }} {{ client.ip }}">{{ i18n.t(label) }}</button>
+                    </form>
+                </td>
+            </tr>
+            {% endfor %}
+            </tbody>
+        </table>
+        {% endif %}
+        <footer>
+            <span>{{ i18n.t("mon_clients") }} · {{ clients.matched }}</span>
+            <div class="pager">
+                {% if clients.number > 1 %}<a href="{{ view.previous() }}" aria-label="{{ i18n.t("mon_previous") }}"><i class="fa-solid fa-chevron-left" aria-hidden="true"></i></a>{% endif %}
+                {{ clients.number }} / {{ clients.pages }}
+                {% if clients.number < clients.pages %}<a href="{{ view.next() }}" aria-label="{{ i18n.t("mon_next") }}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
+            </div>
+        </footer>
+    </section>
+</main>

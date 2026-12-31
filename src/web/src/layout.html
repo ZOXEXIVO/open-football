@@ -190,80 +190,60 @@
         }
     }
 
-    let _pollTimer = null;
     let _requestInFlight = false;
 
-    function setProcessing(active) {
-        const btn = document.getElementById('process-btn');
-        if (!btn) return;
-        if (active) {
-            btn.classList.add('fm-processing');
-            if (!_pollTimer) {
-                _pollTimer = setInterval(pollProcessing, 1000);
-            }
-        } else {
-            btn.classList.remove('fm-processing');
-            if (_pollTimer) {
-                clearInterval(_pollTimer);
-                _pollTimer = null;
-            }
+    async function processingStatus() {
+        try {
+            const res = await fetch('/api/game/processing');
+            if (res.ok) return (await res.json()).processing;
+        } catch {
+            // A failed check leaves the simulation status unknown.
+        }
+        return null;
+    }
+
+    async function pollProcessing() {
+        // Start fresh for each run and wait for each response before scheduling the next check.
+        const delaysMs = [1000, 3000, 5000, 10000, 30000];
+        let step = 0;
+        while (true) {
+            await new Promise(resolve => setTimeout(resolve, delaysMs[step]));
+            if ((await processingStatus()) === false) return;
+            step = Math.min(step + 1, delaysMs.length - 1);
         }
     }
 
-    // Core process runner — shared by Process button click and holiday
-    async function runProcess(days) {
+    async function runProcess({days, resume = false} = {}) {
         if (_requestInFlight) return;
         const btn = document.getElementById('process-btn');
         if (!btn || btn.classList.contains('fm-processing')) return;
         _requestInFlight = true;
-        const url = days ? '/api/game/process?days=' + days : '/api/game/process';
         btn.classList.add('fm-processing');
         try {
-            const res = await fetch(url, {method: 'POST'});
-            if (res.status === 504) {
-                setProcessing(true);
-                return;
+            if (resume) {
+                await pollProcessing();
+            } else {
+                const url = days ? '/api/game/process?days=' + days : '/api/game/process';
+                const res = await fetch(url, {method: 'POST'}).catch(() => null);
+                if (!res || res.status === 504) await pollProcessing();
             }
-        } catch (e) {
-            setProcessing(true);
-            return;
         } finally {
             _requestInFlight = false;
+            btn.classList.remove('fm-processing');
         }
-        btn.classList.remove('fm-processing');
         await refreshContent();
     }
 
-    // Click Process → show spinner → single request → handle result
-    async function startProcess() {
-        await runProcess(null);
+    function startProcess() {
+        return runProcess();
     }
 
-    // Called from holiday dialog
-    window.startHoliday = function(days) { runProcess(days); };
+    window.startHoliday = function(days) { return runProcess({days}); };
 
-    // Flow 2: Page load → check if already processing → poll 1s until done
-    async function pollProcessing() {
-        try {
-            const res = await fetch('/api/game/processing');
-            const data = await res.json();
-            if (!data.processing) {
-                setProcessing(false);
-                await refreshContent();
-            }
-        } catch (e) {
-        }
-    }
-
-    fetch('/api/game/processing')
-        .then(function (res) {
-            return res.json();
-        })
-        .then(function (data) {
-            if (data.processing) setProcessing(true);
-        })
-        .catch(function () {
-        });
+    // On page load, watch an existing simulation without starting another one.
+    processingStatus().then(processing => {
+        if (processing === true) runProcess({resume: true});
+    });
 </script>
 <script src="/static/js/fm-dialog.js?v=2"></script>
 <script src="/static/js/watchlist.js?v=1"></script>

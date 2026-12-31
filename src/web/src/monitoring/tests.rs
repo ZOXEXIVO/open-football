@@ -1,0 +1,353 @@
+use super::Monitoring;
+use super::auth::Auth;
+use super::client::Client;
+use super::traffic::Traffic;
+use crate::I18nManager;
+use crate::i18n::SUPPORTED_LANG_CODES;
+use crate::player::get::tests::ProfileFixture;
+use crate::routes::ServerRoutes;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::extract::ConnectInfo;
+use axum::http::{Method, Request, StatusCode, header};
+use axum::response::{Html, Response};
+use axum::routing::get;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use tokio::runtime::Builder;
+use tower::ServiceExt;
+
+const PEER: &str = "10.42.0.1:8080";
+const ADDRESS: &str = "198.51.100.40";
+const LOGIN: &str = "username=operator&password=test";
+
+#[test]
+fn production_router_preserves_admin_status_codes_and_localization() {
+    Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let data = ProfileFixture::state(ProfileFixture::world(false));
+            let (monitor, _) = fixture();
+            let app = monitor.attach(ServerRoutes::create().with_state(data));
+            let mut localized = request("/monitoring", None, "");
+            localized
+                .headers_mut()
+                .insert(header::ACCEPT_LANGUAGE, "ru-RU, en;q=0.5".parse().unwrap());
+            let body = html(app.clone().oneshot(localized).await.unwrap()).await;
+            assert!(body.contains("lang=\"ru\""));
+            let failed = send(&app, "/monitoring/login", Some("username=x&password=x"), "").await;
+            assert_eq!(failed.status(), StatusCode::UNAUTHORIZED);
+            let response = send(&app, "/de/monitoring", None, "").await;
+            assert!(
+                response.headers()[header::LOCATION]
+                    .to_str()
+                    .unwrap()
+                    .contains("lang=de")
+            );
+            assert_eq!(
+                send(&app, "/en/about", None, "").await.status(),
+                StatusCode::OK
+            );
+            assert_eq!(monitor.traffic.page(false, "", 1).hits, 1);
+            let (cookie, csrf) = login(&app).await;
+            let form = format!("csrf={csrf}&ip={ADDRESS}");
+            send(&app, "/monitoring/block", Some(&form), &cookie).await;
+            assert_eq!(
+                send(&app, "/en/about", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+        });
+}
+
+fn fixture() -> (Arc<Monitoring>, Router) {
+    fixture_with_gateway(Some(PEER.parse::<SocketAddr>().unwrap().ip()))
+}
+
+fn fixture_with_gateway(docker_gateway: Option<IpAddr>) -> (Arc<Monitoring>, Router) {
+    let monitoring = Arc::new(Monitoring {
+        auth: Auth::new("operator", "test"),
+        docker_gateway,
+        i18n: Arc::new(I18nManager::new()),
+        traffic: Traffic::default(),
+    });
+    let public = Router::new()
+        .route("/en", get(|| async { Html("home") }))
+        .route("/raw", get(|| async { "hello" }))
+        .route("/api/game/processing", get(|| async { Html("excluded") }))
+        .route("/static/example", get(|| async { Html("excluded") }))
+        .route(
+            "/missing",
+            get(|| async { (StatusCode::NOT_FOUND, Html("missing")) }),
+        );
+    let app = monitoring.attach(public);
+    (monitoring, app)
+}
+
+#[test]
+fn local_nginx_can_forward_but_a_direct_lan_client_cannot() {
+    let mut req = request("/monitoring", None, "");
+    let gateway = Some(PEER.parse::<SocketAddr>().unwrap().ip());
+    for peer in ["127.0.0.1:8080", "[::1]:8080", PEER] {
+        req.extensions_mut()
+            .insert(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        let client = Client::resolve(&req, gateway);
+        assert_eq!(client.ip.to_string(), ADDRESS);
+        assert!(client.secure);
+    }
+    let direct = "10.42.0.2:3000".parse::<SocketAddr>().unwrap();
+    req.extensions_mut().insert(ConnectInfo(direct));
+    let client = Client::resolve(&req, gateway);
+    assert_eq!(client.ip, direct.ip());
+    assert!(!client.secure);
+
+    req.extensions_mut().remove::<ConnectInfo<SocketAddr>>();
+    let unknown = Client::resolve(&req, None);
+    assert!(unknown.ip.is_loopback());
+    assert!(!unknown.secure);
+}
+
+#[test]
+fn direct_clients_can_be_blocked_and_unblocked_without_nginx() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture_with_gateway(None);
+            let peer = PEER.parse::<SocketAddr>().unwrap().ip();
+            let mut plain = request("/en", None, "");
+            plain.headers_mut().clear();
+            let response = app.clone().oneshot(plain).await.unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let stats = monitor.traffic.page(false, "", 1);
+            assert_eq!(stats.rows[0].ip, peer);
+            monitor.traffic.set_blocked(peer, true);
+            // The request fixture supplies a different address in X-Real-IP.
+            assert_eq!(
+                send(&app, "/en", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+            monitor.traffic.set_blocked(peer, false);
+            assert_eq!(send(&app, "/en", None, "").await.status(), StatusCode::OK);
+            let stats = monitor.traffic.page(false, "", 1);
+            assert_eq!((stats.active, stats.hits), (1, 2));
+        });
+}
+
+fn request(path: &str, body: Option<&str>, cookie: &str) -> Request<Body> {
+    let builder = if body.is_some() {
+        Request::post(path).header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+    } else {
+        Request::get(path)
+    };
+    builder
+        .extension(ConnectInfo(PEER.parse::<SocketAddr>().unwrap()))
+        .header("x-real-ip", ADDRESS)
+        .header("x-forwarded-proto", "https")
+        .header(header::COOKIE, cookie)
+        .header(header::USER_AGENT, "<script>alert(1)</script>")
+        .body(Body::from(body.unwrap_or_default().to_owned()))
+        .unwrap()
+}
+
+async fn send(app: &Router, path: &str, body: Option<&str>, cookie: &str) -> Response {
+    app.clone()
+        .oneshot(request(path, body, cookie))
+        .await
+        .unwrap()
+}
+
+async fn html(response: Response) -> String {
+    let body = to_bytes(response.into_body(), 2_000_000).await.unwrap();
+    String::from_utf8(body.to_vec()).unwrap()
+}
+
+async fn login(app: &Router) -> (String, String) {
+    let response = send(app, "/monitoring/login", Some(LOGIN), "").await;
+    assert_eq!(response.status(), StatusCode::SEE_OTHER);
+    let set = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    for flag in ["HttpOnly", "Secure", "SameSite=Strict", "Path=/monitoring"] {
+        assert!(set.contains(flag));
+    }
+    let cookie = set.split(';').next().unwrap().to_string();
+    let screen = html(send(app, "/monitoring", None, &cookie).await).await;
+    let csrf = screen
+        .split("name=\"csrf\" value=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_string();
+    (cookie, csrf)
+}
+
+#[test]
+fn only_successful_html_gets_are_counted_and_agents_are_escaped() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            for path in [
+                "/raw",
+                "/api/game/processing",
+                "/static/example",
+                "/missing",
+                "/monitoring",
+                "/en",
+                "/en",
+            ] {
+                send(&app, path, None, "").await;
+            }
+            let mut head = request("/en", None, "");
+            *head.method_mut() = Method::HEAD;
+            app.clone().oneshot(head).await.unwrap();
+            let stats = monitor.traffic.page(false, "", 1);
+            assert_eq!((stats.active, stats.hits), (1, 2));
+            assert_eq!(stats.rows[0].ip.to_string(), ADDRESS);
+            let anon = send(&app, "/monitoring", None, "").await;
+            assert_eq!(anon.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!html(anon).await.contains(ADDRESS));
+            let (cookie, _) = login(&app).await;
+            let screen = html(send(&app, "/monitoring", None, &cookie).await).await;
+            assert!(screen.contains(ADDRESS));
+            assert!(!screen.contains("<script>"));
+            assert!(screen.contains("alert(1)"));
+            assert_eq!(monitor.traffic.page(false, "", 1).hits, 2);
+        });
+}
+
+#[test]
+fn sessions_gate_actions_and_logout_revokes_the_cookie() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (_, app) = fixture();
+            let (cookie, csrf) = login(&app).await;
+            let form = format!("csrf={csrf}&ip={ADDRESS}");
+            let wrong = format!("{cookie}x");
+            for auth in ["", &wrong] {
+                let r = send(&app, "/monitoring/block", Some(&form), auth).await;
+                assert_eq!(r.status(), StatusCode::FORBIDDEN);
+            }
+            let wrong_csrf = format!("csrf=invalid&ip={ADDRESS}");
+            assert_eq!(
+                send(&app, "/monitoring/block", Some(&wrong_csrf), &cookie)
+                    .await
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+            let mut cross_site = request("/monitoring/block", Some(&form), &cookie);
+            cross_site
+                .headers_mut()
+                .insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
+            assert_eq!(
+                app.clone().oneshot(cross_site).await.unwrap().status(),
+                StatusCode::FORBIDDEN
+            );
+            let response = send(&app, "/monitoring/block", Some(&form), &cookie).await;
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            for path in ["/en", "/raw", "/api/game/processing", "/static/example"] {
+                assert_eq!(
+                    send(&app, path, None, "").await.status(),
+                    StatusCode::FORBIDDEN
+                );
+            }
+            let blocked = html(send(&app, "/monitoring?tab=blocked", None, &cookie).await).await;
+            assert!(blocked.contains(ADDRESS));
+            assert_eq!(
+                send(&app, "/monitoring/unblock", Some(&form), &cookie)
+                    .await
+                    .status(),
+                StatusCode::SEE_OTHER
+            );
+            assert_eq!(send(&app, "/en", None, "").await.status(), StatusCode::OK);
+            let response = send(&app, "/monitoring/logout", Some(&form), &cookie).await;
+            assert!(
+                response.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("Max-Age=0")
+            );
+            assert_eq!(
+                send(&app, "/monitoring/block", Some(&form), &cookie)
+                    .await
+                    .status(),
+                StatusCode::FORBIDDEN
+            );
+        });
+}
+
+#[test]
+fn login_throttling_is_per_address_and_proxy_headers_are_scoped() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            for _ in 0..5 {
+                assert_eq!(
+                    send(&app, "/monitoring/login", Some("username=x&password=x"), "")
+                        .await
+                        .status(),
+                    StatusCode::UNAUTHORIZED
+                );
+            }
+            let limited = send(&app, "/monitoring/login", Some(LOGIN), "").await;
+            assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
+            assert!(limited.headers().contains_key(header::RETRY_AFTER));
+            let mut direct = request("/monitoring/login", Some(LOGIN), "");
+            direct.extensions_mut().insert(ConnectInfo(
+                "203.0.113.8:1234".parse::<SocketAddr>().unwrap(),
+            ));
+            let response = app.clone().oneshot(direct).await.unwrap();
+            assert_eq!(response.status(), StatusCode::SEE_OTHER);
+            assert!(
+                !response.headers()[header::SET_COOKIE]
+                    .to_str()
+                    .unwrap()
+                    .contains("Secure")
+            );
+            let mut forwarded = request("/en", None, "");
+            forwarded.headers_mut().remove("x-real-ip");
+            forwarded.headers_mut().insert(
+                "x-forwarded-for",
+                "198.51.100.4, ::ffff:203.0.113.10".parse().unwrap(),
+            );
+            app.oneshot(forwarded).await.unwrap();
+            assert_eq!(
+                monitor.traffic.page(false, "", 1).rows[0].ip,
+                "203.0.113.10".parse::<IpAddr>().unwrap()
+            );
+        });
+}
+
+#[test]
+fn every_language_renders_the_pitch_login_and_both_client_tabs() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (state, app) = fixture();
+            let (cookie, _) = login(&app).await;
+            let ip = "2001:db8::1".parse().unwrap();
+            state.traffic.set_blocked(ip, true);
+            send(&app, "/en", None, "").await;
+            for lang in SUPPORTED_LANG_CODES {
+                let url = format!("/monitoring?lang={lang}");
+                let login = html(send(&app, &url, None, "").await).await;
+                assert!(login.contains(&format!("lang=\"{lang}\"")));
+                assert!(login.contains("class=\"pitch\""));
+                assert!(!login.contains("mon_"));
+                let active = html(send(&app, &url, None, &cookie).await).await;
+                assert!(active.contains("class=\"dashboard\""));
+                assert!(active.contains(ADDRESS) && !active.contains("mon_"));
+                let blocked =
+                    html(send(&app, &format!("{url}&tab=blocked"), None, &cookie).await).await;
+                assert!(blocked.contains("2001:db8::1") && !blocked.contains("mon_"));
+            }
+        });
+}

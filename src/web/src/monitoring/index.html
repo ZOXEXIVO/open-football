@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="{{ view.lang }}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark">
+    <title>{{ i18n.t("mon_title") }} · Open Football</title>
+    <link rel="icon" href="/static/images/favicon.svg">
+    <link rel="stylesheet" href="/static/css/font.min.css">
+    <link rel="stylesheet" href="/monitoring/style.css">
+</head>
+<body class="{% if csrf.is_empty() %}login{% else %}dashboard{% endif %}">
+<header class="top">
+    <a class="brand" href="/{{ view.lang }}">
+        <span class="badge">OF</span><strong>Open Football</strong>
+    </a>
+    <details class="language">
+        <summary><i class="fa-solid fa-globe" aria-hidden="true"></i> {{ view.lang|uppercase }} <i class="fa-solid fa-angle-down" aria-hidden="true"></i></summary>
+        <div>
+            {% for language in i18n.languages() %}
+            <a href="{{ view.language(language.code) }}" lang="{{ language.code }}">{{ language.name }}</a>
+            {% endfor %}
+        </div>
+    </details>
+    {% if !csrf.is_empty() %}
+    <form method="post" action="/monitoring/logout?{{ view.query() }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="quiet" title="{{ i18n.t("mon_logout") }}" aria-label="{{ i18n.t("mon_logout") }}">
+            <i class="fa-solid fa-arrow-right-from-bracket" aria-hidden="true"></i>
+            <span>{{ i18n.t("mon_logout") }}</span>
+        </button>
+    </form>
+    {% endif %}
+</header>
+{% if csrf.is_empty() %}
+{% include "monitoring/login.html" %}
+{% else %}
+{% include "monitoring/dashboard.html" %}
+{% endif %}
+</body>
+</html>

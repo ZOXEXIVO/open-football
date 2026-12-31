@@ -17,40 +17,28 @@ steps:
         exclude:
           - pull_request
 
-  # Neither this step nor `deploy` runs a daemon of its own — both drive the
-  # HOST daemon over the mounted socket, exactly as `build` does. So neither
-  # needs `docker:dind` (a second image to pull on every build) nor
-  # `privileged: true` (reaching the socket is a permission on the socket, not
-  # a capability).
-  - name: clear
-    image: docker:latest
-    depends_on: [ build ]
-    failure: ignore
-    volumes:
-      - name: docker_sock
-        path: /var/run/docker.sock
-    commands:
-      - docker stop open-football || true
-      - docker rm open-football || true
-    when:
-      branch:
-        - master
-      event:
-        exclude:
-          - pull_request
-
-  # `failure: ignore` deliberately absent. It used to be set here, which made a
-  # container that never came up report a green build — the only signal that
-  # the new binary was actually live was that the step had not been skipped. A
-  # deploy that cannot start is a failed pipeline.
+  # Validate the runtime secrets before stopping the current container.
+  # Pass their names to Docker so their values stay out of the command line.
   - name: deploy
     image: docker:latest
-    depends_on: [ clear ]
+    depends_on: [ build ]
+    environment:
+      MONITORING_USER:
+        from_secret: MONITORING_USER
+      MONITORING_PASSWORD:
+        from_secret: MONITORING_PASSWORD
     volumes:
       - name: docker_sock
         path: /var/run/docker.sock
     commands:
-      - docker run -d -p 0.0.0.0:18000:18000 --restart always -v /data/match_results:/app/match_results --name open-football open-football:1.0.0.$$DRONE_BUILD_NUMBER
+      - 'test -n "$${MONITORING_USER}" && test -n "$${MONITORING_PASSWORD}" || { echo "Monitoring secrets are required"; exit 1; }'
+      - docker stop open-football || true
+      - docker rm open-football || true
+      - >-
+        docker run -d -p 0.0.0.0:18000:18000 --restart always
+        -e MONITORING_USER -e MONITORING_PASSWORD
+        -v /data/match_results:/app/match_results
+        --name open-football open-football:1.0.0.$$DRONE_BUILD_NUMBER
     when:
       branch:
         - master
