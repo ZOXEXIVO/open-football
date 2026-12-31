@@ -17,8 +17,6 @@
 .client:hover .show-history, .show-history[aria-expanded=true], .show-history[aria-expanded=true] i { color: var(--accent) }
 .show-history[aria-expanded=true] i { transform: rotate(90deg) }
 .rejected { color: var(--danger) }
-.blocked-list th:nth-child(3) { width: 10% }
-.blocked-list th.seen { width: 14% }
 .blocked-list th, .client td { overflow-wrap: anywhere }
 .blocked-list td.rejected { font-variant-numeric: tabular-nums }
 
@@ -103,10 +101,6 @@ body:has(#history:modal) { overflow: hidden }
 .visits li:first-child time { color: var(--accent) }
 .visits code { font: 400 14px/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap }
 
-@media (max-width: 900px) {
-    .dashboard .blocked-list .client { grid-template-columns: repeat(3, minmax(0, 1fr)) }
-    .dashboard .blocked-list td[data-label]::before { overflow-wrap: anywhere }
-}
 @media (max-width: 740px) {
     #history { --pad: 16px }
     .history-head strong { font-size: 17px }

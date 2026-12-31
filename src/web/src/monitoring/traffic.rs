@@ -1,3 +1,4 @@
+use super::agent::{AGENT_BYTES, AgentRow, AgentRules};
 use chrono::Utc;
 use hashlink::LinkedHashMap;
 use parking_lot::RwLock;
@@ -15,7 +16,6 @@ use tokio::task::yield_now;
 pub(super) const IDLE: Duration = Duration::from_secs(30 * 60);
 pub(super) const PAGE_SIZE: usize = 50;
 const SHARDS: usize = 64;
-const AGENT_BYTES: usize = 512;
 const HISTORY_LIMIT: usize = 20;
 const PATH_BYTES: usize = 512;
 
@@ -106,6 +106,7 @@ impl Shard {
 }
 
 pub(super) struct Traffic {
+    pub agents: AgentRules,
     hash: RandomState,
     shards: [RwLock<Shard>; SHARDS],
 }
@@ -113,6 +114,7 @@ pub(super) struct Traffic {
 impl Default for Traffic {
     fn default() -> Self {
         Self {
+            agents: AgentRules::default(),
             hash: RandomState::new(),
             shards: array::from_fn(|_| RwLock::default()),
         }
@@ -125,7 +127,7 @@ impl Traffic {
     }
 
     // Called exactly once per public request. A rejection never refreshes page history.
-    pub(super) fn reject_request(&self, ip: IpAddr) -> bool {
+    pub(super) fn reject_ip(&self, ip: IpAddr) -> bool {
         let shard = self.shard(ip).read();
         if let Some(count) = shard.blocked.get(&ip) {
             count.fetch_add(1, Ordering::Relaxed);
@@ -174,6 +176,15 @@ impl Traffic {
         for shard in &self.shards {
             result.collect(&shard.read(), now, blocked);
         }
+        if blocked {
+            result.agents = self.agents.snapshot();
+            result.blocked += result.agents.len();
+            for rule in &result.agents {
+                result.rejected = result.rejected.saturating_add(rule.rejected);
+            }
+        } else {
+            result.blocked += self.agents.len();
+        }
         result.select(blocked, search, page);
         result
     }
@@ -209,6 +220,7 @@ pub(super) struct ClientPage {
     pub number: usize,
     pub pages: usize,
     pub rows: Vec<ClientRow>,
+    pub agents: Vec<AgentRow>,
 }
 
 impl ClientPage {
@@ -244,11 +256,14 @@ impl ClientPage {
     fn select(&mut self, blocked: bool, search: &str, page: usize) {
         if !search.is_empty() {
             let query = search.to_ascii_lowercase();
+            self.agents
+                .retain(|rule| rule.pattern.to_ascii_lowercase().contains(&query));
             self.rows.retain(|row| {
                 row.ip.to_string().contains(&query)
                     || row.agent.to_ascii_lowercase().contains(&query)
             });
         }
+        self.agents.sort_by_key(|rule| Reverse(rule.rejected));
         self.matched = self.rows.len();
         self.pages = self.matched.div_ceil(PAGE_SIZE).max(1);
         self.number = page.clamp(1, self.pages);
@@ -272,6 +287,7 @@ impl ClientPage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::http::{HeaderMap, header::USER_AGENT};
     use std::net::Ipv4Addr;
     use std::thread;
     use tokio::runtime::Builder;
@@ -290,7 +306,7 @@ mod tests {
             assert_eq!(&*shard.clients[&ip].agent, "latest");
         }
         traffic.set_blocked(ip, true);
-        assert!(traffic.reject_request(ip));
+        assert!(traffic.reject_ip(ip));
         assert_eq!(traffic.history(ip).len(), 2);
         Builder::new_current_thread()
             .build()
@@ -303,7 +319,7 @@ mod tests {
         assert_eq!(page.rows[0].rejected, 1);
         assert!(page.rows[0].agent.is_empty());
         traffic.set_blocked(ip, false);
-        assert!(!traffic.reject_request(ip));
+        assert!(!traffic.reject_ip(ip));
     }
 
     #[test]
@@ -346,12 +362,12 @@ mod tests {
         traffic.record(first, "test", "/en");
         traffic.set_blocked(first, true);
         traffic.set_blocked(second, true);
-        assert!(traffic.reject_request(first));
+        assert!(traffic.reject_ip(first));
         thread::scope(|scope| {
             for _ in 0..8 {
                 scope.spawn(|| {
                     for _ in 0..1000 {
-                        assert!(traffic.reject_request(second));
+                        assert!(traffic.reject_ip(second));
                     }
                 });
             }
@@ -368,6 +384,27 @@ mod tests {
         traffic.set_blocked(second, false);
         traffic.set_blocked(second, true);
         assert_eq!(traffic.page(true, "", 1).rejected, 1);
+    }
+
+    #[test]
+    fn filtered_agent_rules_rank_by_rejections_and_keep_global_totals() {
+        let traffic = Traffic::default();
+        let mut headers = HeaderMap::new();
+        for (pattern, count) in [("GreenBot", 1), ("Crawler", 5), ("BlueBot", 2)] {
+            traffic.agents.set(pattern, true).unwrap();
+            headers.insert(USER_AGENT, pattern.parse().unwrap());
+            for _ in 0..count {
+                assert!(traffic.agents.reject(&headers));
+            }
+        }
+        let page = traffic.page(true, "BoT", 1);
+        assert_eq!((page.blocked, page.rejected), (3, 8));
+        assert_eq!(page.agents.len(), 2);
+        assert_eq!(&*page.agents[0].pattern, "BlueBot");
+        assert_eq!(page.agents[1].rejected, 1);
+        let active = traffic.page(false, "", 1);
+        assert_eq!(active.blocked, 3);
+        assert!(active.agents.is_empty());
     }
 
     #[test]

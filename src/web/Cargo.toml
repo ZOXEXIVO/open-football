@@ -17,6 +17,7 @@ match-stub = ["core/match-stub"]
 shared = { path = "../shared" }
 core = { path = "../core" }
 database = { path = "../database" }
+aho-corasick = "1.1"
 arc-swap = "1.9"
 axum = "0.8.9"
 base64 = "0.22.1"

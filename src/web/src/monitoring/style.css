@@ -186,13 +186,13 @@ dd { font-size: 20px; line-height: 1.2; margin-top: 2px; font-weight: 600; font-
 .tools form { display: flex; gap: 8px; width: min(100%, 400px); align-items: center }
 .tools input { flex: 1; width: 0 }
 .tools button, .tools input { height: 41px; font-size: 14px }
-.tools .manual { width: min(100%, 325px) }
+.tools .agent-form { width: min(100%, 440px) }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums }
 th, td { padding: 15px 12px; text-align: left; vertical-align: middle; border-block: 1px solid var(--line) }
 th:first-child { width: 21%; padding-left: 24px }
 th:nth-child(2) { width: 13% }
 th.seen { width: 16% }
-th:last-child, td.action { width: 16%; text-align: right; padding-right: 24px }
+th:last-child, td.action { width: max(16%, 176px); text-align: right; padding-right: 24px }
 thead th { background: var(--high); color: var(--muted); font-size: 12px; font-weight: 500; padding-block: 11px }
 tbody th { font: 600 14px/1.45 var(--mono); overflow-wrap: anywhere }
 tbody td:nth-child(2) { font-weight: 600 }
@@ -204,11 +204,27 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 4%, transparent) }
 .unblock { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 32%, var(--base)) }
 .block:hover { color: var(--base); background: var(--danger); border-color: var(--danger) }
 .unblock:hover { color: var(--base); background: var(--accent) }
+.agent-rules { max-height: 390px; overflow-y: auto; overflow-x: hidden; scrollbar-color: var(--line) var(--panel) }
+.agent-rules:last-child { border-radius: 0 0 var(--radius) var(--radius) }
+.agent-rules thead th { position: sticky; top: 0 }
+.agent-rules th:nth-child(2) { width: auto }
+.agent-rules th:last-child, .blocked-list th:last-child { width: 176px }
+.blocked-list th:nth-child(2) { width: 16% }
+.blocked-list th.seen { width: 14% }
+.blocked-list .show-history i { order: 1 }
+.agent-rules code { font: inherit; white-space: pre-wrap }
+.agent-rules td.rejected { overflow-wrap: anywhere }
+.agent-rules tbody th, .agent-rules td { padding-block: 10px }
 .empty { display: grid; place-items: center; gap: 16px; padding: 64px 18px; color: var(--muted); text-align: center; border-block: 1px solid var(--line) }
 .empty i { font-size: 30px; color: var(--accent) }
 footer, .pager { gap: 16px; color: var(--muted); font-size: 14px }
 footer { justify-content: space-between; padding: 18px 24px }
 
+@media (min-width: 901px) {
+    /* Keep both tables aligned when the rule list gets a scrollbar. */
+    .workspace { container-type: inline-size }
+    .agent-rules table { width: 100cqi }
+}
 @media (max-width: 900px) {
     .top { gap: 12px; min-height: 48px; padding-inline: 3% }
     .quiet span { display: none }
@@ -241,9 +257,12 @@ footer { justify-content: space-between; padding: 18px 24px }
         min-width: 0;
     }
     .dashboard tbody th { font-size: 16px; color: var(--accent) }
-    .dashboard td[data-label]::before { content: attr(data-label); display: block; font: 400 12px/1.5 var(--text); color: var(--muted) }
+    .dashboard [data-label]::before { content: attr(data-label); display: block; font: 400 12px/1.5 var(--text); color: var(--muted) }
     .dashboard tbody th, .dashboard td.agent { grid-column: 1 / -1 }
     .dashboard td.action { grid-column: 1 / -1; display: flex; justify-content: flex-end; align-items: flex-end }
+    .agent-rules tbody tr, .blocked-list tbody tr { grid-template-columns: minmax(0, 1fr) auto }
+    .agent-rules tbody td.action, .blocked-list tbody td.action { grid-column: 2; grid-row: 2 }
+    .blocked-list td.seen { grid-column: 1 / -1 }
     .dashboard footer { padding: 10px 0 }
 }
 @media (max-width: 740px) {
@@ -261,9 +280,14 @@ footer { justify-content: space-between; padding: 18px 24px }
     .dashboard .tabs a { padding: 11px 3px; align-self: stretch }
     .tabs a:not(.refresh) i { display: none }
     .tools { flex-direction: column; gap: 10px }
-    .tools .manual, .tools .search { width: 100% }
+    .tools .agent-form, .tools .search { width: 100% }
     .dashboard .tools input { font-size: 16px }
 }
 @media (max-width: 575.98px) {
     .summary h1 { font-size: 16px }
+}
+@media (max-width: 440px) {
+    .tools .agent-form button { padding: 4px 10px; font-size: 13px; max-width: 36%; line-height: 1.1 }
+    .tools .agent-form input { padding-inline: 10px }
+    .tools .agent-form input::placeholder { font-size: 13px }
 }

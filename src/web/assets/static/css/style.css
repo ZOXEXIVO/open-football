@@ -462,6 +462,12 @@ a:active {
     min-width: 0;
 }
 
+.fm-home-logo {
+    align-self: center;
+    flex: none;
+    margin-right: 12px;
+}
+
 .fm-header-title {
     display: flex;
     flex-direction: column;
@@ -489,6 +495,11 @@ a:active {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.fm-home-logo + .fm-header-title .fm-header-sub {
+    white-space: normal;
+    line-height: 1.25;
 }
 
 .fm-header-colored {
@@ -9923,6 +9934,10 @@ html.match-scroll-locked body {
         padding-left: 0;
     }
 
+    .fm-home-logo {
+        margin: 0 0 0 16px;
+    }
+
     .fm-header-title,
     .fm-header-scoreboard {
         padding-left: 16px;
@@ -10329,6 +10344,16 @@ html.match-scroll-locked body {
         padding-left: 0;
     }
 
+    .fm-home-logo {
+        width: 36px;
+        height: 36px;
+        margin-left: 10px;
+    }
+
+    .fm-home-logo + .fm-header-title .fm-header-sub {
+        font-size: 12px;
+    }
+
     .fm-header-title,
     .fm-header-scoreboard {
         padding-left: 10px;
@@ -10443,6 +10468,31 @@ html.match-scroll-locked body {
         height: 12px;
         font-size: 11px;
         line-height: 12px;
+    }
+}
+
+/* Keep the version and country prompt together when the controls need a second row. */
+@media (max-width: 479.98px) {
+    .fm-header:has(> .fm-home-logo) {
+        flex-wrap: wrap;
+    }
+
+    .fm-home-logo + .fm-header-title {
+        min-height: 50px;
+        padding-right: 8px;
+    }
+
+    .fm-home-logo ~ .fm-header-actions {
+        flex-basis: 100%;
+        min-height: 38px;
+        border-top: 1px solid #e0e3e6;
+    }
+
+    .fm-home-logo ~ .fm-header-actions .fm-date {
+        flex: 1;
+        flex-direction: row;
+        gap: 6px;
+        justify-content: flex-end;
     }
 }
 

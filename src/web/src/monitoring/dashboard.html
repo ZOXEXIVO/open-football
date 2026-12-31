@@ -15,7 +15,7 @@
             <div><dt>{{ i18n.t("mon_hits") }}</dt><dd>{{ clients.hits }}</dd></div>
             {% endif %}
             <div><dt>{{ i18n.t("mon_active") }}</dt><dd>{{ clients.active }}</dd></div>
-            <div><dt>{{ i18n.t("mon_blocked") }}</dt><dd>{{ clients.blocked }}</dd></div>
+            <div><dt>{{ i18n.t("mon_blocks") }}</dt><dd>{{ clients.blocked }}</dd></div>
         </dl>
     </section>
     <section class="workspace">
@@ -38,28 +38,57 @@
                 <a class="clear" href="{{ view.section(view.tab) }}" aria-label="{{ i18n.t("mon_clear") }}" title="{{ i18n.t("mon_clear") }}"><i class="fa-solid fa-xmark" aria-hidden="true"></i></a>
                 {% endif %}
             </form>
-            <form method="post" action="/monitoring/{{ action }}?{{ query }}" class="manual">
+            <form method="post" action="/monitoring/block?{{ query }}" class="agent-form">
                 <input type="hidden" name="csrf" value="{{ csrf }}">
-                <input name="ip" required maxlength="45" placeholder="IPv4 / IPv6" aria-label="{{ i18n.t("mon_ip") }}" spellcheck="false" autocomplete="off">
-                <button class="primary">{{ i18n.t(label) }}</button>
+                <input name="agent" required maxlength="{{ AGENT_BYTES }}" placeholder="{{ i18n.t("mon_agent_contains") }}"
+                       aria-label="{{ i18n.t("mon_agent_contains") }}" title="{{ i18n.t("mon_agent_hint") }}"
+                       spellcheck="false" autocomplete="off" autocapitalize="off">
+                <button class="primary">{{ i18n.t("mon_add_rule") }}</button>
             </form>
         </div>
         {% if !message.is_empty() %}<p role="alert">{{ i18n.t(message) }}</p>{% endif %}
-        {% if clients.rows.is_empty() %}
+        {% if !clients.agents.is_empty() %}
+        <div class="agent-rules">
+            <table aria-label="{{ i18n.t("mon_agent_contains") }}">
+                <thead>
+                    <tr>
+                        <th scope="col">{{ i18n.t("mon_agent_contains") }}</th>
+                        <th scope="col" aria-sort="descending">{{ i18n.t("mon_rejected") }} ↓</th>
+                        <th scope="col">{{ i18n.t("mon_action") }}</th>
+                    </tr>
+                </thead>
+                <tbody>
+                {% for rule in clients.agents %}
+                <tr>
+                    <th scope="row" data-label="{{ i18n.t("mon_agent_contains") }}"><code dir="ltr">{{ rule.pattern }}</code></th>
+                    <td class="rejected" data-label="{{ i18n.t("mon_rejected") }}">{{ rule.rejected }}</td>
+                    <td class="action">
+                        <form method="post" action="/monitoring/unblock?{{ query }}">
+                            <input type="hidden" name="csrf" value="{{ csrf }}">
+                            <input type="hidden" name="agent" value="{{ rule.pattern }}">
+                            <button class="unblock" aria-label="{{ i18n.t("mon_unblock") }} User-Agent {{ rule.pattern }}">{{ i18n.t("mon_unblock") }}</button>
+                        </form>
+                    </td>
+                </tr>
+                {% endfor %}
+                </tbody>
+            </table>
+        </div>
+        {% endif %}
+        {% if clients.rows.is_empty() && clients.agents.is_empty() %}
         <div class="empty">
             <i class="fa-solid fa-shield-halved" aria-hidden="true"></i>
             {% if !view.q.is_empty() %}{{ i18n.t("mon_no_match") }}
             {% else if blocked %}{{ i18n.t("mon_no_blocks") }}
             {% else %}{{ i18n.t("mon_no_traffic") }}{% endif %}
         </div>
-        {% else %}
+        {% else if !clients.rows.is_empty() %}
         <table{% if blocked %} class="blocked-list"{% endif %}>
             <thead>
                 <tr>
                     <th scope="col">{{ i18n.t("mon_ip") }}</th>
                     {% if blocked %}
                     <th scope="col" aria-sort="descending">{{ i18n.t("mon_rejected") }} ↓</th>
-                    <th scope="col">{{ i18n.t("mon_hits") }}</th>
                     {% else %}
                     <th scope="col" aria-sort="descending">{{ i18n.t("mon_hits") }} ↓</th>
                     {% endif %}
@@ -71,7 +100,7 @@
             <tbody>
             {% for client in clients.rows %}
             <tr class="client">
-                <th scope="row" dir="ltr">
+                <th scope="row" dir="ltr"{% if blocked %} data-label="{{ i18n.t("mon_ip") }}"{% endif %}>
                     <button class="show-history" type="button" data-ip="{{ client.ip }}"
                             aria-haspopup="dialog" aria-controls="history" aria-expanded="false"
                             aria-label="{{ i18n.t("mon_history") }} · {{ client.ip }}">
@@ -80,8 +109,9 @@
                 </th>
                 {% if blocked %}
                 <td class="rejected" data-label="{{ i18n.t("mon_rejected") }}">{{ client.rejected }}</td>
-                {% endif %}
+                {% else %}
                 <td data-label="{{ i18n.t("mon_hits") }}">{{ client.hits }}</td>
+                {% endif %}
                 <td class="seen" data-label="{{ i18n.t("mon_seen") }} · UTC">{{ client.last_seen() }}</td>
                 <td dir="auto" class="agent">{% if client.agent.is_empty() %}—{% else %}{{ client.agent }}{% endif %}</td>
                 <td class="action">
@@ -113,7 +143,6 @@
                data-empty="{{ i18n.t("mon_history_empty") }}" data-error="{{ i18n.t("mon_history_error") }}"></p>
             <ol class="visits" tabindex="0" aria-label="{{ i18n.t("mon_history") }}"></ol>
         </dialog>
-        {% endif %}
         <footer>
             <span>{{ i18n.t("mon_clients") }} · {{ clients.matched }}</span>
             <div class="pager">
@@ -122,5 +151,6 @@
                 {% if clients.number < clients.pages %}<a href="{{ view.next() }}" aria-label="{{ i18n.t("mon_next") }}"><i class="fa-solid fa-chevron-right" aria-hidden="true"></i></a>{% endif %}
             </div>
         </footer>
+        {% endif %}
     </section>
 </main>

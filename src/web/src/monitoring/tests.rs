@@ -309,7 +309,7 @@ fn sessions_gate_actions_and_logout_revokes_the_cookie() {
             let blocked = html(send(&app, "/monitoring?tab=blocked", None, &cookie).await).await;
             assert!(blocked.contains(ADDRESS));
             assert!(blocked.contains("data-label=\"Blocked requests\">4</td>"));
-            assert!(blocked.contains("data-label=\"Page views\">0</td>"));
+            assert!(!blocked.contains("Page views"));
             assert_eq!(
                 send(&app, "/monitoring/unblock", Some(&form), &cookie)
                     .await
@@ -378,6 +378,100 @@ fn login_throttling_is_per_address_and_proxy_headers_are_scoped() {
 }
 
 #[test]
+fn agent_blocks_match_public_requests_once_and_can_be_removed_from_monitoring() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            let (cookie, csrf) = login(&app).await;
+            let active = html(send(&app, "/monitoring", None, &cookie).await).await;
+            assert!(active.contains("name=\"agent\" required"));
+            assert!(!active.contains("IPv4 / IPv6"));
+            let form = format!("csrf={csrf}&agent=++ScRiPt++");
+            let add = send(&app, "/monitoring/block?q=old&page=4", Some(&form), &cookie).await;
+            assert_eq!(add.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                add.headers()[header::LOCATION],
+                "/monitoring?lang=en&tab=blocked&q=&page=1"
+            );
+            // The test User-Agent contains "script" twice, including on admin requests.
+            for path in ["/en", "/api/game/processing", "/static/example"] {
+                assert_eq!(
+                    send(&app, path, None, "").await.status(),
+                    StatusCode::FORBIDDEN
+                );
+            }
+            let ip = ADDRESS.parse().unwrap();
+            assert!(monitor.traffic.history(ip).is_empty());
+            let mut other = request("/en", None, "");
+            other
+                .headers_mut()
+                .insert(header::USER_AGENT, "Browser".parse().unwrap());
+            assert_eq!(
+                app.clone().oneshot(other).await.unwrap().status(),
+                StatusCode::OK
+            );
+            let duplicate = format!("csrf={csrf}&agent=SCRIPT");
+            send(&app, "/monitoring/block", Some(&duplicate), &cookie).await;
+            let blocked = html(send(&app, "/monitoring?tab=blocked", None, &cookie).await).await;
+            assert!(blocked.contains(">ScRiPt</code>"));
+            assert!(blocked.contains("data-label=\"Blocked requests\">3</td>"));
+            assert!(!blocked.contains("No blocked clients"));
+            assert!(!blocked.contains("id=\"history\""));
+
+            monitor.traffic.set_blocked(ip, true);
+            assert_eq!(
+                send(&app, "/en", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+            let page = monitor.traffic.page(true, "", 1);
+            assert_eq!((page.blocked, page.rejected), (2, 4));
+            assert_eq!((page.agents.len(), page.agents[0].rejected), (1, 3));
+            assert_eq!((page.rows[0].hits, page.rows[0].rejected), (1, 1));
+            let remove = send(&app, "/monitoring/unblock", Some(&duplicate), &cookie).await;
+            assert_eq!(remove.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                send(&app, "/en", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+            monitor.traffic.set_blocked(ip, false);
+            assert_eq!(send(&app, "/en", None, "").await.status(), StatusCode::OK);
+            assert!(monitor.traffic.page(true, "", 1).agents.is_empty());
+        });
+}
+
+#[test]
+fn agent_rules_require_authentication_and_valid_literal_text() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            let (cookie, csrf) = login(&app).await;
+            let form = format!("csrf={csrf}&agent=%3Cscript%3E");
+            for (body, auth) in [(form.as_str(), ""), ("csrf=bad&agent=Bot", cookie.as_str())] {
+                let response = send(&app, "/monitoring/block", Some(body), auth).await;
+                assert_eq!(response.status(), StatusCode::FORBIDDEN);
+            }
+            for value in ["", "++", "a%00b", "Bot&ip=127.0.0.1", &"x".repeat(513)] {
+                let body = format!("csrf={csrf}&agent={value}");
+                let response = send(&app, "/monitoring/block", Some(&body), &cookie).await;
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            }
+            assert_eq!(monitor.traffic.page(true, "", 1).blocked, 0);
+            send(&app, "/monitoring/block", Some(&form), &cookie).await;
+            let screen = html(send(&app, "/monitoring?tab=blocked", None, &cookie).await).await;
+            assert!(screen.contains("class=\"agent-rules\""));
+            assert!(!screen.contains("<script>"));
+            assert_eq!(
+                send(&app, "/en", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+        });
+}
+
+#[test]
 fn every_language_renders_the_pitch_login_and_both_client_tabs() {
     Builder::new_current_thread()
         .build()
@@ -387,6 +481,7 @@ fn every_language_renders_the_pitch_login_and_both_client_tabs() {
             let (cookie, _) = login(&app).await;
             let ip = "2001:db8::1".parse().unwrap();
             state.traffic.set_blocked(ip, true);
+            state.traffic.agents.set("ExampleBot", true).unwrap();
             send(&app, "/en", None, "").await;
             for lang in SUPPORTED_LANG_CODES {
                 let url = format!("/monitoring?lang={lang}");
@@ -400,6 +495,15 @@ fn every_language_renders_the_pitch_login_and_both_client_tabs() {
                 let blocked =
                     html(send(&app, &format!("{url}&tab=blocked"), None, &cookie).await).await;
                 assert!(blocked.contains("2001:db8::1") && !blocked.contains("mon_"));
+                assert!(blocked.contains(">ExampleBot</code>"));
+                let i18n = state.i18n.for_lang(lang);
+                let views = i18n.t("mon_hits");
+                let label = format!("data-label=\"{views}\"");
+                assert!(active.contains(&label));
+                assert!(!blocked.contains(&label));
+                assert!(!blocked.contains(&format!(">{views}</th>")));
+                let counter = format!("data-label=\"{}\"", i18n.t("mon_rejected"));
+                assert_eq!(blocked.matches(&counter).count(), 2);
                 for screen in [&active, &blocked] {
                     assert!(screen.contains("aria-haspopup=\"dialog\""));
                     assert!(screen.contains("aria-controls=\"history\""));

@@ -60,7 +60,7 @@
         }
     }
 
-    document.querySelector('.workspace table').addEventListener('click', event => {
+    document.querySelector('.workspace').addEventListener('click', event => {
         const row = event.target.closest('.client');
         if (!row || panel.open || event.target.closest('.action, a, form')) return;
         if (event.detail && window.getSelection()?.isCollapsed === false) return;

@@ -1,4 +1,5 @@
 use super::Monitoring;
+use super::agent::{AGENT_BYTES, RuleError};
 use super::auth::{Auth, LoginError};
 use super::client::Client;
 use super::traffic::{ClientPage, ClientRow};
@@ -81,8 +82,8 @@ pub(super) struct Credentials {
 #[derive(Deserialize)]
 pub(super) struct Action {
     csrf: String,
-    #[serde(default)]
-    ip: String,
+    ip: Option<String>,
+    agent: Option<String>,
 }
 
 #[derive(Template, askama_web::WebTemplate)]
@@ -273,14 +274,34 @@ impl Monitoring {
             return StatusCode::FORBIDDEN.into_response();
         };
         view.resolve(&headers);
-        let Ok(ip) = form.ip.trim().parse::<IpAddr>() else {
-            return (
-                StatusCode::BAD_REQUEST,
-                self.dashboard(view, id, "mon_invalid_ip").await,
-            )
-                .into_response();
+        let error = match (form.ip, form.agent) {
+            (Some(value), None) => match value.trim().parse::<IpAddr>() {
+                Ok(ip) => {
+                    self.traffic.set_blocked(ip, block);
+                    return view.redirect().into_response();
+                }
+                Err(_) => "mon_invalid_ip",
+            },
+            (None, Some(pattern)) => {
+                let state = Arc::clone(self);
+                let result =
+                    spawn_blocking(move || state.traffic.agents.set(&pattern, block)).await;
+                match result {
+                    Ok(Ok(())) if block => {
+                        return Redirect::to(&view.section("blocked")).into_response();
+                    }
+                    Ok(Ok(())) => return view.redirect().into_response(),
+                    Ok(Err(RuleError::Invalid)) => "mon_agent_invalid",
+                    Ok(Err(RuleError::Limit)) => "mon_agent_limit",
+                    _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+                }
+            }
+            _ => return StatusCode::BAD_REQUEST.into_response(),
         };
-        self.traffic.set_blocked(ip, block);
-        view.redirect().into_response()
+        (
+            StatusCode::BAD_REQUEST,
+            self.dashboard(view, id, error).await,
+        )
+            .into_response()
     }
 }

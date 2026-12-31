@@ -1,3 +1,4 @@
+mod agent;
 mod auth;
 mod client;
 mod page;
@@ -131,7 +132,8 @@ impl Monitoring {
 
     async fn observe(State(state): State<Arc<Self>>, request: Request, next: Next) -> Response {
         let ip = Client::resolve(&request, state.docker_gateway).ip;
-        if state.traffic.reject_request(ip) {
+        // Charge each rejection once, with explicit IP blocks taking precedence.
+        if state.traffic.reject_ip(ip) || state.traffic.agents.reject(request.headers()) {
             return StatusCode::FORBIDDEN.into_response();
         }
         let path = request.uri().path();
