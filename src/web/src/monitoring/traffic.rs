@@ -1,11 +1,14 @@
+use chrono::Utc;
 use hashlink::LinkedHashMap;
 use parking_lot::RwLock;
+use serde::Serialize;
 use std::array;
 use std::cmp::Reverse;
-use std::collections::HashSet;
+use std::collections::{HashMap, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use tokio::task::yield_now;
 
@@ -13,46 +16,77 @@ pub(super) const IDLE: Duration = Duration::from_secs(30 * 60);
 pub(super) const PAGE_SIZE: usize = 50;
 const SHARDS: usize = 64;
 const AGENT_BYTES: usize = 512;
+const HISTORY_LIMIT: usize = 20;
+const PATH_BYTES: usize = 512;
 
-#[derive(Clone)]
+#[derive(Clone, Default, Serialize)]
+pub(super) struct Visit {
+    at: i64,
+    path: String,
+}
+
 struct Activity {
     last: Instant,
     hits: u64,
     agent: Arc<str>,
+    pages: VecDeque<Visit>,
+}
+
+impl Activity {
+    fn visit(&mut self, agent: &str, path: &str, now: Instant) {
+        if now.duration_since(self.last) >= IDLE {
+            self.hits = 0;
+            self.pages.clear();
+        }
+        self.hits = self.hits.saturating_add(1);
+        self.last = now;
+        if self.agent.as_ref() != agent {
+            self.agent = Arc::from(agent);
+        }
+
+        // Reuse the oldest path buffer once the per-client history fills.
+        let mut visit = if self.pages.len() == HISTORY_LIMIT {
+            self.pages.pop_front().unwrap_or_default()
+        } else {
+            Visit::default()
+        };
+        visit.at = Utc::now().timestamp();
+        visit.path.clear();
+        if path.len() > PATH_BYTES {
+            let end = path.floor_char_boundary(PATH_BYTES - '…'.len_utf8());
+            visit.path.push_str(&path[..end]);
+            visit.path.push('…');
+        } else {
+            visit.path.push_str(path);
+        }
+        self.pages.push_back(visit);
+    }
 }
 
 #[derive(Default)]
 struct Shard {
     // Oldest first. Moving an IP to the back costs one hash lookup.
     clients: LinkedHashMap<IpAddr, Activity, RandomState>,
-    blocked: HashSet<IpAddr>,
+    blocked: HashMap<IpAddr, AtomicU64>,
 }
 
 impl Shard {
-    fn record(&mut self, ip: IpAddr, agent: &str, now: Instant) {
-        if self.blocked.contains(&ip) {
+    fn record(&mut self, ip: IpAddr, agent: &str, path: &str, now: Instant) {
+        if self.blocked.contains_key(&ip) {
             return;
         }
         let agent = &agent[..agent.floor_char_boundary(AGENT_BYTES)];
         if let Some(client) = self.clients.to_back(&ip) {
-            client.hits = if now.duration_since(client.last) >= IDLE {
-                1
-            } else {
-                client.hits.saturating_add(1)
-            };
-            client.last = now;
-            if client.agent.as_ref() != agent {
-                client.agent = Arc::from(agent);
-            }
+            client.visit(agent, path, now);
         } else {
-            self.clients.insert(
-                ip,
-                Activity {
-                    last: now,
-                    hits: 1,
-                    agent: Arc::from(agent),
-                },
-            );
+            let mut client = Activity {
+                last: now,
+                hits: 0,
+                agent: Arc::from(agent),
+                pages: VecDeque::new(),
+            };
+            client.visit(agent, path, now);
+            self.clients.insert(ip, client);
         }
     }
 
@@ -90,23 +124,38 @@ impl Traffic {
         &self.shards[self.hash.hash_one(ip) as usize % SHARDS]
     }
 
-    pub(super) fn blocked(&self, ip: IpAddr) -> bool {
-        self.shard(ip).read().blocked.contains(&ip)
+    // Called exactly once per public request. A rejection never refreshes page history.
+    pub(super) fn reject_request(&self, ip: IpAddr) -> bool {
+        let shard = self.shard(ip).read();
+        if let Some(count) = shard.blocked.get(&ip) {
+            count.fetch_add(1, Ordering::Relaxed);
+            return true;
+        }
+        false
     }
 
     pub(super) fn set_blocked(&self, ip: IpAddr, blocked: bool) {
         let ip = ip.to_canonical();
         let mut shard = self.shard(ip).write();
         if blocked {
-            shard.blocked.insert(ip);
+            shard.blocked.entry(ip).or_default();
         } else {
             shard.blocked.remove(&ip);
         }
     }
 
-    pub(super) fn record(&self, ip: IpAddr, agent: &str) {
+    pub(super) fn record(&self, ip: IpAddr, agent: &str, path: &str) {
         let mut shard = self.shard(ip).write();
-        shard.record(ip, agent, Instant::now());
+        shard.record(ip, agent, path, Instant::now());
+    }
+
+    pub(super) fn history(&self, ip: IpAddr) -> Vec<Visit> {
+        let ip = ip.to_canonical();
+        let shard = self.shard(ip).read();
+        let Some(client) = shard.clients.get(&ip).filter(|c| c.last.elapsed() < IDLE) else {
+            return Vec::new();
+        };
+        client.pages.iter().rev().cloned().collect()
     }
 
     pub(super) async fn expire(&self, now: Instant) {
@@ -125,7 +174,7 @@ impl Traffic {
         for shard in &self.shards {
             result.collect(&shard.read(), now, blocked);
         }
-        result.select(search, page);
+        result.select(blocked, search, page);
         result
     }
 }
@@ -133,22 +182,20 @@ impl Traffic {
 pub(super) struct ClientRow {
     pub ip: IpAddr,
     pub hits: u64,
-    pub age: Option<u64>,
+    pub rejected: u64,
+    pub last_visit: Option<i64>,
     pub agent: Arc<str>,
 }
 
 impl ClientRow {
-    fn from_activity(ip: IpAddr, activity: Option<&Activity>, now: Instant) -> Self {
+    fn from_activity(ip: IpAddr, activity: Option<&Activity>, rejected: u64) -> Self {
         Self {
             ip,
             hits: activity.map_or(0, |c| c.hits),
-            age: activity.map(|c| now.duration_since(c.last).as_secs()),
+            rejected,
+            last_visit: activity.and_then(|c| c.pages.back()).map(|page| page.at),
             agent: activity.map(|c| Arc::clone(&c.agent)).unwrap_or_default(),
         }
-    }
-
-    fn order(&self) -> (Reverse<u64>, IpAddr) {
-        (Reverse(self.hits), self.ip)
     }
 }
 
@@ -157,6 +204,7 @@ pub(super) struct ClientPage {
     pub active: usize,
     pub blocked: usize,
     pub hits: u64,
+    pub rejected: u64,
     pub matched: usize,
     pub number: usize,
     pub pages: usize,
@@ -171,26 +219,29 @@ impl ClientPage {
                 continue;
             }
             self.hits += client.hits;
-            if !shard.blocked.contains(&ip) {
+            if !shard.blocked.contains_key(&ip) {
                 self.active += 1;
                 if !blocked {
                     self.rows
-                        .push(ClientRow::from_activity(ip, Some(client), now));
+                        .push(ClientRow::from_activity(ip, Some(client), 0));
                 }
             }
         }
         if blocked {
-            for &ip in &shard.blocked {
+            for (&ip, count) in &shard.blocked {
+                let rejected = count.load(Ordering::Relaxed);
+                self.rejected = self.rejected.saturating_add(rejected);
                 let latest = shard
                     .clients
                     .get(&ip)
                     .filter(|c| now.duration_since(c.last) < IDLE);
-                self.rows.push(ClientRow::from_activity(ip, latest, now));
+                self.rows
+                    .push(ClientRow::from_activity(ip, latest, rejected));
             }
         }
     }
 
-    fn select(&mut self, search: &str, page: usize) {
+    fn select(&mut self, blocked: bool, search: &str, page: usize) {
         if !search.is_empty() {
             let query = search.to_ascii_lowercase();
             self.rows.retain(|row| {
@@ -202,17 +253,19 @@ impl ClientPage {
         self.pages = self.matched.div_ceil(PAGE_SIZE).max(1);
         self.number = page.clamp(1, self.pages);
         let start = (self.number - 1) * PAGE_SIZE;
+        let order = |row: &ClientRow| {
+            let count = if blocked { row.rejected } else { row.hits };
+            (Reverse(count), row.ip)
+        };
         if start > 0 {
-            self.rows
-                .select_nth_unstable_by_key(start, ClientRow::order);
+            self.rows.select_nth_unstable_by_key(start, order);
             self.rows.drain(..start);
         }
         if self.rows.len() > PAGE_SIZE {
-            self.rows
-                .select_nth_unstable_by_key(PAGE_SIZE, ClientRow::order);
+            self.rows.select_nth_unstable_by_key(PAGE_SIZE, order);
             self.rows.truncate(PAGE_SIZE);
         }
-        self.rows.sort_unstable_by_key(ClientRow::order);
+        self.rows.sort_unstable_by_key(order);
     }
 }
 
@@ -230,24 +283,27 @@ mod tests {
         let first = Instant::now();
         {
             let mut shard = traffic.shard(ip).write();
-            shard.record(ip, "original", first);
-            shard.record(ip, "latest", first + Duration::from_secs(60));
+            shard.record(ip, "original", "/en", first);
+            shard.record(ip, "latest", "/en/about", first + Duration::from_secs(60));
             assert!(!shard.expire(first + IDLE));
             assert_eq!(shard.clients[&ip].hits, 2);
             assert_eq!(&*shard.clients[&ip].agent, "latest");
         }
         traffic.set_blocked(ip, true);
+        assert!(traffic.reject_request(ip));
+        assert_eq!(traffic.history(ip).len(), 2);
         Builder::new_current_thread()
             .build()
             .unwrap()
             .block_on(traffic.expire(first + IDLE + Duration::from_secs(60)));
         assert!(traffic.shard(ip).read().clients.is_empty());
-        assert!(traffic.blocked(ip));
+        assert!(traffic.history(ip).is_empty());
         let page = traffic.page(true, "", 1);
         assert_eq!(page.blocked, 1);
+        assert_eq!(page.rows[0].rejected, 1);
         assert!(page.rows[0].agent.is_empty());
         traffic.set_blocked(ip, false);
-        assert!(!traffic.blocked(ip));
+        assert!(!traffic.reject_request(ip));
     }
 
     #[test]
@@ -256,10 +312,62 @@ mod tests {
         let ip = IpAddr::V4(Ipv4Addr::LOCALHOST);
         let mut shard = traffic.shard(ip).write();
         let t = Instant::now();
-        shard.record(ip, "old", t);
-        shard.record(ip, &"é".repeat(900), t + IDLE);
+        shard.record(ip, "old", "/old", t);
+        shard.record(ip, &"é".repeat(900), "/new", t + IDLE);
         assert_eq!(shard.clients[&ip].hits, 1);
         assert_eq!(shard.clients[&ip].agent.len(), AGENT_BYTES);
+        assert_eq!(shard.clients[&ip].pages.len(), 1);
+        assert_eq!(shard.clients[&ip].pages[0].path, "/new");
+    }
+
+    #[test]
+    fn history_keeps_only_recent_pages_newest_first_and_bounds_path_size() {
+        let traffic = Traffic::default();
+        let ip = Ipv4Addr::LOCALHOST.into();
+        for n in 0..=HISTORY_LIMIT {
+            traffic.record(ip, "test", &format!("/en/teams/{n}"));
+        }
+        traffic.record(ip, "test", &format!("/{}", "界".repeat(400)));
+        let pages = traffic.history(ip);
+        assert_eq!(pages.len(), HISTORY_LIMIT);
+        assert!(pages[0].path.len() <= PATH_BYTES && pages[0].path.ends_with('…'));
+        assert_eq!(pages[1].path, format!("/en/teams/{HISTORY_LIMIT}"));
+        assert_eq!(pages.last().unwrap().path, "/en/teams/2");
+        let visible = traffic.page(false, "", 1);
+        assert_eq!(visible.hits, HISTORY_LIMIT as u64 + 2);
+        assert_eq!(visible.rows[0].last_visit, Some(pages[0].at));
+    }
+
+    #[test]
+    fn rejection_counts_are_per_block_concurrent_and_ranked() {
+        let traffic = Traffic::default();
+        let first = Ipv4Addr::LOCALHOST.into();
+        let second = Ipv4Addr::new(192, 0, 2, 1).into();
+        traffic.record(first, "test", "/en");
+        traffic.set_blocked(first, true);
+        traffic.set_blocked(second, true);
+        assert!(traffic.reject_request(first));
+        thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..1000 {
+                        assert!(traffic.reject_request(second));
+                    }
+                });
+            }
+        });
+        traffic.set_blocked(second, true);
+        let blocked = traffic.page(true, "", 1);
+        assert_eq!(blocked.rejected, 8001);
+        assert_eq!(
+            (blocked.rows[0].ip, blocked.rows[0].rejected),
+            (second, 8000)
+        );
+        assert_eq!((blocked.rows[1].ip, blocked.rows[1].hits), (first, 1));
+        assert!(traffic.history(second).is_empty());
+        traffic.set_blocked(second, false);
+        traffic.set_blocked(second, true);
+        assert_eq!(traffic.page(true, "", 1).rejected, 1);
     }
 
     #[test]
@@ -274,8 +382,9 @@ mod tests {
                         stats.record(
                             Ipv4Addr::from(worker * 4096 + index as u32).into(),
                             "Browser",
+                            "/en",
                         );
-                        stats.record(hot, "Hot");
+                        stats.record(hot, "Hot", "/en/about");
                     }
                 });
             }

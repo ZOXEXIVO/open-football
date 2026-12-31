@@ -8,11 +8,14 @@
     <link rel="icon" href="/static/images/favicon.svg">
     <link rel="stylesheet" href="/static/css/font.min.css">
     <link rel="stylesheet" href="/monitoring/style.css">
+    {% if !csrf.is_empty() %}
+    <script defer src="/monitoring/history.js"></script>
+    {% endif %}
 </head>
 <body class="{% if csrf.is_empty() %}login{% else %}dashboard{% endif %}">
 <header class="top">
     <a class="brand" href="/{{ view.lang }}">
-        <span class="badge">OF</span><strong>Open Football</strong>
+        <img src="/static/images/favicon.svg" width="26" height="26" alt=""><strong>Open Football</strong>
     </a>
     <details class="language">
         <summary><i class="fa-solid fa-globe" aria-hidden="true"></i> {{ view.lang|uppercase }} <i class="fa-solid fa-angle-down" aria-hidden="true"></i></summary>

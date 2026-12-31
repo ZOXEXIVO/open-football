@@ -6,10 +6,14 @@
     <section class="summary">
         <div>
             <h1>{{ i18n.t("mon_title") }}</h1>
-            <p>{{ i18n.t("mon_hint") }}</p>
+            <p>{% if blocked %}{{ i18n.t("mon_block_hint") }}{% else %}{{ i18n.t("mon_hint") }}{% endif %}</p>
         </div>
         <dl>
+            {% if blocked %}
+            <div class="rejected"><dt>{{ i18n.t("mon_rejected") }}</dt><dd>{{ clients.rejected }}</dd></div>
+            {% else %}
             <div><dt>{{ i18n.t("mon_hits") }}</dt><dd>{{ clients.hits }}</dd></div>
+            {% endif %}
             <div><dt>{{ i18n.t("mon_active") }}</dt><dd>{{ clients.active }}</dd></div>
             <div><dt>{{ i18n.t("mon_blocked") }}</dt><dd>{{ clients.blocked }}</dd></div>
         </dl>
@@ -49,22 +53,36 @@
             {% else %}{{ i18n.t("mon_no_traffic") }}{% endif %}
         </div>
         {% else %}
-        <table>
+        <table{% if blocked %} class="blocked-list"{% endif %}>
             <thead>
                 <tr>
                     <th scope="col">{{ i18n.t("mon_ip") }}</th>
-                    <th scope="col">{{ i18n.t("mon_hits") }} ↓</th>
-                    <th scope="col">{{ i18n.t("mon_seen") }} · UTC</th>
+                    {% if blocked %}
+                    <th scope="col" aria-sort="descending">{{ i18n.t("mon_rejected") }} ↓</th>
+                    <th scope="col">{{ i18n.t("mon_hits") }}</th>
+                    {% else %}
+                    <th scope="col" aria-sort="descending">{{ i18n.t("mon_hits") }} ↓</th>
+                    {% endif %}
+                    <th scope="col" class="seen">{{ i18n.t("mon_seen") }} · UTC</th>
                     <th scope="col">User-Agent</th>
                     <th scope="col">{{ i18n.t("mon_action") }}</th>
                 </tr>
             </thead>
             <tbody>
             {% for client in clients.rows %}
-            <tr>
-                <th scope="row" dir="ltr">{{ client.ip }}</th>
+            <tr class="client">
+                <th scope="row" dir="ltr">
+                    <button class="show-history" type="button" data-ip="{{ client.ip }}"
+                            aria-haspopup="dialog" aria-controls="history" aria-expanded="false"
+                            aria-label="{{ i18n.t("mon_history") }} · {{ client.ip }}">
+                        <i class="fa-solid fa-chevron-right" aria-hidden="true"></i>{{ client.ip }}
+                    </button>
+                </th>
+                {% if blocked %}
+                <td class="rejected" data-label="{{ i18n.t("mon_rejected") }}">{{ client.rejected }}</td>
+                {% endif %}
                 <td data-label="{{ i18n.t("mon_hits") }}">{{ client.hits }}</td>
-                <td data-label="{{ i18n.t("mon_seen") }} · UTC">{{ client.last_seen() }}</td>
+                <td class="seen" data-label="{{ i18n.t("mon_seen") }} · UTC">{{ client.last_seen() }}</td>
                 <td dir="auto" class="agent">{% if client.agent.is_empty() %}—{% else %}{{ client.agent }}{% endif %}</td>
                 <td class="action">
                     <form method="post" action="/monitoring/{{ action }}?{{ query }}">
@@ -77,6 +95,24 @@
             {% endfor %}
             </tbody>
         </table>
+        <dialog id="history" aria-labelledby="history-title history-ip">
+            <header class="history-head">
+                <div>
+                    <h2 id="history-title"><i class="fa-solid fa-clock-rotate-left" aria-hidden="true"></i>{{ i18n.t("mon_history") }}</h2>
+                    <strong id="history-ip" dir="ltr"></strong>
+                </div>
+                <button type="button" aria-label="{{ i18n.t("mon_close") }}" class="history-close">
+                    <i class="fa-solid fa-xmark" aria-hidden="true"></i>
+                </button>
+            </header>
+            <div class="history-meta">
+                <span>{{ i18n.t("mon_newest") }} · UTC</span>
+                <span class="history-size"></span>
+            </div>
+            <p class="history-status" role="status" data-loading="{{ i18n.t("mon_loading") }}"
+               data-empty="{{ i18n.t("mon_history_empty") }}" data-error="{{ i18n.t("mon_history_error") }}"></p>
+            <ol class="visits" tabindex="0" aria-label="{{ i18n.t("mon_history") }}"></ol>
+        </dialog>
         {% endif %}
         <footer>
             <span>{{ i18n.t("mon_clients") }} · {{ clients.matched }}</span>

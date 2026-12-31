@@ -10,15 +10,15 @@ use self::auth::Auth;
 use self::client::Client;
 use self::traffic::Traffic;
 use crate::I18nManager;
-use axum::Router;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Path, Request, State};
 use axum::http::{
-    Method, StatusCode,
+    HeaderMap, Method, StatusCode,
     header::{self, HeaderValue},
 };
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Json, Router};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -61,6 +61,8 @@ impl Monitoring {
         let admin = Router::new()
             .route("/monitoring", get(Self::index).post(Self::login))
             .route("/monitoring/style.css", get(Self::stylesheet))
+            .route("/monitoring/history.js", get(Self::history_script))
+            .route("/monitoring/history/{ip}", get(Self::history))
             .route("/{lang}/monitoring", get(Self::localized))
             .route("/monitoring/login", post(Self::login))
             .route("/monitoring/logout", post(Self::logout))
@@ -77,8 +79,26 @@ impl Monitoring {
     async fn stylesheet() -> impl IntoResponse {
         (
             [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-            include_str!("style.css"),
+            concat!(include_str!("style.css"), "\n", include_str!("history.css")),
         )
+    }
+
+    async fn history_script() -> impl IntoResponse {
+        (
+            [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+            include_str!("history.js"),
+        )
+    }
+
+    async fn history(
+        State(state): State<Arc<Self>>,
+        Path(ip): Path<IpAddr>,
+        headers: HeaderMap,
+    ) -> Response {
+        if state.auth.session(&headers).is_none() {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        Json(state.traffic.history(ip)).into_response()
     }
 
     async fn private(State(state): State<Arc<Self>>, mut request: Request, next: Next) -> Response {
@@ -104,14 +124,14 @@ impl Monitoring {
             HeaderValue::from_static("noindex, nofollow"),
         );
         headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+            "default-src 'none'; connect-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         ));
         response
     }
 
     async fn observe(State(state): State<Arc<Self>>, request: Request, next: Next) -> Response {
         let ip = Client::resolve(&request, state.docker_gateway).ip;
-        if state.traffic.blocked(ip) {
+        if state.traffic.reject_request(ip) {
             return StatusCode::FORBIDDEN.into_response();
         }
         let path = request.uri().path();
@@ -121,6 +141,7 @@ impl Monitoring {
         {
             return next.run(request).await;
         }
+        let uri = request.uri().clone();
         let agent = request.headers().get(header::USER_AGENT).cloned();
         let response = next.run(request).await;
         if response.status().is_success()
@@ -142,6 +163,7 @@ impl Monitoring {
                     .as_ref()
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or_default(),
+                uri.path(),
             );
         }
         response

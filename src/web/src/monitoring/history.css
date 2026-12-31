@@ -1,0 +1,115 @@
+/* Client rows */
+.client { cursor: pointer }
+.client .action { cursor: default }
+.client:has(.show-history[aria-expanded=true]) { background: color-mix(in srgb, var(--accent) 10%, var(--panel)) }
+.show-history {
+    display: inline-flex;
+    gap: 10px;
+    padding: 3px 0;
+    max-width: 100%;
+    text-align: left;
+    background: none;
+    border: 0;
+    color: inherit;
+    overflow-wrap: anywhere;
+}
+.show-history i { color: var(--muted); font-size: 10px }
+.client:hover .show-history, .show-history[aria-expanded=true], .show-history[aria-expanded=true] i { color: var(--accent) }
+.show-history[aria-expanded=true] i { transform: rotate(90deg) }
+.rejected { color: var(--danger) }
+.blocked-list th:nth-child(3) { width: 10% }
+.blocked-list th.seen { width: 14% }
+.blocked-list th, .client td { overflow-wrap: anywhere }
+.blocked-list td.rejected { font-variant-numeric: tabular-nums }
+
+/* Recent pages dialog */
+#history {
+    --pad: 26px;
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    box-shadow: 0 20px 70px #0005;
+    padding: 0;
+    width: min(680px, 94vw);
+    max-width: 100%;
+    max-height: 85dvh;
+    overflow: hidden;
+    text-align: left;
+    font: 400 14px/1.45 var(--text);
+}
+#history[open] { display: flex; flex-direction: column }
+#history::backdrop { background: #060c12ab }
+body:has(#history:modal) { overflow: hidden }
+.history-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 16px;
+    padding: var(--pad) var(--pad) 14px;
+}
+.history-head h2 {
+    margin: 0 0 8px;
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    font: 600 12px/1.4 var(--text);
+    color: var(--accent);
+    letter-spacing: .1em;
+    text-transform: uppercase;
+}
+.history-head strong { font: 600 21px/1.25 var(--mono); overflow-wrap: anywhere }
+.history-close { padding: 0; width: 34px; flex-shrink: 0; height: 34px }
+.history-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px var(--pad);
+    font-size: 13px;
+    color: var(--muted);
+    border-block: 1px solid var(--line);
+    background: var(--high);
+}
+.history-size { color: var(--accent); font-weight: 600; font-variant-numeric: tabular-nums }
+.history-status { padding: 38px var(--pad); text-align: center }
+.history-status:empty, .visits:empty { display: none }
+.visits {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    outline-offset: -2px;
+    scrollbar-color: var(--line) transparent;
+    counter-reset: page;
+}
+.visits li {
+    display: grid;
+    grid-template-columns: 2ch minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 18px;
+    padding: 13px var(--pad);
+    counter-increment: page;
+}
+.visits li::before {
+    content: counter(page, decimal-leading-zero);
+    color: var(--muted);
+    font: 12px var(--mono);
+}
+.visits li:nth-child(even) { background: var(--base) }
+.visits li + li { border-top: 1px solid var(--line) }
+.visits time { font: 400 13px/1.45 var(--mono); color: var(--muted) }
+.visits li:first-child time { color: var(--accent) }
+.visits code { font: 400 14px/1.5 var(--mono); overflow-wrap: anywhere; white-space: pre-wrap }
+
+@media (max-width: 900px) {
+    .dashboard .blocked-list .client { grid-template-columns: repeat(3, minmax(0, 1fr)) }
+    .dashboard .blocked-list td[data-label]::before { overflow-wrap: anywhere }
+}
+@media (max-width: 740px) {
+    #history { --pad: 16px }
+    .history-head strong { font-size: 17px }
+    .visits li { gap: 10px }
+    .visits code, .visits time { font-size: 12px }
+}

@@ -10,12 +10,11 @@ use axum::http::{
     header::{ACCEPT_LANGUAGE, RETRY_AFTER, SET_COOKIE},
 };
 use axum::response::{IntoResponse, Redirect, Response};
-use chrono::Utc;
+use chrono::DateTime;
 use serde::{Deserialize, Serialize};
 use serde_urlencoded::to_string;
 use std::net::IpAddr;
 use std::sync::Arc;
-use std::time::Duration;
 use tokio::task::spawn_blocking;
 
 #[derive(Clone, Default, Deserialize, Serialize)]
@@ -134,12 +133,9 @@ impl View {
 
 impl ClientRow {
     fn last_seen(&self) -> String {
-        self.age
-            .map(|seconds| {
-                (Utc::now() - Duration::from_secs(seconds))
-                    .format("%H:%M:%S")
-                    .to_string()
-            })
+        self.last_visit
+            .and_then(|seconds| DateTime::from_timestamp(seconds, 0))
+            .map(|time| time.format("%H:%M:%S").to_string())
             .unwrap_or_else(|| "—".into())
     }
 }

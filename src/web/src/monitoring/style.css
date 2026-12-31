@@ -69,7 +69,7 @@ button:hover, .pager a:hover, .clear:hover { border-color: var(--accent); color:
 input:focus { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 12%, transparent) }
 input::placeholder { color: var(--muted); opacity: .88 }
 form, h1, p, dl, dd { margin: 0 }
-h1 { font-size: clamp(28px, 3vw, 39px); line-height: 1.15; letter-spacing: -.035em; font-weight: 600 }
+.signin h1 { font-size: clamp(28px, 3vw, 39px); line-height: 1.15; letter-spacing: -.035em; font-weight: 600 }
 p, dt { color: var(--muted) }
 p[role="alert"] {
     padding: 12px 16px;
@@ -84,23 +84,13 @@ p[role="alert"] {
 .top {
     position: relative;
     z-index: 3;
-    padding: 18px 4vw;
-    gap: 24px;
-    min-height: 78px;
+    padding-inline: max(4%, (100% - 1440px) / 2);
+    gap: 18px;
+    min-height: 52px;
     border-bottom: 1px solid var(--line);
-    background: var(--panel);
+    background: #151c22;
 }
-.brand { font-size: 19px; gap: 12px; letter-spacing: -.025em; margin-right: auto; white-space: nowrap }
-.badge {
-    display: grid;
-    place-items: center;
-    font: 800 17px/1 var(--text);
-    color: var(--ink);
-    background: var(--deep);
-    height: 36px;
-    width: 36px;
-    border-radius: 9px;
-}
+.brand { gap: 8px; margin-right: auto; font-size: 15px; letter-spacing: -.2px; white-space: nowrap }
 .clear, .pager a {
     display: grid;
     place-items: center;
@@ -112,7 +102,7 @@ p[role="alert"] {
     font-variant-numeric: tabular-nums;
 }
 .language { position: relative }
-.language summary { gap: 8px; list-style: none; font-size: 14px; font-weight: 500; padding: 8px 0 }
+.language summary { gap: 6px; list-style: none; font-size: 13px; font-weight: 500; min-height: 40px }
 .language summary::-webkit-details-marker { display: none }
 .language .fa-angle-down { font-size: 11px; color: var(--muted) }
 .language div {
@@ -127,7 +117,7 @@ p[role="alert"] {
 }
 .language a { display: block; padding: 9px 22px; white-space: nowrap }
 .language a:hover { background: var(--panel) }
-.quiet { font-size: 14px; color: var(--muted); padding: 9px 13px }
+.quiet { font-size: 13px; color: var(--muted); gap: 7px; padding: 6px 10px; border-radius: 6px }
 
 /* Split pitch */
 .login {
@@ -178,20 +168,21 @@ p[role="alert"] {
 .signin button { margin-top: 6px; height: 49px; justify-content: space-between; padding-inline: 20px; font-size: 16px }
 
 /* Client directory */
-.panel { width: min(1440px, 92vw); margin: 36px auto 60px }
-.summary { display: flex; align-items: center; justify-content: space-between; gap: 30px; margin-bottom: 30px }
-.summary p { margin-top: 9px; max-width: 540px }
-.summary dl { display: flex; flex-shrink: 0; gap: 2.2vw }
-.summary dl div { padding-left: 1.8vw; border-left: 1px solid var(--line) }
-dt { font-size: 13px }
-dd { font-size: 28px; line-height: 1.2; margin-top: 6px; font-weight: 600; font-variant-numeric: tabular-nums }
+.panel { width: min(1440px, 92%); margin: 18px auto 40px }
+.summary { display: flex; align-items: center; justify-content: space-between; gap: 24px; margin-bottom: 16px }
+.summary h1 { font-size: 22px; line-height: 1.2; letter-spacing: -.2px; font-weight: 700 }
+.summary p { margin-top: 4px; font-size: 13px; line-height: 1.4 }
+.summary dl { display: flex; flex-shrink: 0; gap: 20px }
+.summary dl div { padding-left: 20px; border-left: 1px solid var(--line) }
+dt { font-size: 12px }
+dd { font-size: 20px; line-height: 1.2; margin-top: 2px; font-weight: 600; font-variant-numeric: tabular-nums }
 .summary dl div:nth-child(2) dd { color: var(--accent) }
 .workspace { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); min-width: 0 }
 .tabs { padding: 0 24px; gap: 24px; border-bottom: 1px solid var(--line) }
-.tabs a { color: var(--muted); gap: 10px; padding: 19px 0; font-weight: 500; border-bottom: 2px solid transparent }
+.tabs a { color: var(--muted); gap: 8px; padding: 11px 0; font-size: 13px; font-weight: 500; border-bottom: 2px solid transparent }
 .tabs a[aria-current], .tabs a:hover { color: var(--accent); border-color: currentColor }
 .tabs .refresh { margin-left: auto; background: none; min-width: 28px }
-.tools { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 20px 24px }
+.tools { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 24px }
 .tools form { display: flex; gap: 8px; width: min(100%, 400px); align-items: center }
 .tools input { flex: 1; width: 0 }
 .tools button, .tools input { height: 41px; font-size: 14px }
@@ -200,12 +191,12 @@ table { width: 100%; border-collapse: collapse; table-layout: fixed; font-varian
 th, td { padding: 15px 12px; text-align: left; vertical-align: middle; border-block: 1px solid var(--line) }
 th:first-child { width: 21%; padding-left: 24px }
 th:nth-child(2) { width: 13% }
-th:nth-child(3) { width: 16% }
+th.seen { width: 16% }
 th:last-child, td.action { width: 16%; text-align: right; padding-right: 24px }
 thead th { background: var(--high); color: var(--muted); font-size: 12px; font-weight: 500; padding-block: 11px }
 tbody th { font: 600 14px/1.45 var(--mono); overflow-wrap: anywhere }
 tbody td:nth-child(2) { font-weight: 600 }
-tbody td:nth-child(3) { color: var(--muted); font-family: var(--mono); font-size: 14px }
+td.seen { color: var(--muted); font-family: var(--mono); font-size: 14px }
 tbody tr:hover { background: color-mix(in srgb, var(--accent) 4%, transparent) }
 .agent { font-size: 13px; color: var(--muted); line-height: 1.5; overflow-wrap: anywhere; unicode-bidi: isolate }
 .action button { padding: 7px 13px; font-size: 13px; margin-left: auto; background: transparent }
@@ -218,17 +209,15 @@ tbody tr:hover { background: color-mix(in srgb, var(--accent) 4%, transparent) }
 footer, .pager { gap: 16px; color: var(--muted); font-size: 14px }
 footer { justify-content: space-between; padding: 18px 24px }
 
-@media (max-width: 1150px) {
-    .summary { display: block }
-    .summary dl { display: flex; margin-top: 18px; gap: 18px }
-    .summary dl div { flex: 1 }
-    .summary p { max-width: none }
-}
 @media (max-width: 900px) {
-    .top { gap: 14px }
+    .top { gap: 12px; min-height: 48px; padding-inline: 3% }
     .quiet span { display: none }
-    .top .quiet { padding: 10px }
-    .panel { width: 94%; margin-top: 25px }
+    .top .quiet { width: 40px; height: 40px; background: transparent; border-color: transparent; padding: 0 }
+    .panel { width: 94%; margin-top: 14px }
+    .summary { display: block }
+    .summary dl { margin-top: 12px; gap: 12px }
+    .summary dl div { flex: 1; padding-left: 12px }
+    .summary dl div:first-child { padding-left: 0; border: 0 }
     .dashboard .workspace { background: none; border: 0 }
     .dashboard .tools { padding: 15px 0 }
     .dashboard .tabs { padding: 0; gap: 16px }
@@ -258,23 +247,23 @@ footer { justify-content: space-between; padding: 18px 24px }
     .dashboard footer { padding: 10px 0 }
 }
 @media (max-width: 740px) {
-    .top { flex-wrap: wrap; padding: 12px 4%; gap: 12px }
-    .brand { gap: 8px; font-size: 16px }
-    .badge { width: 30px; height: 30px; font-size: 14px }
     .language { z-index: 1 }
     .login .access { display: block; width: min(92vw, 440px); margin-block: 26px; align-self: center }
     .login .pitch { min-height: 0; height: 88px }
     .login .pitch svg { position: absolute; width: auto; height: 160%; transform: rotate(90deg) }
     .login .signin { padding: 26px 22px 30px }
-    .summary { display: block; margin-bottom: 12px }
-    .summary dl { gap: 6px; align-items: stretch }
-    .summary dl div { padding: 6px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0 }
+    .summary { margin-bottom: 6px }
+    .summary dl { gap: 6px }
+    .summary dl div { padding-left: 8px; display: flex; flex-direction: column; justify-content: space-between; min-width: 0 }
     .summary dt { font-size: 11px; overflow-wrap: anywhere }
     .dashboard .summary dd { font-size: clamp(16px,4vw,24px); overflow-wrap: anywhere }
-    .dashboard .tabs { gap: 10px; font-size: 13px }
+    .dashboard .tabs { gap: 10px }
     .dashboard .tabs a { padding: 11px 3px; align-self: stretch }
     .tabs a:not(.refresh) i { display: none }
     .tools { flex-direction: column; gap: 10px }
     .tools .manual, .tools .search { width: 100% }
     .dashboard .tools input { font-size: 16px }
+}
+@media (max-width: 575.98px) {
+    .summary h1 { font-size: 16px }
 }

@@ -12,6 +12,7 @@ use axum::extract::ConnectInfo;
 use axum::http::{Method, Request, StatusCode, header};
 use axum::response::{Html, Response};
 use axum::routing::get;
+use serde_json::{Value, from_str};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use tokio::runtime::Builder;
@@ -220,6 +221,55 @@ fn only_successful_html_gets_are_counted_and_agents_are_escaped() {
 }
 
 #[test]
+fn history_requires_a_live_session_and_omits_queries_assets_and_denials() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            let url = format!("/monitoring/history/{ADDRESS}");
+            send(&app, "/en?token=do-not-log", None, "").await;
+            send(&app, "/api/game/processing", None, "").await;
+            send(&app, "/static/example", None, "").await;
+            send(&app, "/missing", None, "").await;
+            let anon = send(&app, &url, None, "").await;
+            assert_eq!(anon.status(), StatusCode::UNAUTHORIZED);
+            let (cookie, csrf) = login(&app).await;
+            let dashboard = send(&app, "/monitoring", None, &cookie).await;
+            assert!(
+                dashboard.headers()[header::CONTENT_SECURITY_POLICY]
+                    .to_str()
+                    .unwrap()
+                    .contains("connect-src 'self'")
+            );
+            monitor.traffic.set_blocked(ADDRESS.parse().unwrap(), true);
+            send(&app, "/en", None, "").await;
+            let response = send(&app, &url, None, &cookie).await;
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let body = html(response).await;
+            assert!(!body.contains("do-not-log"));
+            let pages: Vec<Value> = from_str(&body).unwrap();
+            assert_eq!(pages.len(), 1);
+            assert_eq!(pages[0]["path"], "/en");
+            assert!(pages[0]["at"].as_i64().unwrap() > 0);
+            let ipv6 = "2001:db8::1".parse().unwrap();
+            monitor.traffic.record(ipv6, "test", "/en/about");
+            let other = send(&app, "/monitoring/history/2001%3Adb8%3A%3A1", None, &cookie).await;
+            assert!(html(other).await.contains("/en/about"));
+            let empty = send(&app, "/monitoring/history/192.0.2.7", None, &cookie).await;
+            assert_eq!(html(empty).await, "[]");
+            let page = monitor.traffic.page(true, "", 1);
+            assert_eq!((page.rejected, page.rows[0].hits), (1, 1));
+            let form = format!("csrf={csrf}");
+            send(&app, "/monitoring/logout", Some(&form), &cookie).await;
+            assert_eq!(
+                send(&app, &url, None, &cookie).await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+        });
+}
+
+#[test]
 fn sessions_gate_actions_and_logout_revokes_the_cookie() {
     Builder::new_current_thread()
         .build()
@@ -258,6 +308,8 @@ fn sessions_gate_actions_and_logout_revokes_the_cookie() {
             }
             let blocked = html(send(&app, "/monitoring?tab=blocked", None, &cookie).await).await;
             assert!(blocked.contains(ADDRESS));
+            assert!(blocked.contains("data-label=\"Blocked requests\">4</td>"));
+            assert!(blocked.contains("data-label=\"Page views\">0</td>"));
             assert_eq!(
                 send(&app, "/monitoring/unblock", Some(&form), &cookie)
                     .await
@@ -348,6 +400,11 @@ fn every_language_renders_the_pitch_login_and_both_client_tabs() {
                 let blocked =
                     html(send(&app, &format!("{url}&tab=blocked"), None, &cookie).await).await;
                 assert!(blocked.contains("2001:db8::1") && !blocked.contains("mon_"));
+                for screen in [&active, &blocked] {
+                    assert!(screen.contains("aria-haspopup=\"dialog\""));
+                    assert!(screen.contains("aria-controls=\"history\""));
+                    assert!(screen.contains("<dialog id=\"history\""));
+                }
             }
         });
 }
