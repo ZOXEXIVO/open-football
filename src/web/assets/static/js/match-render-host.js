@@ -8,6 +8,8 @@ export class MatchRenderHost {
         this.interval = fpsCap > 0 ? 1000 / fpsCap : 0;
         this.next = 0;
         this.frame = null;
+        this.rendering = false;
+        this.pending = null;
         this.display = null;
         this.bitmap = null;
         this.ready = null;
@@ -138,31 +140,50 @@ export class MatchRenderHost {
         this.samples.clear();
     }
 
-    // The worker replies once per request. Keep the last complete picture
-    // on screen until the next one is ready, even if a draw misses a refresh.
+    // Keep the display clock running while the worker draws. If a render just
+    // misses a refresh, start the next one on reply instead of waiting another
+    // full refresh. At most one request and the newest timestamp are retained.
     schedule(bitmap, report) {
+        this.rendering = false;
         this.bitmap = bitmap;
+        if (this.frame !== null) {
+            if (this.pending !== null) {
+                try {
+                    if (this.bitmap) this.present();
+                    this.submit(this.pending);
+                } catch (error) {
+                    report(error);
+                }
+            }
+            return;
+        }
         const tick = now => {
-            this.frame = null;
             try {
                 if (this.bitmap) this.present();
                 if (this.signal.aborted) return;
-                if (now < this.next) {
-                    this.frame = requestAnimationFrame(tick);
-                    return;
+                if (now >= this.next) {
+                    if (this.rendering) this.pending = now;
+                    else this.submit(now);
                 }
-                this.next = this.next === 0 || now - this.next >= this.interval
-                    ? now + this.interval : this.next + this.interval;
-                const events = this.events;
-                events.push(...this.samples.values());
-                this.samples.clear();
-                this.events = [];
-                this.worker.postMessage({ type: "frame", now, events });
+                this.frame = requestAnimationFrame(tick);
             } catch (error) {
                 report(error);
             }
         };
         this.frame = requestAnimationFrame(tick);
+    }
+
+    submit(now) {
+        if (this.signal.aborted) return;
+        this.rendering = true;
+        this.pending = null;
+        this.next = this.next === 0 || now - this.next >= this.interval
+            ? now + this.interval : this.next + this.interval;
+        const events = this.events;
+        events.push(...this.samples.values());
+        this.samples.clear();
+        this.events = [];
+        this.worker.postMessage({ type: "frame", now, events });
     }
 
     present() {
@@ -179,6 +200,8 @@ export class MatchRenderHost {
 
     stop() {
         cancelAnimationFrame(this.frame);
+        this.frame = null;
+        this.pending = null;
         this.bitmap?.close();
         this.bitmap = null;
         this.ready = null;

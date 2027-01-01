@@ -1,10 +1,11 @@
 use super::{
     Crowd, CrowdMesh, CrowdPalette, EndReaction, Figures, Posture, Seat, Seating, Stand, Stature,
-    Terrace, Textures, Throng,
+    Terrace, Textures, Throng, Ticket,
 };
 use crate::render::asset::Handle;
 use crate::render::batch::{Appearance, DrawList};
 use crate::render::color::Color;
+use crate::render::frustum::Bounds;
 use crate::render::geometry::Geometry;
 use crate::render::material::Material;
 use crate::render::mesh::Attribute;
@@ -15,6 +16,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use wasm_bindgen::JsValue;
 
 pub(crate) struct Fans {
+    pub bounds: Bounds,
     pub draws: DrawList,
     arms: Option<(EndReaction, Handle<Geometry>)>,
 }
@@ -142,8 +144,50 @@ impl Audience {
         seed: u32,
         layout: &Seating,
         bank: Mat4,
-    ) -> Result<Fans, JsValue> {
+    ) -> Result<Vec<Fans>, JsValue> {
         let people = Crowd::census(seed, terrace, layout, self.stature, stand);
+        // Keep the original seats and reactions. Small groups let a camera
+        // showing only the front rows skip the upper tiers and distant ends.
+        Self::blocks(terrace, people)
+            .into_iter()
+            .filter(|tickets| !tickets.is_empty())
+            .map(|tickets| self.block(surface, terrace, stand, tickets, bank))
+            .collect()
+    }
+
+    fn blocks(terrace: &Terrace, people: Vec<Ticket>) -> Vec<Vec<Ticket>> {
+        const ROWS: usize = 12;
+        let columns = (terrace.length / 36.).ceil().max(1.) as usize;
+        let count = terrace.rows.div_ceil(ROWS) * columns;
+        let mut blocks: Vec<Vec<Ticket>> = (0..count).map(|_| Vec::new()).collect();
+        for ticket in people {
+            let column = ((ticket.x / terrace.length + 0.5) * columns as f32) as usize;
+            let index = ticket.row / ROWS * columns + column.min(columns - 1);
+            blocks[index].push(ticket);
+        }
+        blocks
+    }
+
+    fn block(
+        &self,
+        surface: &Surface,
+        terrace: &Terrace,
+        stand: Stand,
+        people: Vec<Ticket>,
+        bank: Mat4,
+    ) -> Result<Fans, JsValue> {
+        // Include the full reach of standing supporters with raised arms.
+        let bounds = Bounds::around(
+            people.iter().map(|ticket| {
+                let step = terrace.step(ticket.row);
+                bank.transform_point3(Vec3::new(
+                    ticket.x,
+                    step.y + 1.,
+                    step.x + terrace.tread * 0.5,
+                ))
+            }),
+            1.8,
+        );
         let moving = people.iter().filter(|p| p.moving).count();
         let standing = people.iter().filter(|p| p.posture.afoot()).count();
         let fixed = people.len() - moving;
@@ -199,6 +243,41 @@ impl Audience {
         } else {
             None
         };
-        Ok(Fans { draws, arms })
+        Ok(Fans {
+            bounds,
+            draws,
+            arms,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app::config::VenueInfo;
+
+    #[test]
+    fn splitting_a_stand_preserves_every_seat_and_reacting_supporter() {
+        let terrace = Terrace {
+            length: 92.,
+            rows: 27,
+            from: 44.,
+            riser: 0.7,
+            tread: 0.95,
+            slab: 1.9,
+        };
+        let stature = Stature::of(&VenueInfo::default());
+        for throng in [Throng::FULL, Throng::SPARE, Throng::HANDHELD] {
+            let layout = Seating::plan(&terrace, throng);
+            let people = Crowd::census(7, &terrace, &layout, stature, Stand::HomeEnd);
+            let key = |t: &Ticket| (t.row, t.x.to_bits(), t.roll, t.moving);
+            let mut original: Vec<_> = people.iter().map(key).collect();
+            let blocks = Audience::blocks(&terrace, people);
+            assert!(blocks.iter().filter(|b| !b.is_empty()).count() > 1);
+            let mut grouped: Vec<_> = blocks.iter().flatten().map(key).collect();
+            original.sort_unstable();
+            grouped.sort_unstable();
+            assert_eq!(original, grouped);
+        }
     }
 }

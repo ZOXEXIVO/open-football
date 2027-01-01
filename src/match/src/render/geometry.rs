@@ -9,7 +9,7 @@ use wasm_bindgen::JsValue;
 use web_sys::{WebGl2RenderingContext as Gl, WebGlVertexArrayObject};
 
 /// Scene geometry only. A mesh may be submitted in both depth and colour
-/// passes, or reused by many players. Each VAO counts once per frame.
+/// passes, or reused by many players. Each mesh counts once per frame.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Draws {
     pub live: u32,
@@ -51,10 +51,23 @@ impl Draws {
 pub struct Geometry {
     seen: Cell<u64>,
     gl: Gl,
-    array: WebGlVertexArrayObject,
     streams: [Option<Buffer>; 7],
     indices: Option<(Buffer, u32)>,
     count: i32,
+}
+
+/// A batch keeps its instance stream and vertex array together. The mesh
+/// streams can be shared by many players, each with a different pose.
+pub(super) struct VertexArray {
+    gl: Gl,
+    object: WebGlVertexArrayObject,
+    pub instances: Buffer,
+}
+
+impl Drop for VertexArray {
+    fn drop(&mut self) {
+        self.gl.delete_vertex_array(Some(&self.object));
+    }
 }
 
 impl Geometry {
@@ -67,21 +80,16 @@ impl Geometry {
         mesh.validate()?;
         let _source = Allocation::new(kind, mesh.bytes());
         let gl = &surface.gl;
-        let array = gl
-            .create_vertex_array()
-            .ok_or("Could not allocate a vertex array")?;
         let mut stats = Draws::current();
         stats.live += 1;
         DRAWS.set(stats);
         let mut geometry = Self {
             seen: Cell::new(u64::MAX),
             gl: gl.clone(),
-            array,
             streams: Default::default(),
             indices: None,
             count: mesh.draw_count() as i32,
         };
-        gl.bind_vertex_array(Some(&geometry.array));
         for attr in Attribute::ALL {
             let bytes = mesh.stream(attr);
             if bytes.is_empty() {
@@ -94,20 +102,6 @@ impl Geometry {
                 bytes,
                 moving.contains(&attr),
             )?;
-            let location = attr as u32;
-            gl.enable_vertex_attrib_array(location);
-            if attr == Attribute::Joints {
-                gl.vertex_attrib_i_pointer_with_i32(location, 4, Gl::UNSIGNED_SHORT, 0, 0);
-            } else {
-                gl.vertex_attrib_pointer_with_i32(
-                    location,
-                    attr.lanes() as i32,
-                    Gl::FLOAT,
-                    false,
-                    0,
-                    0,
-                );
-            }
             geometry.streams[attr as usize] = Some(buffer);
         }
         if let Some(indices) = &mesh.indices {
@@ -115,6 +109,8 @@ impl Geometry {
                 Indices::Short(_) => Gl::UNSIGNED_SHORT,
                 Indices::Wide(_) => Gl::UNSIGNED_INT,
             };
+            // Element bindings belong to the currently bound vertex array.
+            gl.bind_vertex_array(None);
             let buffer = Buffer::new(
                 surface,
                 kind,
@@ -122,9 +118,9 @@ impl Geometry {
                 indices.bytes(),
                 false,
             )?;
+            gl.bind_buffer(Gl::ELEMENT_ARRAY_BUFFER, None);
             geometry.indices = Some((buffer, element_type));
         }
-        gl.bind_vertex_array(None);
         surface.check("uploading geometry")?;
         Ok(Handle::new(geometry))
     }
@@ -148,15 +144,34 @@ impl Geometry {
         buffer.write(first.saturating_mul(attribute.stride()), bytes)
     }
 
-    pub(super) fn draw(&self, instances: &Buffer, count: i32) {
-        Draws::submit(&self.seen, self.count, count);
+    pub(super) fn bind_instances(&self, instances: Buffer) -> Result<VertexArray, JsValue> {
         let gl = &self.gl;
-        gl.bind_vertex_array(Some(&self.array));
-        if self.streams[Attribute::Joints as usize].is_none() {
-            gl.vertex_attrib_i4ui(Attribute::Joints as u32, 0, 0, 0, 0);
+        let object = gl
+            .create_vertex_array()
+            .ok_or("Could not allocate a vertex array")?;
+        gl.bind_vertex_array(Some(&object));
+        if let Some((indices, _)) = &self.indices {
+            indices.bind();
         }
-        if self.streams[Attribute::Color as usize].is_none() {
-            gl.vertex_attrib4f(Attribute::Color as u32, 1., 1., 1., 1.);
+        for attr in Attribute::ALL {
+            let Some(stream) = &self.streams[attr as usize] else {
+                continue;
+            };
+            stream.bind();
+            let location = attr as u32;
+            gl.enable_vertex_attrib_array(location);
+            if attr == Attribute::Joints {
+                gl.vertex_attrib_i_pointer_with_i32(location, 4, Gl::UNSIGNED_SHORT, 0, 0);
+            } else {
+                gl.vertex_attrib_pointer_with_i32(
+                    location,
+                    attr.lanes() as i32,
+                    Gl::FLOAT,
+                    false,
+                    0,
+                    0,
+                );
+            }
         }
         instances.bind();
         for column in 0..5 {
@@ -172,6 +187,24 @@ impl Geometry {
             );
             gl.vertex_attrib_divisor(location, 1);
         }
+        Ok(VertexArray {
+            gl: gl.clone(),
+            object,
+            instances,
+        })
+    }
+
+    pub(super) fn draw(&self, array: &VertexArray, count: i32) {
+        Draws::submit(&self.seen, self.count, count);
+        let gl = &self.gl;
+        gl.bind_vertex_array(Some(&array.object));
+        // Constant attributes are context state, outside the vertex array.
+        if self.streams[Attribute::Joints as usize].is_none() {
+            gl.vertex_attrib_i4ui(Attribute::Joints as u32, 0, 0, 0, 0);
+        }
+        if self.streams[Attribute::Color as usize].is_none() {
+            gl.vertex_attrib4f(Attribute::Color as u32, 1., 1., 1., 1.);
+        }
         if let Some((_, kind)) = self.indices {
             gl.draw_elements_instanced_with_i32(Gl::TRIANGLES, self.count, kind, 0, count);
         } else {
@@ -185,7 +218,6 @@ impl Drop for Geometry {
         let mut stats = Draws::current();
         stats.live -= 1;
         DRAWS.set(stats);
-        self.gl.delete_vertex_array(Some(&self.array));
     }
 }
 

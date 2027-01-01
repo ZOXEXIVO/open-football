@@ -30,6 +30,7 @@ pub mod asset;
 pub mod batch;
 mod buffer;
 pub mod color;
+pub mod frustum;
 pub mod geometry;
 pub mod lighting;
 pub mod material;

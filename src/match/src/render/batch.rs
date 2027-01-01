@@ -1,7 +1,7 @@
 use super::Held;
 use super::asset::Handle;
 use super::buffer::Buffer;
-use super::geometry::Geometry;
+use super::geometry::{Geometry, VertexArray};
 use super::material::Material;
 use super::surface::Surface;
 use super::upload::Map;
@@ -67,28 +67,31 @@ struct Batch {
     geometry: Handle<Geometry>,
     material: Appearance,
     instances: Instances,
-    buffer: Option<Buffer>,
+    array: Option<VertexArray>,
 }
 
 impl Batch {
     fn draw(&mut self, surface: &Surface, kind: Held) -> Result<(), JsValue> {
         let count = self.instances.rows.len();
-        if let Some(buffer) = &self.buffer {
+        if let Some(array) = &self.array {
             self.instances.ranges(|range, rows| {
-                buffer.write(range.start * size_of::<Instance>(), cast_slice(rows))
+                array
+                    .instances
+                    .write(range.start * size_of::<Instance>(), cast_slice(rows))
             })?;
         } else {
-            self.buffer = Some(Buffer::new(
+            let buffer = Buffer::new(
                 surface,
                 kind,
                 Gl::ARRAY_BUFFER,
                 cast_slice(&self.instances.rows),
                 true,
-            )?);
+            )?;
+            self.array = Some(self.geometry.bind_instances(buffer)?);
             self.instances.changed.clear();
         }
-        if let Some(buffer) = &self.buffer {
-            self.geometry.draw(buffer, count as i32);
+        if let Some(array) = &self.array {
+            self.geometry.draw(array, count as i32);
         }
         Ok(())
     }
@@ -143,13 +146,13 @@ impl DrawList {
                 geometry,
                 material,
                 instances: Instances::default(),
-                buffer: None,
+                array: None,
             });
         }
         let batch = &mut self.batches[index];
         let slot = batch.instances.rows.len();
         batch.instances.rows.push(Instances::row(transform, tint));
-        batch.buffer = None;
+        batch.array = None;
         Object { batch: index, slot }
     }
 

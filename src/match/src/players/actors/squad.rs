@@ -10,10 +10,11 @@ use crate::players::kit::uniforms::Uniforms;
 use crate::players::portrait::Pictures;
 use crate::render::asset::Handle as Asset;
 use crate::render::batch::{Appearance, DrawList, Object};
+use crate::render::frustum::{Bounds, Frustum};
 use crate::render::geometry::Geometry;
 use crate::render::lighting::Lighting;
 use crate::render::program::Program;
-use crate::render::shadow::Contact as Patch;
+use crate::render::shadow::{Contact as Patch, SUN};
 use crate::render::surface::Surface;
 use std::collections::HashMap;
 use wasm_bindgen::JsValue;
@@ -523,6 +524,7 @@ impl Players {
     fn visible(
         &mut self,
         first_person: Option<u32>,
+        include: impl Fn(Bounds) -> bool,
         mut draw: impl FnMut(&mut Figure) -> Result<(), JsValue>,
     ) -> Result<usize, JsValue> {
         let mut count = 0;
@@ -531,7 +533,16 @@ impl Players {
                 continue;
             }
             let Some(dressed) = wearing else { continue };
+            // Readiness counts dressed participants even if the opening
+            // camera is looking at an empty part of the pitch.
+            count += 1;
             let rig = slot.rig.as_ref().unwrap();
+            // Follow the posed skeleton through dives and jumps. Leave
+            // room beyond joint centres for the head, boots and clothing.
+            let joints = rig.bones.iter().map(|bone| bone.world.w_axis.truncate());
+            if !include(Bounds::around(joints, 0.65 * slot.root.scale.max_element())) {
+                continue;
+            }
             if dressed.keeper != rig.keeper() {
                 let cut = &self.cuts[dressed.figure.grain.rank() - self.cuts[0].grain.rank()];
                 dressed.figure = Figure::dress(cut, rig, &dressed.outfit);
@@ -543,7 +554,6 @@ impl Players {
                 dressed.revision = rig.revision;
             }
             draw(&mut dressed.figure)?;
-            count += 1;
         }
         Ok(count)
     }
@@ -578,8 +588,24 @@ impl Players {
         surface: &Surface,
         program: &Program,
         lineup: bool,
+        camera: &Frustum,
     ) -> Result<usize, JsValue> {
-        self.visible(None, |figure| figure.shadow(surface, program, lineup))
+        self.visible(
+            None,
+            |bounds| camera.intersects(Self::shadow_bounds(bounds)),
+            |figure| figure.shadow(surface, program, lineup),
+        )
+    }
+
+    // An off-camera player can cast onto visible turf or another player.
+    // Sweep the entire figure along the sunlight past the apron, allowing
+    // for the shadow filter at the edge of the frame.
+    fn shadow_bounds(body: Bounds) -> Bounds {
+        let cast = SUN * ((body.max.y + 0.1).max(0.) / -SUN.y);
+        Bounds::around(
+            [body.min, body.max, body.min + cast, body.max + cast].into_iter(),
+            0.3,
+        )
     }
 
     pub fn draw(
@@ -589,16 +615,31 @@ impl Players {
         samples: u32,
         lineup: bool,
         first_person: Option<u32>,
+        camera: &Frustum,
     ) -> Result<usize, JsValue> {
-        self.visible(first_person, |figure| {
-            figure.draw(surface, light, samples, lineup)
-        })
+        self.visible(
+            first_person,
+            |bounds| camera.intersects(bounds),
+            |figure| figure.draw(surface, light, samples, lineup),
+        )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::Mat4;
+
+    #[test]
+    fn a_hidden_caster_can_still_shadow_the_visible_pitch() {
+        let camera = Frustum::new(Mat4::IDENTITY);
+        let player = |x| Bounds::around([Vec3::new(x, 1., 0.)].into_iter(), 0.7);
+        assert!(!camera.intersects(player(2.)));
+        assert!(camera.intersects(Players::shadow_bounds(player(2.))));
+        assert!(!camera.intersects(Players::shadow_bounds(player(6.))));
+        assert!(!camera.intersects(Players::shadow_bounds(player(-3.))));
+    }
+
     #[test]
     fn hidden_or_unchanged_players_do_not_rewrite_a_pose() {
         let mut squad = Squad::new([(10, false, true), (20, true, false)]);

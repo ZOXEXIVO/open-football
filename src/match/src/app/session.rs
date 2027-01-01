@@ -233,6 +233,12 @@ impl Session {
             &mut self.players,
             &mut self.overlay,
         )?;
+        // getError can wait for the GPU. Validate the first presentations
+        // during bring-up, then rely on the per-tick context loss check and
+        // the checks at resource allocation and resize.
+        if !self.progress.ready() {
+            self.surface.check("presenting replay")?;
+        }
         let loader = &self.recording.loader;
         let exception = loader.nothing_to_play() || self.config.squad_is_off();
         self.progress.presented(

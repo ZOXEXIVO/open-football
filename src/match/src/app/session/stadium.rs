@@ -2,6 +2,7 @@ use crate::app::bill::MemoryBill;
 use crate::app::bringup::Bringup;
 use crate::app::config::Rgba;
 use crate::art::textures::{Blades, Textures};
+use crate::render::frustum::Frustum;
 use crate::render::lighting::Lighting;
 use crate::render::material::Material;
 use crate::render::overlay::{Overlay, Quads};
@@ -210,8 +211,7 @@ impl Stadium {
     ) -> Result<(), JsValue> {
         targets.begin_overlay()?;
         self.quads.draw(surface, &self.captions, overlay)?;
-        targets.display(&self.compose)?;
-        surface.check("updating replay captions")
+        targets.display(&self.compose)
     }
 
     fn shadows(
@@ -220,13 +220,14 @@ impl Stadium {
         view: &View,
         players: &mut Players,
         ball: bool,
+        camera: &Frustum,
     ) -> Result<(), JsValue> {
         let Some(shadow) = &self.shadow else {
             return Ok(());
         };
         let caster = &self.caster;
         shadow.begin(&surface.gl, caster)?;
-        players.shadow(surface, caster, view.lineup.on())?;
+        players.shadow(surface, caster, view.lineup.on(), camera)?;
         Shadow::draw(surface, caster, &mut self.goals.frames, Held::Ground)?;
         if ball {
             Shadow::draw(surface, caster, &mut self.ball.draws, Held::Ground)?;
@@ -258,7 +259,8 @@ impl Stadium {
         self.terraces.react(&players.squad.aftermath)?;
         self.dome.follow(view.eye());
         Shadow::fit(&mut self.shadow, surface, quality.tier(), surface.limit)?;
-        self.shadows(surface, view, players, drawn.is_some())?;
+        let camera = Frustum::new(view.clip);
+        self.shadows(surface, view, players, drawn.is_some(), &camera)?;
         let gl = &surface.gl;
         gl.clear_color(0.024, 0.025, 0.029, 1.);
         let size = targets.begin()?;
@@ -270,7 +272,7 @@ impl Stadium {
         for bank in self.terraces.visible(view.eye()) {
             bank.draw(surface, Held::Ground, bind)?;
         }
-        for crowd in self.terraces.spectators(view.eye()) {
+        for crowd in self.terraces.spectators(view.eye(), &camera) {
             crowd.draw(surface, Held::Crowd, bind)?;
         }
         self.dome.draws.draw(surface, Held::Ground, bind)?;
@@ -284,6 +286,7 @@ impl Stadium {
             samples,
             view.lineup.on(),
             view.subject.first_person(),
+            &camera,
         )?;
         players.patches.draw(surface, Held::Squad, bind)?;
         if drawn.is_some() {
@@ -296,7 +299,6 @@ impl Stadium {
         targets.begin_overlay()?;
         self.quads.draw(surface, &self.captions, overlay)?;
         targets.compose(&self.compose)?;
-        surface.check("presenting replay")?;
         Ok(visible)
     }
 }

@@ -3,6 +3,7 @@ use crate::art::textures::Textures;
 use crate::render::Aftermath;
 use crate::render::asset::Handle;
 use crate::render::batch::{Appearance, DrawList};
+use crate::render::frustum::Frustum;
 use crate::render::geometry::Geometry;
 use crate::render::material::Material;
 use crate::render::surface::Surface;
@@ -14,7 +15,7 @@ use wasm_bindgen::JsValue;
 
 struct Section {
     bounds: Bank,
-    fans: Option<Fans>,
+    fans: Vec<Fans>,
     draws: DrawList,
 }
 
@@ -101,7 +102,8 @@ impl Terraces {
                     Mat4::from_rotation_y(plan.turn),
                 )
             })
-            .transpose()?;
+            .transpose()?
+            .unwrap_or_default();
         self.sections.push(Section {
             fans,
             bounds: plan.extent(),
@@ -113,17 +115,23 @@ impl Terraces {
 
     pub fn react(&mut self, score: &Aftermath) -> Result<usize, JsValue> {
         let mut writes = 0;
-        for fans in self.sections.iter_mut().filter_map(|s| s.fans.as_mut()) {
+        for fans in self.sections.iter_mut().flat_map(|s| &mut s.fans) {
             writes += usize::from(fans.react(score)?);
         }
         Ok(writes)
     }
 
-    pub fn spectators(&mut self, eye: Vec3) -> impl Iterator<Item = &mut DrawList> {
+    pub fn spectators(
+        &mut self,
+        eye: Vec3,
+        camera: &Frustum,
+    ) -> impl Iterator<Item = &mut DrawList> {
         self.sections
             .iter_mut()
             .filter(move |s| !s.bounds.encloses(eye))
-            .filter_map(|s| s.fans.as_mut().map(|f| &mut f.draws))
+            .flat_map(|s| &mut s.fans)
+            .filter(|fans| camera.intersects(fans.bounds))
+            .map(|fans| &mut fans.draws)
     }
 
     pub fn visible(&mut self, eye: Vec3) -> impl Iterator<Item = &mut DrawList> {

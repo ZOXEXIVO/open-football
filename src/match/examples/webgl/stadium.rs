@@ -2,6 +2,7 @@ use super::{Footprint, Gl, Held, Link, Program, Stage, Surface, Targets, Vec3, W
 use glam::Quat;
 use glam::camera::rh::{proj::opengl::perspective, view::look_at_mat4};
 use match_viewer::render::Aftermath;
+use match_viewer::render::frustum::Frustum;
 use match_viewer::render::lighting::Lighting;
 use match_viewer::render::shadow::Shadow;
 use match_viewer::render::{Dome, Ground, Terraces, VenueInfo};
@@ -164,11 +165,12 @@ impl Stadium {
         let gl = &surface.gl;
         let aspect = gl.drawing_buffer_width() as f32 / gl.drawing_buffer_height() as f32;
         let projection = perspective(0.84, aspect, 0.24, 1000.) * look_at_mat4(eye, target, up);
+        let camera = Frustum::new(projection);
         if let Some(shadow) = &self.shadow {
             let caster = self.caster.as_ref().ok_or("missing depth program")?;
             shadow.begin(gl, caster)?;
             if let Some((figure, _)) = &mut self.players {
-                figure.shadow(surface, caster, false)?;
+                figure.shadow(surface, caster, false, &camera)?;
             }
             if let Some((goals, ball)) = &mut self.goals {
                 Shadow::draw(surface, caster, &mut goals.frames, Held::Ground)?;
@@ -189,7 +191,7 @@ impl Stadium {
             daylight.material(gl, m, self.sample_count)
         })?;
         if let Some((figure, _)) = &mut self.players {
-            figure.draw(surface, daylight, self.sample_count, false, None)?;
+            figure.draw(surface, daylight, self.sample_count, false, None, &camera)?;
         }
         if let Some((dome, banks)) = &mut self.stands {
             for bank in banks.visible(eye) {
@@ -208,7 +210,7 @@ impl Stadium {
             if shot == 13 && writes > 0 {
                 return Err("PAUSE changed spectator geometry".into());
             }
-            for crowd in banks.spectators(eye) {
+            for crowd in banks.spectators(eye, &camera) {
                 crowd.draw(surface, Held::Crowd, |m| {
                     daylight.material(gl, m, self.sample_count)
                 })?;
