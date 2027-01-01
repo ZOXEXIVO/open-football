@@ -1734,6 +1734,11 @@ The simulated goalkeeper SHALL have a facing direction independent of his veloci
 - **THEN** he keeps the pursuit if he can meet it later inside his range before another player
 - **AND** he gives it up if the ball stays out of reach
 
+#### Scenario: He can beat the runner with one more stride
+- **WHEN** a keeper already chasing a low through ball can beat the runner by taking one more stride at the edge of his usual range
+- **THEN** he stays with the pass through the final braking steps and plays it with his feet outside the penalty area
+- **AND** if the runner can reach the pass before it rolls within kicking distance, the keeper gives up the race
+
 #### Scenario: He finishes a controlled pickup
 - **WHEN** a legal loose ball comes under foot control just outside the keeper's scoop range
 - **THEN** he takes the remaining step towards it and attempts to gather it within normal reach

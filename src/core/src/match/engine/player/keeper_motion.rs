@@ -7,8 +7,8 @@ use crate::r#match::engine::ball::ball::frame::GoalFrame;
 use crate::r#match::engine::ball::ball::{BallRoll, LOOSE_CLAIM_DISTANCE};
 use crate::r#match::engine::goal::GOAL_WIDTH;
 use crate::r#match::goalkeepers::states::shared::{
-    KeeperAerialClaim, KeeperDelivery, KeeperFeetDecision, KeeperOneOnOne, KeeperRestPosition,
-    KeeperSetPieceStance, KeeperSetPosition, KeeperSweepLimit,
+    KeeperAerialClaim, KeeperDelivery, KeeperFeetDecision, KeeperOneOnOne, KeeperRead,
+    KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition, KeeperSweepLimit,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::player::state::PlayerState;
@@ -183,20 +183,15 @@ impl KeeperMotion {
         // As he accelerates, the earliest possible touch can move just
         // outside his sweep limit. The ball may still roll into the area
         // he defends. Look for a later touch there before giving up.
-        let defending = matches!(
-            player.state,
-            PlayerState::Goalkeeper(GoalkeeperState::TakeBall | GoalkeeperState::ComingOut)
-        ) && !ctx.tick_context.ball.is_owned
-            && ctx.tick_context.ball.pass_target != Some(player.id)
-            && ctx.tick_context.ball.restart_taker.is_none();
-        let limit = defending.then(|| GoalkeeperSkillProfile::from_ctx(ctx));
+        let limit = KeeperRead::sweeping(ctx)
+            .then(|| KeeperSweepLimit::sweep_axes(ctx, &GoalkeeperSkillProfile::from_ctx(ctx)));
         let arrives = |when| {
             let point = at(when);
             let delta = Self::flat(point - player.position);
             stride.arrival(player, delta, LOOSE_CLAIM_DISTANCE, cap, when) <= when
-                && limit
-                    .as_ref()
-                    .is_none_or(|prof| KeeperSweepLimit::covers(ctx, point, prof))
+                && limit.is_none_or(|axes| {
+                    KeeperSweepLimit::strain(ctx.ball().direction_to_own_goal(), point, axes) <= 1.
+                })
         };
         let mut lo = 0.0;
         // A fast pass may be within a stride for only a few ticks. Search up to

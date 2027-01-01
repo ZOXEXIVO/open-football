@@ -98,7 +98,7 @@ impl KeeperRead {
     /// Come out for a collection within 6–8 m. Once moving he gets
     /// another stride before giving up at the edge of that range.
     const RACE: f32 = 48.0;
-    const PURSUIT_MARGIN: f32 = 12.0;
+    pub(super) const PURSUIT_MARGIN: f32 = 12.0;
     /// A covered carrier this close sets him: 12.5 m.
     const CLOSE_CARRIER: f32 = 100.0;
     /// A ball coming at him from this far sets him, before anticipation
@@ -392,6 +392,28 @@ impl KeeperRead {
         Self::can_sweep(ctx).then_some(GoalkeeperState::ComingOut)
     }
 
+    /// A keeper fetching his restart or receiving a pass also runs in
+    /// TakeBall, but neither is a race against an attacker.
+    pub(crate) fn sweeping(ctx: &StateProcessingContext) -> bool {
+        let ball = &ctx.tick_context.ball;
+        matches!(
+            ctx.player.state,
+            PlayerState::Goalkeeper(GoalkeeperState::ComingOut | GoalkeeperState::TakeBall)
+        ) && !ball.is_owned
+            && ball.pass_target != Some(ctx.player.id)
+            && ball.restart_taker.is_none()
+    }
+
+    pub(crate) fn incoming(ctx: &StateProcessingContext) -> bool {
+        let ball = &ctx.tick_context.positions.ball;
+        ball.position.z < Self::GROUND_BALL
+            && ctx
+                .player
+                .side
+                .is_some_and(|side| ball.velocity.x * side.forward_dir_x() < -BallRoll::STOPPED)
+            && ctx.ball().is_towards_player_with_angle(0.6)
+    }
+
     /// A projected meeting point can be the closest point of a ball he
     /// will never reach. Only leave the angle for a winnable collection.
     pub fn can_sweep(ctx: &StateProcessingContext) -> bool {
@@ -410,21 +432,12 @@ impl KeeperRead {
             return false;
         }
         let prof = GoalkeeperSkillProfile::from_ctx(ctx);
-        let chasing = matches!(
-            ctx.player.state,
-            PlayerState::Goalkeeper(GoalkeeperState::ComingOut | GoalkeeperState::TakeBall)
-        );
+        let chasing = Self::sweeping(ctx);
         let margin = if chasing { Self::PURSUIT_MARGIN } else { 0.0 };
         let reach = Self::RACE * (1.0 + prof.command_of_area * 0.3) + margin + settle;
         // A through ball can start well beyond the ground he defends. Keep
         // running across the area line if the original race is still his.
-        let incoming = (chasing || !ctx.ball().in_own_penalty_area())
-            && ball.position.z < Self::GROUND_BALL
-            && ctx
-                .player
-                .side
-                .is_some_and(|side| ball.velocity.x * side.forward_dir_x() < -BallRoll::STOPPED)
-            && ctx.ball().is_towards_player_with_angle(0.6);
+        let incoming = (chasing || !ctx.ball().in_own_penalty_area()) && Self::incoming(ctx);
         if !incoming
             && (ctx.ball().distance() > reach
                 || !KeeperSweepLimit::covers(ctx, ball.position, &prof))
@@ -435,15 +448,25 @@ impl KeeperRead {
         let running_onto_it = chasing
             && ctx.ball().distance() < 2. * Self::GATHER_REACH
             && Self::meets_in_stride(ctx);
-        if (!reachable && !running_onto_it) || !KeeperSweepLimit::covers(ctx, point, &prof) {
+        // Braking can carry him a fraction past the boundary. If the
+        // roll crosses his boots there, he needn't advance any further.
+        let crosses_boots = incoming
+            && chasing
+            && (point - ctx.player.position).xy().norm_squared() <= LOOSE_CLAIM_DISTANCE.powi(2);
+        let can_meet =
+            (reachable || running_onto_it) && KeeperSweepLimit::covers(ctx, point, &prof);
+        if !can_meet && !crosses_boots {
             return false;
         }
         if incoming {
-            // Use the time to get a boot there, including the turn and stop.
-            // Other players can cut the ball out *before* that meeting point.
-            // Cost already includes reaction time. A runner waiting to
-            // react this tick can still arrive well before the keeper.
-            let mine = KeeperMotion::arrival(ctx.player, point, LOOSE_CLAIM_DISTANCE);
+            // He needs both his own turn and stop and the time it takes
+            // the pass to roll within a boot's reach of his meeting point.
+            // A runner can cut it out before then, even after reacting.
+            let wait = BallRoll::ticks_to(
+                ball.velocity.xy().norm(),
+                (point - ball.position).xy().norm() - LOOSE_CLAIM_DISTANCE,
+            );
+            let mine = KeeperMotion::arrival(ctx.player, point, LOOSE_CLAIM_DISTANCE).max(wait);
             return ctx
                 .tick_context
                 .chase

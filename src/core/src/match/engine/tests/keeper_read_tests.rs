@@ -16,7 +16,7 @@ use crate::r#match::events::{Event, EventCollection};
 use crate::r#match::goalkeepers::states::shared::{
     KeeperAerialClaim, KeeperBallClaim, KeeperFeetDecision, KeeperOneOnOne, KeeperRead,
     KeeperRestPosition, KeeperSetPieceStance, KeeperSetPosition, KeeperShotDive,
-    KeeperShotReaction, KeeperSmother, KeeperSplitStep, ShotInterception,
+    KeeperShotReaction, KeeperSmother, KeeperSplitStep, KeeperSweepLimit, ShotInterception,
 };
 use crate::r#match::goalkeepers::states::state::GoalkeeperState;
 use crate::r#match::goalkeepers::states::{
@@ -27,7 +27,7 @@ use crate::r#match::goalkeepers::states::{
     GoalkeeperTakeBallState, GoalkeeperWalkingState,
 };
 use crate::r#match::player::events::PlayerEvent;
-use crate::r#match::player::keeper_motion::KeeperMotion;
+use crate::r#match::player::keeper_motion::{KeeperIntent, KeeperMotion};
 use crate::r#match::player::state::PlayerState;
 use crate::r#match::player::strategies::passing::CrossType;
 use crate::r#match::player::strategies::players::ops::goalkeeper_skill::GoalkeeperSkillProfile;
@@ -398,6 +398,120 @@ fn keeper_turns_and_meets_the_through_ball_outside_his_area_with_his_feet() {
                 .contains(&field.ball.position)
         );
     }
+}
+
+/// Toulouse – Strasbourg, 2031-04-05_886_872. Start as the pass drops
+/// or during Piekutowski's last strides before he stopped and turned back.
+#[test]
+fn keeper_finishes_a_diagonal_sweep_before_the_runner_can_shoot() {
+    type Engine = FootballEngine<840, 545>;
+    for side in [PlayerSide::Left, PlayerSide::Right] {
+        for bouncing in [true, false] {
+            let (mut field, mut context, _) = scene((450., GOAL_Y));
+            context.total_match_time = if bouncing { 1_445_450 } else { 1_447_110 };
+            context.rng = MatchRng::from_seed(1_447_110);
+            let dir = side.forward_dir_x();
+            let x = |v| side.own_goal_x(840.) + dir * v;
+            let keeper = if side == PlayerSide::Left { 100 } else { 200 };
+            let attackers = outfielders(&field, side.opposite());
+            let runner = *attackers.last().unwrap();
+            let k = player_mut(&mut field, keeper);
+            // Reproduce a normal sweep limit at about (159, 341).
+            k.skills.physical.acceleration = 11.;
+            k.skills.physical.agility = 13.;
+            k.skills.physical.pace = 11.;
+            k.skills.goalkeeping.command_of_area = 10.;
+            k.skills.goalkeeping.communication = 10.;
+            k.skills.goalkeeping.rushing_out = 16.;
+            k.skills.goalkeeping.one_on_ones = 15.;
+            k.skills.mental.anticipation = 14.;
+            k.skills.mental.decisions = 14.;
+            k.skills.mental.bravery = 14.;
+            k.skills.mental.composure = 13.;
+            if bouncing {
+                k.position = Vector3::new(x(124.2), 271.7, 0.);
+                k.velocity = Vector3::new(-dir * 0.075, 0.017, 0.);
+                k.keeper_motion.as_mut().unwrap().facing =
+                    Vector3::new(dir * 0.97, 0.244, 0.).normalize();
+                put(&mut field, runner, x(328.3), 323.4);
+                player_mut(&mut field, runner).velocity = Vector3::new(-dir * 0.515, 0.08, 0.);
+                field.ball.position = Vector3::new(x(287.3), 313.9, 1.17);
+                field.ball.velocity = Vector3::new(-dir * 0.80, 0.167, -0.028);
+            } else {
+                k.position = Vector3::new(x(156.), 334.3, 0.);
+                k.velocity = Vector3::new(dir * 0.235, 0.43, 0.);
+                k.keeper_motion.as_mut().unwrap().facing = k.velocity.normalize();
+                k.transition_to(
+                    PlayerState::Goalkeeper(GoalkeeperState::TakeBall),
+                    TransitionSource::Reset,
+                );
+                k.in_state_time = 83;
+                put(&mut field, runner, x(243.1), 334.1);
+                player_mut(&mut field, runner).velocity = Vector3::new(-dir * 0.515, 0.04, 0.);
+                field.ball.position = Vector3::new(x(204.3), 331.2, 0.);
+                field.ball.velocity = Vector3::new(-dir * 0.287, 0.06, 0.);
+            }
+            field.ball.pass_target_player_id = Some(runner);
+            field.ball.previous_owner = Some(attackers[0]);
+            field.ball.current_tick_cached = context.current_tick();
+            let mut tick = GameTickContext::new(&field, &context.players);
+            let mut data = ResultMatchPositionData::empty();
+            let mut events = EventCollection::new();
+            for i in 0..300 {
+                let step = if i % 2 == 0 {
+                    Engine::game_tick_inner
+                } else {
+                    Engine::game_tick_light
+                };
+                step(&mut field, &mut context, &mut data, &mut tick, &mut events);
+                context.increment_time();
+                let k = field.get_player(keeper).unwrap();
+                assert!(!field.ball.held_in_hands);
+                assert_ne!(field.ball.current_owner, Some(runner));
+                assert!(field.ball.cached_shot_target.is_none());
+                assert_ne!(
+                    k.keeper_motion.unwrap().intent,
+                    KeeperIntent::Retreat,
+                    "{side:?}, bouncing={bouncing}, tick {i}"
+                );
+                if k.statistics.clearances > 0 {
+                    break;
+                }
+            }
+            assert_eq!(
+                field.get_player(keeper).unwrap().statistics.clearances,
+                1,
+                "{side:?}"
+            );
+            assert!(field.ball.velocity.x * dir > 0.);
+            assert!(
+                !context
+                    .penalty_area(side == PlayerSide::Left)
+                    .contains(&field.ball.position)
+            );
+        }
+    }
+}
+
+#[test]
+fn keeper_waits_only_if_the_pass_will_reach_him_before_the_runner() {
+    let (mut field, context, keeper) = scene((700., GOAL_Y));
+    let runner = outfielders(&field, PlayerSide::Left)[0];
+    let state = GoalkeeperState::TakeBall;
+    player_mut(&mut field, keeper)
+        .transition_to(PlayerState::Goalkeeper(state), TransitionSource::Reset);
+    field.ball.position = Vector3::new(660., GOAL_Y, 0.);
+    field.ball.velocity = Vector3::new(0.25, 0., 0.);
+    let limit = read(&field, &context, keeper, |ctx| {
+        KeeperSweepLimit::sweep_axes(ctx, &GoalkeeperSkillProfile::from_ctx(ctx)).0
+    });
+    put(&mut field, keeper, 840. - limit, GOAL_Y);
+    // He is already on the path, but must wait for the ball to roll to him.
+    put(&mut field, runner, 646., GOAL_Y);
+    assert!(!read(&field, &context, keeper, KeeperRead::can_sweep));
+    put(&mut field, runner, 530., GOAL_Y);
+    assert!(read(&field, &context, keeper, KeeperRead::can_sweep));
+    assert!(decide(&mut field, &context, keeper, state, 121).is_none());
 }
 
 #[test]

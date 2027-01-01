@@ -88,9 +88,12 @@ impl StateProcessingHandler for GoalkeeperTakeBallState {
         // exemption from the loose-ball election, and for the same reason:
         // a dead ball is not a loose ball.
         if ctx.tick_context.ball.restart_taker != Some(ctx.player.id) {
-            // Timeout after 120 ticks — but only if ball isn't very close
-            // If ball is close, keep trying instead of giving up
-            if ctx.in_state_time > 120 && ctx.ball().distance() > 10.0 {
+            // A long through ball can take more than 120 decisions to
+            // arrive. The live race above still has him getting there.
+            if ctx.in_state_time > 120
+                && ctx.ball().distance() > 10.0
+                && !(KeeperRead::sweeping(ctx) && KeeperRead::incoming(ctx))
+            {
                 Self::note_exit(ctx, 6);
                 return KeeperRead::from(ctx, ReadLevel::Threat).go();
             }

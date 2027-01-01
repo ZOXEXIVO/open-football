@@ -766,6 +766,24 @@ impl KeeperSweepLimit {
         )
     }
 
+    /// Allow the same extra stride in the interception search and the
+    /// footwork. Otherwise he can stop on the edge of his usual range
+    /// and wait for a pass the runner will take just outside it.
+    pub(crate) fn sweep_axes(
+        ctx: &StateProcessingContext,
+        prof: &GoalkeeperSkillProfile,
+    ) -> (f32, f32) {
+        let axes = Self::axes(prof);
+        if KeeperRead::sweeping(ctx) && KeeperRead::incoming(ctx) {
+            let cap = Self::outermost();
+            return (
+                (axes.0 + KeeperRead::PURSUIT_MARGIN).min(cap.0),
+                (axes.1 + KeeperRead::PURSUIT_MARGIN).min(cap.1),
+            );
+        }
+        axes
+    }
+
     /// The widest territory ANY keeper in the game has.
     pub fn outermost() -> (f32, f32) {
         (Self::off_line(1.0), Self::off_centre(1.0))
@@ -810,7 +828,11 @@ impl KeeperSweepLimit {
         point: Vector3<f32>,
         prof: &GoalkeeperSkillProfile,
     ) -> bool {
-        Self::strain(ctx.ball().direction_to_own_goal(), point, Self::axes(prof)) <= 1.0
+        Self::strain(
+            ctx.ball().direction_to_own_goal(),
+            point,
+            Self::sweep_axes(ctx, prof),
+        ) <= 1.0
     }
 
     /// `point`, pulled back onto the boundary of his territory if it lies
@@ -828,8 +850,7 @@ impl KeeperSweepLimit {
         prof: &GoalkeeperSkillProfile,
     ) -> Vector3<f32> {
         let goal = ctx.ball().direction_to_own_goal();
-        let _ = goal;
-        let strain = Self::strain(goal, point, Self::axes(prof));
+        let strain = Self::strain(goal, point, Self::sweep_axes(ctx, prof));
         if strain <= 1.0 {
             return point;
         }

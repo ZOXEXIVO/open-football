@@ -1,7 +1,89 @@
 //! Seamless tuft colour, lay and exposed ground detail.
 
-use super::{Encoding, Texture, Textures};
+use super::{Blades, Encoding, Texture, Textures};
 use glam::Vec2;
+use std::f32::consts::PI;
+
+/// One curved leaf in texel space. At 512 texels per metre a blade is
+/// only two texels wide, so its edges and its normal share the same coverage.
+pub(super) struct Leaf {
+    root: Vec2,
+    along: Vec2,
+    length: f32,
+    width: f32,
+    bend: f32,
+    light: f32,
+    dry: f32,
+    cut: f32,
+}
+
+impl Leaf {
+    pub(super) fn new(index: u32) -> Self {
+        let random = |offset| Textures::hash01(index * 16 + offset);
+        let coordinate = |axis| Textures::hash(Vec2::new(index as f32, axis)) * Blades::SIZE as f32;
+        let root = Vec2::new(coordinate(1.), coordinate(2.));
+        // A missed blade has a wider spread and keeps its uncut green tip.
+        let standing = f32::from(random(8) < 0.05);
+        let angle = RootZone::lean(root / Blades::SIZE as f32)
+            + (random(2) - 0.5) * (1.24 + 1.5 * standing)
+            + f32::from(random(3) < 0.16) * PI;
+        let (sin, cos) = angle.sin_cos();
+        Self {
+            root,
+            along: Vec2::new(sin, cos),
+            length: (10. + 9. * random(4)) * (1. + 0.6 * standing),
+            width: 1.85 + 0.85 * random(10),
+            bend: (random(5) - 0.5) * 0.58,
+            light: 0.74 + 0.52 * random(6),
+            dry: 0.27 + 0.46 * random(7),
+            cut: (1. - standing) * (0.25 + 0.75 * random(9)),
+        }
+    }
+
+    // Scan the longer axis so each texel is visited once, even on a diagonal.
+    // Project the texel centre onto the cross section before wrapping the
+    // address. Rounding points along the spine leaves holes and doubled edges.
+    pub(super) fn paint(&self, blades: &mut Blades) {
+        let across = Vec2::new(self.along.y, -self.along.x);
+        let major = usize::from(self.along.y.abs() >= self.along.x.abs());
+        let minor = 1 - major;
+        let start = self.root[major];
+        let span = self.length * self.along[major];
+        let low = start.min(start + span);
+        let high = start.max(start + span);
+        let scale = across[minor];
+        let bend = self.bend / scale;
+        let wrap = |v: i32| v.rem_euclid(Blades::SIZE as i32) as usize;
+        for row in low.floor() as i32..high.ceil() as i32 {
+            let t = ((row as f32 + 0.5 - start) / span).clamp(0., 1.);
+            let centre = self.root[minor] + self.length * t * (self.along[minor] + bend * (1. - t));
+            let half = self.width * 0.5 * (1. - t * (0.18 + 0.36 * t));
+            let reach = (half + 0.5) / scale.abs();
+            let tip = Textures::smooth((t - 0.88) / 0.12) * self.cut;
+            let light = self.light * (0.79 + 0.36 * t) + 0.17 * tip;
+            // Shaded roots run cooler than the sunlit tips.
+            let dry = self.dry + 0.26 * (t - 0.5) + (0.95 - self.dry) * 0.43 * tip;
+            let slope = self.along * (0.32 - 0.20 * t) + across * (self.bend * (1. - 2. * t));
+            let edge = (row as f32 + 1.).min(high) - (row as f32).max(low);
+            for col in (centre - reach).floor() as i32..(centre + reach).ceil() as i32 {
+                let distance = (col as f32 + 0.5 - centre) * scale;
+                let cover = edge * Textures::smooth(half + 0.5 - distance.abs());
+                if cover == 0. {
+                    continue;
+                }
+                let (x, y) = if major == 1 { (col, row) } else { (row, col) };
+                let index = wrap(y) * Blades::SIZE as usize + wrap(x);
+                // A shaded leaf can cover a brighter one. The two sides of
+                // its folded face catch light at slightly different angles.
+                blades.lit[index] += (light - blades.lit[index]) * cover;
+                blades.dry[index] += (dry - blades.dry[index]) * cover;
+                let face = (slope + across * (0.31 * distance)) * 112.;
+                let previous = Vec2::from_array(blades.lay[index].map(f32::from));
+                blades.lay[index] = previous.lerp(face, cover).to_array().map(|v| v as i8);
+            }
+        }
+    }
+}
 
 pub(super) struct RootZone;
 
@@ -27,7 +109,7 @@ impl RootZone {
         Self::bed(uv, Vec2::new(47., 29.), 59.)
     }
 
-    pub(super) fn lean(uv: Vec2) -> f32 {
+    fn lean(uv: Vec2) -> f32 {
         0.32 * Self::roots(uv) + 0.09 * Self::bed(uv, Vec2::new(73., 53.), 179.)
     }
 
@@ -109,6 +191,38 @@ impl Textures {
 mod tests {
     use super::*;
     use crate::render::texture::Filter;
+
+    #[test]
+    fn diagonal_blades_keep_their_colour_and_lean_across_tile_corners() {
+        let wrap = |v: f32| (v.floor() as i32).rem_euclid(Blades::SIZE as i32) as usize;
+        // Each blade crosses both seams, once for each scan direction.
+        for direction in [
+            Vec2::new(0.6, 0.8),
+            Vec2::new(-0.6, -0.8),
+            Vec2::new(0.8, -0.6),
+            Vec2::new(-0.8, 0.6),
+        ] {
+            let mut blades = Textures::seed();
+            let leaf = Leaf {
+                root: Vec2::splat(0.25) - direction * 7.5,
+                along: direction,
+                length: 15.,
+                width: 2.4,
+                bend: 0.,
+                light: 1.1,
+                dry: 0.3,
+                cut: 0.,
+            };
+            leaf.paint(&mut blades);
+            for step in 1..15 {
+                let point = leaf.root + direction * step as f32;
+                let i = wrap(point.y) * Blades::SIZE as usize + wrap(point.x);
+                assert!(blades.lit[i] > 0.65 && blades.dry[i] < 0.65);
+                let tilt = Vec2::from_array(blades.lay[i].map(f32::from));
+                assert!(tilt.dot(direction) > 0.);
+            }
+        }
+    }
 
     #[test]
     fn neighbouring_patches_meet_on_all_sides() {

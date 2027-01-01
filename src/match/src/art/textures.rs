@@ -20,7 +20,7 @@ use std::path::Path;
 use std::time::Instant;
 
 mod grass;
-use grass::RootZone;
+use grass::{Leaf, RootZone};
 
 pub(crate) struct Blades {
     lit: Vec<f32>,
@@ -1861,105 +1861,11 @@ impl Textures {
     }
 
     fn paint_leaves(blades: &mut Blades, limit: u32) {
-        /// Texels on a side. Against the two-metre tile in `Pitch::TURF_TILE`
-        /// this is 512 to the metre, which puts a 4 mm blade at two texels
-        /// across — the floor for anything that has to survive minification,
-        /// and the reason the tile is not any larger than it is.
-        const SIZE: u32 = Blades::SIZE;
-        // Scatter the roots evenly so the floor stays covered. Neighbours
-        // share a lean and colour without being planted in regular bunches.
-        const BLADES: u32 = Blades::COUNT;
-
-        const LENGTH: f32 = 14.5;
-        const BREADTH: f32 = 2.25;
-        /// Individual leaf angles vary around the lean of the local tuft.
-        const SCATTER: f32 = 0.53;
-        /// Keep a minority lying back against the roller.
-        const LAID_BACK: f32 = 0.16;
-        /// Lateral bend at the tip as a fraction of length.
-        const CURL: f32 = 0.24;
-        // The occasional missed blade stands taller and keeps its green tip.
-        const STANDING: f32 = 0.05;
-        const CUT: f32 = 0.105;
-
-        let Blades {
-            lit,
-            dry,
-            lay,
-            next,
-            ..
-        } = blades;
-        let stop = (*next + limit).min(BLADES);
-        for blade in *next..stop {
-            let seed = blade * 16;
-            let root = Vec2::new(
-                Self::hash01(seed) * SIZE as f32,
-                Self::hash01(seed + 1) * SIZE as f32,
-            );
-            // V follows each pass and reverses with the roller.
-            let laid_back = f32::from(Self::hash01(seed + 3) < LAID_BACK) * PI;
-            // Whether the cylinder went over this one — see `STANDING`. One
-            // number rather than three tests, because everything a missed
-            // blade does differently is the same fact about it: nothing cut
-            // it and nothing pressed it down.
-            let standing = f32::from(Self::hash01(seed + 8) < STANDING);
-            let angle = (Self::hash01(seed + 2) - 0.5) * 2.0 * SCATTER * (1.0 + 1.4 * standing)
-                + RootZone::lean(root / SIZE as f32)
-                + laid_back;
-            let (sin, cos) = angle.sin_cos();
-            let along = Vec2::new(sin, cos);
-            let across = Vec2::new(cos, -sin);
-
-            let length = LENGTH * (0.7 + 0.6 * Self::hash01(seed + 4)) * (1.0 + 0.7 * standing);
-            let curl = (Self::hash01(seed + 5) - 0.5) * 2.0 * CURL;
-            // The strongest colour differences belong to the tuft. Vary
-            // the cut itself so only scattered tips catch the light.
-            let leaf = 0.76 + 0.48 * Self::hash01(seed + 6);
-            let sear = 0.35 + 0.30 * Self::hash01(seed + 7);
-            let tip = (1.0 - standing) * (0.25 + 0.75 * Self::hash01(seed + 9));
-
-            let steps = length.ceil().max(1.0) as u32;
-            for step in 0..=steps {
-                let t = step as f32 / steps as f32;
-                // A quadratic bend: straight out of the root, curling over
-                // toward the tip.
-                let spine = root + along * (length * t) + across * (curl * length * t * t);
-                // A blade tapers, and its tip is the part the light finds —
-                // gently, for the same reason the spread above is narrow.
-                let half = BREADTH * 0.5 * (1.0 - 0.5 * t);
-                let slope = along * (0.29 - 0.17 * t) + across * (curl * t);
-                let cut = Self::smooth((t - (1.0 - CUT)) / CUT) * tip;
-                let bright = leaf * (0.87 + 0.23 * t) + 0.16 * cut;
-                let dried = sear + (0.95 - sear) * 0.43 * cut;
-
-                let reach = half.ceil() as i32 + 1;
-                for offset in -reach..=reach {
-                    // Soft at the edge. A blade two texels wide with hard sides
-                    // is a dotted line the moment the mip chain gets hold of it
-                    // — see the softened edge in [`Self::cords`].
-                    let distance =
-                        offset as f32 + spine.fract().dot(across) - 0.5 * (across.x + across.y);
-                    let cover = Self::smooth(half + 0.5 - distance.abs());
-                    if cover <= 0.0 {
-                        continue;
-                    }
-                    let point = spine + across * offset as f32;
-                    let x = (point.x.round() as i32).rem_euclid(SIZE as i32) as u32;
-                    let y = (point.y.round() as i32).rem_euclid(SIZE as i32) as u32;
-                    let index = (y * SIZE + x) as usize;
-                    // Later leaves cover earlier ones, including shaded leaves.
-                    // Keeping only brighter overlaps combs the sward into felt.
-                    lit[index] += (bright - lit[index]) * cover;
-                    dry[index] += (dried - dry[index]) * cover;
-                    let face = (slope + across * (0.26 * distance)) * 112.;
-                    let last = Vec2::new(lay[index][0] as f32, lay[index][1] as f32);
-                    let tilt = last.lerp(face, cover);
-                    lay[index] = [tilt.x as i8, tilt.y as i8];
-                }
-            }
+        let stop = (blades.next + limit).min(Blades::COUNT);
+        for index in blades.next..stop {
+            Leaf::new(index).paint(blades);
         }
-
-        *next = stop;
+        blades.next = stop;
     }
 
     pub(crate) fn harvest(blades: Blades, shade: Color) -> Turf<Texture> {

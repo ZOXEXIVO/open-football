@@ -15,11 +15,12 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 use wasm_bindgen::JsValue;
 
-/// Built a course at a time. The apron and pitch share a single grass tile.
+/// The pitch and apron share the blade colour and growth maps.
 pub struct Ground {
     upkeep: Upkeep,
     style: Pattern,
     grass: Handle<Map>,
+    detail: Handle<Map>,
     pub draws: DrawList,
 }
 
@@ -38,11 +39,13 @@ impl Ground {
         let style = Pattern::from_id(venue.field_style).for_tier(tier);
         let sheets = harvest(upkeep.sward());
         let grass = Map::upload(surface, Held::Sheets, sheets.albedo)?;
+        let relief = Map::upload(surface, Held::Sheets, sheets.relief)?;
+        let detail = Map::upload(surface, Held::Sheets, Textures::turf_detail())?;
         let material = Material {
             color: [0.98, 0.96, 0.81, 1.],
             albedo: Some(grass.clone()),
-            normal: Some(Map::upload(surface, Held::Sheets, sheets.relief)?),
-            turf_detail: Some(Map::upload(surface, Held::Sheets, Textures::turf_detail())?),
+            normal: Some(relief),
+            turf_detail: Some(detail.clone()),
             roughness: 0.92,
             reflectance: 0.11,
             casts_shadow: false,
@@ -55,6 +58,7 @@ impl Ground {
             upkeep,
             style,
             grass,
+            detail,
             draws,
         })
     }
@@ -64,6 +68,7 @@ impl Ground {
         let material = Material {
             color: [0.84 * tint.x, 0.76 * tint.y, 0.58 * tint.z, 1.],
             albedo: Some(self.grass.clone()),
+            turf_detail: Some(self.detail.clone()),
             roughness: 1.,
             reflectance: 0.,
             casts_shadow: false,

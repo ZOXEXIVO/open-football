@@ -20,7 +20,7 @@ uniform highp int flags;
 uniform sampler2D albedo;
 uniform sampler2D relief;
 uniform sampler2D fabric;
-uniform sampler2D turfDetail;
+uniform highp sampler2D turfDetail;
 uniform sampler3D tone;
 uniform highp sampler2DShadow sunDepth;
 uniform mat4 sunProjection;
@@ -39,12 +39,30 @@ vec3 display(vec3 linear) {
     return texture(tone, coords).rgb;
 }
 
-vec3 mappedNormal() {
+vec3 mappedNormal(vec2 coords) {
     vec3 n = normalize(surfaceNormal);
     if (!enabled(2)) return n;
     vec3 t = normalize(surfaceTangent.xyz - dot(surfaceTangent.xyz,n) * n);
     vec3 b = cross(n,t) * surfaceTangent.w;
-    return normalize(mat3(t,b,n) * (texture(relief,uv).rgb * 2.0 - 1.0));
+    return normalize(mat3(t,b,n) * (texture(relief,coords).rgb * 2.0 - 1.0));
+}
+
+// Read the tuft and soil channels at field scale, oblique to both mowing
+// directions. A fixed mip keeps the roots anchored during zooms.
+vec3 grass(out vec2 bladeUV) {
+    vec2 patchUV = mat2(0.8, 0.6, -0.6, 0.8) * world.xz / 88.0;
+    vec2 growth = textureLod(turfDetail, patchUV, 0.0).rg - 0.5;
+    bladeUV = uv + growth * vec2(0.26, 0.055);
+    vec3 leaves = texture(albedo, bladeUV).rgb;
+    // The last mip of the 1024-square sheet holds the venue's grass colour.
+    vec3 mean = textureLod(albedo, vec2(0.5), 10.0).rgb;
+
+    // Use the area a pixel covers on the ground, including foreshortening.
+    // Around one square centimetre several blades start to share a pixel.
+    float footprint = sqrt(abs(determinant(mat2(dFdx(world.xz), dFdy(world.xz)))));
+    float resolved = 0.01 / (0.01 + footprint);
+    vec3 tint = 1.0 + vec3(0.22, 0.055, -0.11) * growth.x + 0.10 * growth.y;
+    return mix(mean, leaves, 0.15 + 0.85 * resolved) * tint;
 }
 
 // Pair adjacent samples of a 1,3,4,3,1 tent. Hardware interpolates the
@@ -121,7 +139,8 @@ void turf(inout vec3 base, inout vec3 n, inout vec3 factors) {
 vec3 lit(vec3 base, vec3 n) {
     vec3 factors = finish;
     if (enabled(4)) factors.xy *= texture(fabric, uv).gb;
-    if (enabled(1024)) turf(base, n, factors);
+    // Only the playing surface carries relief and wear.
+    if (enabled(1024) && enabled(2)) turf(base, n, factors);
     vec3 v = normalize(eye-world);
     vec3 h = normalize(v+sun);
     float nl = max(0.0,dot(n,sun));
@@ -149,7 +168,6 @@ vec3 lit(vec3 base, vec3 n) {
 
 void main() {
     vec4 base = baseColor * color;
-    if (enabled(1024)) base.a = 1.0;
     if (enabled(2048)) {
         // The paint runs from -1 to +1. For a subpixel line, spread its
         // coverage across adjacent pixels while keeping the total opacity.
@@ -158,14 +176,20 @@ void main() {
         float coverage = clamp(0.5 + max(0.5, halfWidth) - distancePx, 0.0, 1.0);
         base.a = coverage * min(1.0, 2.0 * halfWidth);
     }
-    if (enabled(1)) base *= texture(albedo,uv * uvScale);
+    vec2 normalUV = uv;
+    if (enabled(1024)) {
+        base.rgb *= grass(normalUV);
+        base.a = 1.0;
+    } else if (enabled(1)) {
+        base *= texture(albedo,uv * uvScale);
+    }
     // Keep the edge of a magnified shirt print one pixel wide.
     if (enabled(512)) {
         float width = max(fwidth(base.a), 0.0001);
         base.a = clamp(0.5 + (base.a - 0.5) / width, 0.0, 1.0);
     }
     if (cutoff >= 0.0 && base.a < cutoff) discard;
-    vec3 light = enabled(8) ? base.rgb : lit(base.rgb,mappedNormal());
+    vec3 light = enabled(8) ? base.rgb : lit(base.rgb,mappedNormal(normalUV));
     float fog = clamp((distance(world,eye)-82.0) / (670.0-82.0),0.0,1.0);
     if (!enabled(256)) light = mix(light, linearLight(vec3(0.66,0.77,0.85)),fog);
     result = vec4(display(max(light,vec3(0))),enabled(16) ? base.a : 1.0);
