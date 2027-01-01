@@ -22,7 +22,8 @@ use crate::r#match::player::statistics::MatchStatisticType;
 use crate::r#match::squad::{OmittedPlayer, SelectionReading};
 use crate::r#match::{FixtureContext, MatchTie};
 use crate::r#match::{MatchSquad, RecordingArtifacts, ResultMatchPositionData};
-use crate::{MatchTacticType, PlayerPositionType};
+use crate::shared::FullName;
+use crate::{MatchTacticType, PlayerCollection, PlayerPositionType};
 use rustc_hash::FxHashMap;
 use serde::{Deserialize, Serialize};
 
@@ -362,6 +363,14 @@ impl MatchResultRaw {
     }
 }
 
+/// The part of a temporary call-up that must survive the next squad selection.
+#[derive(Debug, Clone)]
+pub struct SquadStandIn {
+    pub id: u32,
+    pub name: FullName,
+    pub position: PlayerPositionType,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FieldSquad {
     pub team_id: u32,
@@ -392,6 +401,10 @@ pub struct FieldSquad {
     pub starter_slots: Vec<(u32, PlayerPositionType)>,
     #[serde(default)]
     pub substitute_slots: Vec<(u32, PlayerPositionType)>,
+    /// Filled by the coordinator after engine play, including for remote matches.
+    /// Kept in match history without changing the worker protocol.
+    #[serde(skip)]
+    pub stand_ins: Box<[SquadStandIn]>,
 }
 
 impl Default for FieldSquad {
@@ -412,6 +425,7 @@ impl FieldSquad {
             selection: Default::default(),
             starter_slots: Vec::new(),
             substitute_slots: Vec::new(),
+            stand_ins: Box::default(),
         }
     }
 
@@ -430,7 +444,20 @@ impl FieldSquad {
                 .map(|p| (p.id, p.tactical_position.current_position))
                 .collect(),
             substitute_slots: Vec::new(),
+            stand_ins: Box::default(),
         }
+    }
+
+    pub fn record_stand_ins(&mut self, pool: &PlayerCollection) {
+        self.stand_ins = self
+            .dressing_room()
+            .filter_map(|id| pool.find(id))
+            .map(|player| SquadStandIn {
+                id: player.id,
+                name: player.full_name.clone(),
+                position: player.position(),
+            })
+            .collect();
     }
 
     pub fn mark_substitute_used(&mut self, player_id: u32) {

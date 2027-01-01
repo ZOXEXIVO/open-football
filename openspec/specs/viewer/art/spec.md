@@ -95,6 +95,11 @@ Worn patches SHALL change both the visible grass cover and the way the ground ca
 - **THEN** blade clumps, flattened or exposed patches and paint over the grass are distinguishable nearby
 - **AND** the wide view has no visible tile boundaries, crawling grain, harsh repeating scratches or flashing markings
 
+#### Scenario: A diagonal blade crosses a texture corner
+- **WHEN** a close view follows a curved blade across the edge or corner of a repeating grass tile
+- **THEN** the blade tapers from a shaded root to a lighter tip without gaps, doubled edges or a change of lean at the seam
+- **AND** the relief follows the same curve as the blade's colour, with pale ends on cut blades and green tips on taller blades missed by the mower
+
 #### Scenario: Following the cut at grass level
 - **WHEN** the camera travels down a mowing pass and crosses into the next one
 - **THEN** nearby tufts have a coherent direction within the pass and lie the other way across the soft transition
@@ -103,6 +108,7 @@ Worn patches SHALL change both the visible grass cover and the way the ground ca
 #### Scenario: Panning and zooming over the same patch
 - **WHEN** a broadcast pan and a low oblique camera move across a striped field and a plain field, including while playback is paused
 - **THEN** the same tufts and worn areas stay in place as finer detail fades smoothly with distance
+- **AND** where several blades share a pixel, their colours blend towards the venue's grass colour while larger patches of growth remain visible
 - **AND** there are no traveling light bands, rippling shadows in the grass, shimmering edges or artificial stripes on the plain field
 
 #### Scenario: The broadcast follows a pass across open grass

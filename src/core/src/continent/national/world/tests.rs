@@ -588,6 +588,58 @@ fn global_tournament_result_updates_caps_schedule_and_match_result() {
     );
 }
 
+#[test]
+fn match_history_keeps_only_the_stand_ins_named_on_each_team_sheet() {
+    let date = d(2028, 9, 10);
+    for level in [NationalTeamLevel::Senior, NationalTeamLevel::Under21] {
+        let countries = vec![
+            make_country(121, 1, "Kyrgyzstan", vec![], 4000),
+            make_country(126, 1, "Maldives", vec![], 2000),
+        ];
+        let mut continents = vec![make_continent(1, countries)];
+        let fixture = GlobalCompetitionFixture {
+            home_entitled: false,
+            level,
+            home_country_id: 121,
+            away_country_id: 126,
+            tournament_idx: 0,
+            phase: NationalCompetitionPhase::Knockout,
+            group_idx: 0,
+            fixture_idx: 0,
+        };
+        let mut raw = synth_match_result(1, 0, None);
+        for (id, sheet) in [
+            (121, &mut raw.left_team_players),
+            (126, &mut raw.right_team_players),
+        ] {
+            let squad =
+                NationalSquadBuilder::build_for_level(&mut continents, id, date, level).unwrap();
+            *sheet = FieldSquad::from_team(&squad);
+        }
+        let result =
+            GlobalTournamentMatch::apply(&mut continents, &fixture, &raw, date, "WC", "World Cup");
+        let history = result.copy_without_data_positions().details.unwrap();
+        for sheet in [&history.left_team_players, &history.right_team_players] {
+            let country = WorldCountryLookup::find_mut(&mut continents, sheet.team_id).unwrap();
+            let pool = match level {
+                NationalTeamLevel::Senior => &mut country.national_team.generated_squad,
+                NationalTeamLevel::Under21 => &mut country.u21_national_team.generated_squad,
+            };
+            assert_eq!(sheet.stand_ins.len(), 18);
+            assert!(pool.len() > sheet.stand_ins.len());
+            for (id, saved) in sheet.dressing_room().zip(&sheet.stand_ins) {
+                let player = pool.find(id).unwrap();
+                assert_eq!(saved.id, id);
+                assert_eq!(saved.name.first_name, player.full_name.first_name);
+                assert_eq!(saved.name.last_name, player.full_name.last_name);
+                assert_eq!(saved.position, player.position());
+            }
+            pool.clear();
+            assert_eq!(sheet.stand_ins[0].position, PlayerPositionType::Goalkeeper);
+        }
+    }
+}
+
 /// Emergency call-up must use the world-wide candidate pool and bump
 /// the EmergencyCallupMetrics counter so operators can detect when the
 /// regular break-start path was missed.

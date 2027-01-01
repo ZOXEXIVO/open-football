@@ -46,9 +46,10 @@ impl GlobalTournamentMatch {
             away_country_id
         );
 
+        let mut details = raw.copy_without_data_positions();
         WorldNationalCompetitions::apply_match_effects(
             continents,
-            raw,
+            &mut details,
             date,
             fixture.level,
             home_country_id,
@@ -73,7 +74,7 @@ impl GlobalTournamentMatch {
             home_team_id: home_country_id,
             away_team_id: away_country_id,
             score,
-            details: Some(raw.copy_without_data_positions()),
+            details: Some(details),
             friendly: false,
         }
     }

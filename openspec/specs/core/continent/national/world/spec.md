@@ -15,9 +15,16 @@ Each national-team competition (World Cup, continental championship, etc.) SHALL
 ### Requirement: National-team match outcomes update world-wide player and country state
 Every competitive international fixture SHALL apply one result for its edition and level across club borders. It SHALL reconcile both national schedules, level-specific caps and goals, appropriate reputation, ratings, exact playing stints including extra time, injury events, fatigue, recovery, readiness and development exposure. Shared physical effects SHALL follow the player back to his club while club competition statistics remain separate.
 
+For continental and global competitions, the stored match result SHALL retain the ID, name and natural position of each temporary player on either team sheet, including unused substitutes. Each team sheet SHALL draw these details from its country's squad at the fixture's level.
+
 #### Scenario: A player based on a different continent than his national team appears in a match
 - **WHEN** a foreign-based international plays 120 minutes, suffers a knock and his result is delivered twice
 - **THEN** both schedules record one result, he receives one cap, the correct goals and reputation, and his club sees one 120-minute load and the injury
+
+#### Scenario: Generated players leave the national squad
+- **WHEN** a later call-up replaces the senior or U21 squad after a match that used temporary players
+- **THEN** both team sheets still identify the original starters and substitutes by ID, name and position, even in a copy of the result without replay positions
+- **AND** generated players omitted from the match sheet or selected only at the other level are absent
 
 ### Requirement: Senior international reputation gain is weighted by country strength
 A player's reputation gain from a senior international appearance SHALL scale with his country's reputation, bounded between 0.4x and 2.0x of the base gain, and SHALL scale further with goals scored (capped at 3 goals counted).

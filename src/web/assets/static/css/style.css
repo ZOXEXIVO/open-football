@@ -8096,7 +8096,14 @@ a.fm-seasonstep-arrow:hover {
     transition: color 0.12s;
 }
 
-.fm-sb-goal:hover {
+/* Stand-ins have no profile link. */
+.fm-sb-goal:not([href]),
+.fm-motm-name:not([href]),
+.fm-squad-player:not([href]) {
+    text-decoration: none;
+}
+
+.fm-sb-goal[href]:hover {
     color: #0d6efd;
 }
 
@@ -8207,7 +8214,7 @@ a.fm-seasonstep-arrow:hover {
     transition: color 0.15s;
 }
 
-.fm-motm-name:hover {
+.fm-motm-name[href]:hover {
     color: #0d6efd;
 }
 
@@ -8464,7 +8471,7 @@ a.fm-seasonstep-arrow:hover {
     transition: all 0.12s;
 }
 
-.fm-squad-player:hover {
+.fm-squad-player[href]:hover {
     color: #d8dee4;
     background: rgba(255, 255, 255, 0.03);
 }
@@ -10471,7 +10478,7 @@ html.match-scroll-locked body {
     }
 }
 
-/* Keep the version and country prompt together when the controls need a second row. */
+/* On small home screens, keep Process beside the title and wrap the other actions below. */
 @media (max-width: 679.98px) {
     .fm-header:has(> .fm-home-logo) {
         flex-wrap: wrap;
@@ -10479,13 +10486,39 @@ html.match-scroll-locked body {
 
     .fm-home-logo + .fm-header-title {
         min-height: 50px;
+        padding-block: 6px;
         padding-right: 8px;
     }
 
     .fm-home-logo ~ .fm-header-actions {
+        display: contents;
+    }
+
+    .fm-home-logo ~ .fm-header-actions::after {
+        content: "";
         flex-basis: 100%;
-        min-height: 38px;
         border-top: 1px solid #e0e3e6;
+    }
+
+    .fm-home-logo ~ .fm-header-actions .fm-process-btn {
+        display: grid;
+        padding-inline: 6px;
+        margin-bottom: 0;
+    }
+
+    /* Keep the translated label's width while the spinner is visible. */
+    .fm-home-logo ~ .fm-header-actions .fm-processing > * {
+        grid-area: 1 / 1;
+    }
+
+    .fm-home-logo ~ .fm-header-actions .fm-processing .fm-process-label {
+        display: block;
+        visibility: hidden;
+    }
+
+    .fm-home-logo ~ .fm-header-actions > :not(.fm-process-btn) {
+        order: 1;
+        min-height: 37px;
     }
 
     .fm-home-logo ~ .fm-header-actions .fm-date {

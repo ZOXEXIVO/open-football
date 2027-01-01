@@ -1698,6 +1698,8 @@ A composed player who plays out from the back SHALL ride pressure that makes a l
 
 The simulated goalkeeper SHALL have a facing direction independent of his velocity. His facing, momentum, footing and physical ability SHALL constrain the distance and direction he can cover before contact. On a committed approach to a loose ball, cross or one-on-one stand-off point he SHALL turn into the approach, drive toward the reachable meeting point and brake for the next action. These constraints SHALL apply with replay recording disabled.
 
+Only a keeper already chasing a loose, low through ball rolling towards him SHALL gain up to one extra stride in both depth and width. The meeting point and the keeper's footwork SHALL use the same extended range, capped at the maximum sweep range for any keeper. Receiving a pass intended for him or taking a restart SHALL give him no such extension.
+
 #### Scenario: He changes from retreating to collecting
 - **WHEN** a keeper dropping toward his line becomes favourite for an uncontested ball behind one shoulder and has room for a run
 - **THEN** he opens toward the interception, accelerates into forward steps and arrives under control
@@ -1735,9 +1737,15 @@ The simulated goalkeeper SHALL have a facing direction independent of his veloci
 - **AND** he gives it up if the ball stays out of reach
 
 #### Scenario: He can beat the runner with one more stride
-- **WHEN** a keeper already chasing a low through ball can beat the runner by taking one more stride at the edge of his usual range
+- **WHEN** a keeper already chasing a low diagonal through ball can beat the runner by taking one more stride at the edge of his usual range
 - **THEN** he stays with the pass through the final braking steps and plays it with his feet outside the penalty area
-- **AND** if the runner can reach the pass before it rolls within kicking distance, the keeper gives up the race
+- **AND** if braking takes him just beyond the limit, he can still play a ball that rolls across his boots without advancing farther
+
+#### Scenario: The keeper reaches the path of a slow pass first
+- **WHEN** the keeper can reach the path of an incoming through ball before the runner but must wait for the ball
+- **THEN** he can play it only once he has turned and braked and the ball has rolled within kicking distance
+- **AND** he continues a winning pursuit past the usual 120-tick timeout
+- **AND** he gives up the race if another player can intercept at or before that first touch
 
 #### Scenario: He finishes a controlled pickup
 - **WHEN** a legal loose ball comes under foot control just outside the keeper's scoop range

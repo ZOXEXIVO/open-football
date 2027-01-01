@@ -446,7 +446,7 @@ checksum = "be95d4a884358a21a199689323c29e9256b4a1b315e22f183d155422041d3a9a"
 
 [[package]]
 name = "core"
-version = "2.0.113"
+version = "2.0.114"
 dependencies = [
  "chrono",
  "crossbeam-deque",
@@ -604,7 +604,7 @@ dependencies = [
 
 [[package]]
 name = "database"
-version = "2.0.113"
+version = "2.0.114"
 dependencies = [
  "chrono",
  "core",
@@ -1367,7 +1367,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "match_viewer_build"
-version = "2.0.113"
+version = "2.0.114"
 dependencies = [
  "flate2",
  "wasm-bindgen-cli-support",
@@ -1632,7 +1632,7 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "open_football"
-version = "2.0.113"
+version = "2.0.114"
 dependencies = [
  "chrono",
  "color-eyre",
@@ -2166,7 +2166,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "2.0.113"
+version = "2.0.114"
 
 [[package]]
 name = "shlex"
@@ -2856,7 +2856,7 @@ dependencies = [
 
 [[package]]
 name = "web"
-version = "2.0.113"
+version = "2.0.114"
 dependencies = [
  "aho-corasick",
  "arc-swap",

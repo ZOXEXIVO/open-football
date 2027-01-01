@@ -8,13 +8,27 @@ Defines the match-viewing page and its supporting streamed-replay data delivery:
 ### Requirement: Match page renders the fixture scoreboard and squads
 The system SHALL serve a match page at `/{lang}/match/{match_id}` showing the competition name, full-time score, both teams' goal-scorer lists (with minute and own-goal marker), player of the match, and each side's starting eleven and substitutes with position, rating, and substitution minutes.
 
+The match page SHALL use the recorded team sheets for the scoreboard, desktop and mobile squad lists and any replay. A missing player profile SHALL leave the player's place and match events intact. Only players with profiles SHALL have profile links.
+
 #### Scenario: Viewing a finished league match
 - **WHEN** a client requests `/{lang}/match/{match_id}` for a match that has finished with recorded details
-- **THEN** the response renders the home and away team names/slugs, the score, each goal event linked to the scorer's player page, the player-of-the-match name, and the starting/bench squads for both sides
+- **THEN** the response renders the home and away team names/slugs, the score, each goal event linked to the scorer's player page when a profile exists, the player-of-the-match name, and the starting/bench squads for both sides
 
 #### Scenario: International fixture resolves team identity from countries
 - **WHEN** the requested match's league is `international`
 - **THEN** the "team" name, slug and colours are resolved from the two countries involved rather than from club/team records, and the venue defaults to a generic national-stadium description
+
+#### Scenario: An international squad includes temporary players
+- **WHEN** a senior or U21 match includes temporary players whose call-ups have since ended
+- **THEN** the page uses each saved name first, then looks for the same ID in the country's current squad at that level if the name is missing
+- **AND** the scoreboard, squad lists and replay use the same identity for each player, including the player of the match
+- **AND** a scorer without a profile still appears with the goal minute, with an own goal marked and listed for the opposing side
+
+#### Scenario: An older match has no surviving names for one side
+- **WHEN** the match records both elevens but only eight home starters and no away players can still be identified
+- **THEN** both desktop and mobile lists show all 22 starters and every recorded substitute in team sheet order
+- **AND** each unidentified player has a localized label such as `Player 10`, numbered from one on each side with the bench following the starters
+- **AND** ratings and substitution minutes remain attached to the original players, and the eight available profiles remain linked
 
 #### Scenario: Match not found
 - **WHEN** the requested `match_id` does not exist in the global match store nor in any league's or domestic cup's match collection
@@ -29,7 +43,18 @@ The system SHALL emit, inline in the page, a JSON configuration describing every
 
 #### Scenario: Recordings enabled and viewer available
 - **WHEN** match recordings are enabled for the running instance and the WebAssembly viewer was built
-- **THEN** the page includes the replay stage, loading UI, and a viewer configuration document listing players (with shirt number, appearance, starting/bench flag, photo/face URLs), goal/chance/substitution timelines, and venue capacity/attendance/reputation figures
+- **THEN** the page includes the replay stage, loading UI, and a viewer configuration document listing players (with shirt number, appearance, starting/bench flag and available portrait URLs), goal/chance/substitution timelines, and venue capacity/attendance/reputation figures
+
+#### Scenario: Replay tracks include players without profiles
+- **WHEN** an international recording includes starters and substitutes who have no player profiles
+- **THEN** the viewer receives every recorded ID once with its original side and starting status, so the opening lineups and later substitutions match the recording
+- **AND** each player keeps an available shirt number or takes his team's one-based sheet number
+- **AND** players without profiles use an appearance based on their ID and country, with no photo or face URL
+
+#### Scenario: A stand-in's position is missing
+- **WHEN** a player without a profile has no recorded tactical slot
+- **THEN** the page and viewer use the first available position from his playing stints, his natural position or the position group in his match statistics, in that order
+- **AND** without any of those, a starter takes his place in the starting formation with the goalkeeper first, and a substitute is labelled `SUB`
 
 #### Scenario: Recordings enabled but viewer not built
 - **WHEN** match recordings are enabled but the WebAssembly viewer was not built for this deployment

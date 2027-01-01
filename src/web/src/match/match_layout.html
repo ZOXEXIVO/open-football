@@ -21,7 +21,7 @@
             <a href="{{ home_team_url }}" class="fm-sb-team-name">{{ home_team_name }}</a>
             <div class="fm-sb-goals{% if home_goal_events.len() <= 5 %} fm-sb-goals-expanded{% endif %}" id="home-goals">
                 {% for goal in home_goal_events %}
-                <a href="/{{ lang }}/players/{{ goal.player_slug }}" class="fm-sb-goal">{{ goal.player_name }} {{ goal.minute }}'{% if goal.is_auto_goal %} ({{ i18n.t("own_goal_short") }}){% endif %}</a>
+                <a{% if let Some(slug) = goal.player_slug %} href="/{{ lang }}/players/{{ slug }}"{% endif %} class="fm-sb-goal">{{ goal.player_name }} {{ goal.minute }}'{% if goal.is_auto_goal %} ({{ i18n.t("own_goal_short") }}){% endif %}</a>
                 {% endfor %}
             </div>
             {% if home_goal_events.len() > 5 %}
@@ -37,7 +37,7 @@
             <a href="{{ away_team_url }}" class="fm-sb-team-name">{{ away_team_name }}</a>
             <div class="fm-sb-goals{% if away_goal_events.len() <= 5 %} fm-sb-goals-expanded{% endif %}" id="away-goals">
                 {% for goal in away_goal_events %}
-                <a href="/{{ lang }}/players/{{ goal.player_slug }}" class="fm-sb-goal">{{ goal.player_name }} {{ goal.minute }}'{% if goal.is_auto_goal %} ({{ i18n.t("own_goal_short") }}){% endif %}</a>
+                <a{% if let Some(slug) = goal.player_slug %} href="/{{ lang }}/players/{{ slug }}"{% endif %} class="fm-sb-goal">{{ goal.player_name }} {{ goal.minute }}'{% if goal.is_auto_goal %} ({{ i18n.t("own_goal_short") }}){% endif %}</a>
                 {% endfor %}
             </div>
             {% if away_goal_events.len() > 5 %}
@@ -48,7 +48,7 @@
     <div class="fm-sb-motm">
         {% if player_of_the_match_id > 0 %}
         <span class="fm-motm-label"><span class="fm-motm-star">&#9733;</span>{{ i18n.t("player_of_the_match") }}</span>
-        <a href="/{{ lang }}/players/{{ player_of_the_match_slug }}" class="fm-motm-name">{{ player_of_the_match_name }}</a>
+        <a{% if let Some(slug) = player_of_the_match_slug %} href="/{{ lang }}/players/{{ slug }}"{% endif %} class="fm-motm-name">{{ player_of_the_match_name }}</a>
         {% endif %}
     </div>
 </div>

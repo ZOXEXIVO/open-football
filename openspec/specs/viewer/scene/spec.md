@@ -55,6 +55,11 @@ The viewer SHALL show smaller scuffs around the penalty spots and centre spot, w
 - **THEN** there are small disturbed patches around the restart marks and intermittent scuffs along busy routes, lighter than the wear in either goalmouth
 - **AND** the wear leaves gaps of healthy grass, with no continuous ring, tramlines, or damage beyond the pitch
 
+#### Scenario: The camera follows the ball over the touchline
+- **WHEN** a low camera shows the playing surface and the surrounding apron together
+- **THEN** both show the venue's grass blades and irregular patches of growth in fixed locations
+- **AND** the raised blade detail, scuffs and exposed soil stay on the playing surface
+
 #### Scenario: Revisiting a worn area
 - **WHEN** the viewer pauses, seeks away and returns to a goalmouth, or reopens the same recording at a different rendering quality
 - **THEN** the same major scuffs occupy the same locations relative to the posts and paint, independent of the goalkeeper's current position and the path taken through playback

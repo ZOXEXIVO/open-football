@@ -318,11 +318,7 @@ mod tests {
             main: main.to_vec(),
             substitutes: substitutes.to_vec(),
             substitutes_used: used.to_vec(),
-            selection_omissions: Vec::new(),
-            overlooked: Vec::new(),
-            selection: Default::default(),
-            starter_slots: Vec::new(),
-            substitute_slots: Vec::new(),
+            ..FieldSquad::default()
         }
     }
 

@@ -217,7 +217,7 @@ impl WorldNationalCompetitions {
     fn apply_match_outcome(
         continents: &mut [Continent],
         stamp: &StampedFixture,
-        raw: MatchResultRaw,
+        mut raw: MatchResultRaw,
         date: NaiveDate,
     ) -> Option<MatchResult> {
         let fixture = stamp.fixture.clone();
@@ -259,7 +259,7 @@ impl WorldNationalCompetitions {
 
         Self::apply_match_effects(
             continents,
-            &raw,
+            &mut raw,
             date,
             level,
             home_country_id,
@@ -311,7 +311,7 @@ impl WorldNationalCompetitions {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn apply_match_effects(
         continents: &mut [Continent],
-        raw: &MatchResultRaw,
+        raw: &mut MatchResultRaw,
         date: NaiveDate,
         level: NationalTeamLevel,
         home_country_id: u32,
@@ -321,6 +321,15 @@ impl WorldNationalCompetitions {
         comp_full_name: &str,
         match_id: &str,
     ) {
+        for (country_id, sheet) in [
+            (home_country_id, &mut raw.left_team_players),
+            (away_country_id, &mut raw.right_team_players),
+        ] {
+            if let Some(country) = WorldCountryLookup::find(continents, country_id) {
+                let team = NationalSquadBuilder::team_for_level(country, level);
+                sheet.record_stand_ins(&team.generated_squad);
+            }
+        }
         let appearances = InternationalAppearances::collect(
             raw,
             home_country_id,

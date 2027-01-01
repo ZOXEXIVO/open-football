@@ -1,40 +1,38 @@
 {% extends "match/match_layout.html" %}
 
+{% macro squad(side, url, name, main, subs) %}
+<div class="fm-match-squad fm-match-squad-{{ side }}">
+    <div class="fm-squad-hdr">
+        <span class="fm-squad-hdr-dot fm-squad-hdr-dot-{{ side }}"></span>
+        <a href="{{ url }}" class="fm-squad-title">{{ name }}</a>
+    </div>
+    {% call squad_rows(main, false) %}{% endcall %}
+    <div class="fm-squad-divider">{{ i18n.t("substitutes") }}</div>
+    {% call squad_rows(subs, true) %}{% endcall %}
+</div>
+{% endmacro %}
+
+{% macro squad_rows(group, bench) %}
+    <div class="fm-squad-section">
+        {% for player in group %}
+        <a{% if let Some(slug) = player.slug %} href="/{{ lang }}/players/{{ slug }}"{% endif %} class="fm-squad-player{% if bench %}{% if player.sub_minute.is_some() %} fm-squad-player-subbed{% else %} fm-squad-player-bench{% endif %}{% endif %}{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
+            <small>{{ player.position }}</small>
+            <span class="fm-sp-name">{{ player.last_name }}</span>
+            {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
+            {% if let Some(min) = player.sub_minute %}<span class="fm-sub-badge fm-sub-in"><i class="fa fa-arrow-up"></i> {{ min }}'</span>{% endif %}
+            {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
+            {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
+        </a>
+        {% endfor %}
+    </div>
+{% endmacro %}
+
 {% block content %}
 <div class="fm-page fm-match-page">
     <div class="container-fluid">
         <div class="row">
             <div class="col-xl-2 d-none d-xl-block">
-                <div class="fm-match-squad fm-match-squad-home">
-                    <div class="fm-squad-hdr">
-                        <span class="fm-squad-hdr-dot fm-squad-hdr-dot-home"></span>
-                        <a href="{{ home_team_url }}" class="fm-squad-title">{{ home_team_name }}</a>
-                    </div>
-                    <div class="fm-squad-section">
-                        {% for player in home_squad_main %}
-                        <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                            <small>{{ player.position }}</small>
-                            <span class="fm-sp-name">{{ player.last_name }}</span>
-                            {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                            {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                            {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                        </a>
-                        {% endfor %}
-                    </div>
-                    <div class="fm-squad-divider">{{ i18n.t("substitutes") }}</div>
-                    <div class="fm-squad-section">
-                        {% for player in home_squad_subs %}
-                        <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.sub_minute.is_some() %} fm-squad-player-subbed{% else %} fm-squad-player-bench{% endif %}{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                            <small>{{ player.position }}</small>
-                            <span class="fm-sp-name">{{ player.last_name }}</span>
-                            {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                            {% if let Some(min) = player.sub_minute %}<span class="fm-sub-badge fm-sub-in"><i class="fa fa-arrow-up"></i> {{ min }}'</span>{% endif %}
-                            {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                            {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                        </a>
-                        {% endfor %}
-                    </div>
-                </div>
+                {% call squad("home", home_team_url, home_team_name, home_squad_main, home_squad_subs) %}{% endcall %}
             </div>
             <div class="col-xl-8">
                 {% if match_recordings_enabled && match_viewer_available %}
@@ -228,99 +226,12 @@
                 {% endif %}
             </div>
             <div class="col-xl-2 d-none d-xl-block">
-                <div class="fm-match-squad fm-match-squad-away">
-                    <div class="fm-squad-hdr">
-                        <span class="fm-squad-hdr-dot fm-squad-hdr-dot-away"></span>
-                        <a href="{{ away_team_url }}" class="fm-squad-title">{{ away_team_name }}</a>
-                    </div>
-                    <div class="fm-squad-section">
-                        {% for player in away_squad_main %}
-                        <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                            <small>{{ player.position }}</small>
-                            <span class="fm-sp-name">{{ player.last_name }}</span>
-                            {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                            {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                            {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                        </a>
-                        {% endfor %}
-                    </div>
-                    <div class="fm-squad-divider">{{ i18n.t("substitutes") }}</div>
-                    <div class="fm-squad-section">
-                        {% for player in away_squad_subs %}
-                        <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.sub_minute.is_some() %} fm-squad-player-subbed{% else %} fm-squad-player-bench{% endif %}{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                            <small>{{ player.position }}</small>
-                            <span class="fm-sp-name">{{ player.last_name }}</span>
-                            {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                            {% if let Some(min) = player.sub_minute %}<span class="fm-sub-badge fm-sub-in"><i class="fa fa-arrow-up"></i> {{ min }}'</span>{% endif %}
-                            {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                            {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                        </a>
-                        {% endfor %}
-                    </div>
-                </div>
+                {% call squad("away", away_team_url, away_team_name, away_squad_main, away_squad_subs) %}{% endcall %}
             </div>
         </div>
         <div class="fm-match-squads-mobile d-xl-none">
-            <div class="fm-match-squad fm-match-squad-home">
-                <div class="fm-squad-hdr">
-                    <span class="fm-squad-hdr-dot fm-squad-hdr-dot-home"></span>
-                    <a href="{{ home_team_url }}" class="fm-squad-title">{{ home_team_name }}</a>
-                </div>
-                <div class="fm-squad-section">
-                    {% for player in home_squad_main %}
-                    <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                        <small>{{ player.position }}</small>
-                        <span class="fm-sp-name">{{ player.last_name }}</span>
-                        {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                        {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                        {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                    </a>
-                    {% endfor %}
-                </div>
-                <div class="fm-squad-divider">{{ i18n.t("substitutes") }}</div>
-                <div class="fm-squad-section">
-                    {% for player in home_squad_subs %}
-                    <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.sub_minute.is_some() %} fm-squad-player-subbed{% else %} fm-squad-player-bench{% endif %}{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                        <small>{{ player.position }}</small>
-                        <span class="fm-sp-name">{{ player.last_name }}</span>
-                        {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                        {% if let Some(min) = player.sub_minute %}<span class="fm-sub-badge fm-sub-in"><i class="fa fa-arrow-up"></i> {{ min }}'</span>{% endif %}
-                        {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                        {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                    </a>
-                    {% endfor %}
-                </div>
-            </div>
-            <div class="fm-match-squad fm-match-squad-away">
-                <div class="fm-squad-hdr">
-                    <span class="fm-squad-hdr-dot fm-squad-hdr-dot-away"></span>
-                    <a href="{{ away_team_url }}" class="fm-squad-title">{{ away_team_name }}</a>
-                </div>
-                <div class="fm-squad-section">
-                    {% for player in away_squad_main %}
-                    <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                        <small>{{ player.position }}</small>
-                        <span class="fm-sp-name">{{ player.last_name }}</span>
-                        {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                        {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                        {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                    </a>
-                    {% endfor %}
-                </div>
-                <div class="fm-squad-divider">{{ i18n.t("substitutes") }}</div>
-                <div class="fm-squad-section">
-                    {% for player in away_squad_subs %}
-                    <a href="/{{ lang }}/players/{{ player.slug }}" class="fm-squad-player{% if player.sub_minute.is_some() %} fm-squad-player-subbed{% else %} fm-squad-player-bench{% endif %}{% if player.subbed_off_minute.is_some() %} fm-squad-player-off{% endif %}{% if player.is_player_of_the_match %} fm-squad-player-motm{% endif %}">
-                        <small>{{ player.position }}</small>
-                        <span class="fm-sp-name">{{ player.last_name }}</span>
-                        {% if player.is_player_of_the_match %}<span class="fm-motm-badge">&#9733;</span>{% endif %}
-                        {% if let Some(min) = player.sub_minute %}<span class="fm-sub-badge fm-sub-in"><i class="fa fa-arrow-up"></i> {{ min }}'</span>{% endif %}
-                        {% if let Some(min) = player.subbed_off_minute %}<span class="fm-sub-badge fm-sub-out"><i class="fa fa-arrow-down"></i> {{ min }}'</span>{% endif %}
-                        {% if !player.rating.is_empty() %}<span class="fm-rating-badge fm-rating-{{ player.rating_tier }}">{{ player.rating }}</span>{% endif %}
-                    </a>
-                    {% endfor %}
-                </div>
-            </div>
+            {% call squad("home", home_team_url, home_team_name, home_squad_main, home_squad_subs) %}{% endcall %}
+            {% call squad("away", away_team_url, away_team_name, away_squad_main, away_squad_subs) %}{% endcall %}
         </div>
     </div>
 </div>

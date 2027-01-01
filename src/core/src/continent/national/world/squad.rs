@@ -217,7 +217,7 @@ impl NationalSquadBuilder {
     }
 
     /// Pick the national team at `level` from a country.
-    fn team_for_level(country: &Country, level: NationalTeamLevel) -> &NationalTeam {
+    pub(super) fn team_for_level(country: &Country, level: NationalTeamLevel) -> &NationalTeam {
         match level {
             NationalTeamLevel::Senior => &country.national_team,
             NationalTeamLevel::Under21 => &country.u21_national_team,

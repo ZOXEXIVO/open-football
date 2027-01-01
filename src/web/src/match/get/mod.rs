@@ -15,7 +15,6 @@ use crate::shared::default_handler::{
     MATCH_RENDER_WORKER_VERSION, MATCH_VIEWER_AVAILABLE, MATCH_VIEWER_BYTES, MATCH_VIEWER_VERSION,
     MATCH_VIEWER_WORKER_VERSION,
 };
-use crate::shared::slug::PlayerSlug;
 use crate::views::{self, MenuSection};
 use crate::{ApiError, ApiResult, GameAppData, I18n};
 use askama::Template;
@@ -23,10 +22,10 @@ use axum::extract::{Path, State};
 use axum::response::IntoResponse;
 use core::MatchRuntime;
 use core::NationalTeamLevel;
-use core::Player;
 use core::SimulatorData;
 use core::r#match::MatchStatisticType;
-use core::r#match::{MatchResult, MatchResultRaw};
+use core::r#match::{FieldSquad, MatchResult, MatchResultRaw};
+use core::{MatchTacticType, Player, PlayerFieldPositionGroup, PlayerPositionType, Tactics};
 use serde::{Deserialize, Serialize};
 use shared::Appearance;
 
@@ -81,20 +80,20 @@ pub struct MatchGetTemplate {
     /// drawn from the response alone finishes a fifth of the way in.
     pub match_viewer_bytes: u64,
     pub player_of_the_match_id: u32,
-    pub player_of_the_match_slug: String,
+    pub player_of_the_match_slug: Option<String>,
     pub player_of_the_match_name: String,
     pub match_recordings_enabled: bool,
 }
 
 pub struct GoalEventDisplay {
-    pub player_slug: String,
+    pub player_slug: Option<String>,
     pub player_name: String,
     pub minute: u32,
     pub is_auto_goal: bool,
 }
 
 pub struct MatchPlayer {
-    pub slug: String,
+    pub slug: Option<String>,
     pub last_name: String,
     pub position: String,
     pub sub_minute: Option<u32>,
@@ -297,6 +296,9 @@ struct SubstitutionEventJson {
 #[derive(Serialize)]
 struct PlayerJson {
     id: u32,
+    /// Only the page links to profiles. A stand-in has no profile.
+    #[serde(skip)]
+    slug: Option<String>,
     shirt_number: u8,
     first_name: String,
     last_name: String,
@@ -318,69 +320,149 @@ struct PlayerJson {
     /// His photograph, for a real footballer — `None` for a regen, who has
     /// never been photographed by anybody.
     photo: Option<String>,
-    /// …and the drawn portrait behind it, which every player has: the same
-    /// head his profile page shows, asked for as a cutout so the viewer gets
-    /// a head on transparent ground rather than one on a club-coloured card.
-    ///
-    /// Both are URLs rather than ids because the viewer has no business
-    /// knowing where this game keeps its pictures — it fetches what the page
-    /// hands it, in the order the page hands it, exactly as the profile page
-    /// falls back from one to the other.
-    face: String,
+    /// With no profile portrait the viewer draws the face from the palette.
+    face: Option<String>,
 }
 
 impl PlayerJson {
-    /// Everyone in one squad, in team-sheet order.
-    ///
-    /// `number` carries on across the two calls a side makes (starters, then
-    /// bench), so a squad with no registered shirt numbers still hands out
-    /// 1..18 rather than 1..11 twice.
-    fn append(
-        into: &mut Vec<PlayerJson>,
-        data: &SimulatorData,
-        player_ids: &[u32],
-        is_home: bool,
-        starting: bool,
-        number: &mut u8,
-    ) {
-        for player_id in player_ids {
-            let Some(player) = data.player(*player_id) else {
-                continue;
+    /// The recording is keyed by the original team sheet, even after a later
+    /// call-up has replaced the entire national pool. Resolve each ID once
+    /// for the viewer, the scoreboard and both versions of the squad list.
+    fn squad(
+        page: &MatchGetPage<'_>,
+        result: &MatchResult,
+        details: &MatchResultRaw,
+        is_international: bool,
+    ) -> Vec<Self> {
+        let mut players = Vec::new();
+        for (sheet, team_id, is_home) in [
+            (&details.left_team_players, result.home_team_id, true),
+            (&details.right_team_players, result.away_team_id, false),
+        ] {
+            let national = if is_international {
+                page.data.country(team_id).map(|country| {
+                    match NationalTeamLevel::of_match_id(&result.id) {
+                        NationalTeamLevel::Senior => &country.national_team,
+                        NationalTeamLevel::Under21 => &country.u21_national_team,
+                    }
+                })
+            } else {
+                None
             };
-            into.push(PlayerJson::of(data, player, is_home, starting, *number));
-            *number += 1;
+            for (index, id) in sheet.dressing_room().enumerate() {
+                let stand_in = sheet
+                    .stand_ins
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| (&p.name, p.position))
+                    .or_else(|| {
+                        let player = national?.generated_squad.find(id)?;
+                        Some((&player.full_name, player.position()))
+                    });
+                let profile = if stand_in.is_none() {
+                    page.data.player(id)
+                } else {
+                    None
+                };
+                let name = stand_in
+                    .map(|(name, _)| name)
+                    .or_else(|| profile.map(|p| &p.full_name));
+                let number = (index + 1) as u8;
+                let (first_name, last_name) = match name {
+                    Some(name) => (
+                        name.display_first_name().to_owned(),
+                        name.display_last_name().to_owned(),
+                    ),
+                    None => (String::new(), format!("{} {number}", page.i18n.t("player"))),
+                };
+                let position = match profile {
+                    Some(player) => player.position().get_short_name(),
+                    None => Self::stand_in_position(
+                        sheet,
+                        details,
+                        id,
+                        index,
+                        is_home,
+                        stand_in.map(|(_, pos)| pos),
+                    ),
+                };
+                let country_id =
+                    profile.map_or(if is_international { team_id } else { 0 }, |p| p.country_id);
+                let look = Appearance::of(id, CountrySkin::for_country(page.data, country_id));
+                players.push(Self {
+                    id,
+                    slug: profile.map(Player::slug),
+                    shirt_number: profile
+                        .map(Player::shirt_number)
+                        .filter(|n| *n != 0)
+                        .unwrap_or(number),
+                    first_name,
+                    last_name,
+                    position: position.to_owned(),
+                    is_home,
+                    starting: index < sheet.main.len(),
+                    skin: look.skin as u8,
+                    hair: look.hair as u8,
+                    eyes: look.eyes as u8,
+                    photo: profile
+                        .filter(|p| !p.is_generated())
+                        .map(|_| format!("/api/players/{id}/photo.png")),
+                    face: profile
+                        .map(|_| format!("/api/players/{id}/face.svg?cutout=1&v={FACE_VERSION}")),
+                });
+            }
         }
+        players
     }
 
-    fn of(
-        data: &SimulatorData,
-        player: &Player,
+    fn stand_in_position(
+        sheet: &FieldSquad,
+        details: &MatchResultRaw,
+        id: u32,
+        index: usize,
         is_home: bool,
-        starting: bool,
-        squad_number: u8,
-    ) -> PlayerJson {
-        let shirt_number = player.shirt_number();
-        let look = Appearance::of(player.id, CountrySkin::for_country(data, player.country_id));
-        PlayerJson {
-            id: player.id,
-            shirt_number: if shirt_number == 0 {
-                squad_number
-            } else {
-                shirt_number
-            },
-            first_name: player.full_name.display_first_name().to_string(),
-            last_name: player.full_name.display_last_name().to_string(),
-            position: player.position().get_short_name().to_string(),
-            is_home,
-            starting,
-            skin: look.skin as u8,
-            hair: look.hair as u8,
-            eyes: look.eyes as u8,
-            photo: (!player.is_generated()).then(|| format!("/api/players/{}/photo.png", player.id)),
-            face: format!(
-                "/api/players/{}/face.svg?cutout=1&v={}",
-                player.id, FACE_VERSION
-            ),
+        natural: Option<PlayerPositionType>,
+    ) -> &'static str {
+        let played = sheet.played_slot(id).or_else(|| {
+            details
+                .participation
+                .stints
+                .iter()
+                .find(|stint| stint.player_id == id)
+                .map(|stint| stint.position)
+        });
+        if let Some(position) = played.or(natural) {
+            return position.get_short_name();
+        }
+        if let Some(stats) = details.player_stats.get(&id) {
+            return match stats.position_group {
+                PlayerFieldPositionGroup::Goalkeeper => "GK",
+                PlayerFieldPositionGroup::Defender => "DC",
+                PlayerFieldPositionGroup::Midfielder => "MC",
+                PlayerFieldPositionGroup::Forward => "ST",
+            };
+        }
+        // Older sheets can lack slots. The national XI is in formation
+        // order with the keeper first. Unused substitutes have no played role.
+        if index >= sheet.main.len() {
+            return "SUB";
+        }
+        let formation = if is_home {
+            details.starting_home_tactic
+        } else {
+            details.starting_away_tactic
+        };
+        Tactics::new(formation.unwrap_or(MatchTacticType::T442))
+            .positions()
+            .get(index)
+            .map_or("—", PlayerPositionType::get_short_name)
+    }
+
+    fn full_name(&self) -> String {
+        if self.first_name.is_empty() {
+            self.last_name.clone()
+        } else {
+            format!("{} {}", self.first_name, self.last_name)
         }
     }
 }
@@ -468,10 +550,12 @@ impl<'a> MatchGetPage<'a> {
             &teams,
             is_international,
         );
-        let (motm_id, motm_name, motm_slug) = self.motm(result_details);
-
+        let players = &viewer_config.players;
+        let motm = players
+            .iter()
+            .find(|p| Some(p.id) == result_details.player_of_the_match_id);
         let (competition_name, competition_url) = self.competition(league, match_result);
-        let squads = MatchSquads::of(self.data, result_details, motm_id);
+        let squads = MatchSquads::of(players, result_details);
 
         Ok(MatchGetTemplate {
             css_version: CSS_VERSION,
@@ -487,25 +571,13 @@ impl<'a> MatchGetPage<'a> {
             home_team_name: teams.home_name.clone(),
             home_team_url: teams.home_url,
             home_goals: score.home_team.get(),
-            home_goal_events: GoalEventDisplay::events(
-                self.data,
-                &self.i18n,
-                result_details,
-                score,
-                true,
-            ),
+            home_goal_events: GoalEventDisplay::events(players, result_details, score, true),
             home_squad_main: squads.home_main,
             home_squad_subs: squads.home_subs,
             away_team_name: teams.away_name.clone(),
             away_team_url: teams.away_url,
             away_goals: score.away_team.get(),
-            away_goal_events: GoalEventDisplay::events(
-                self.data,
-                &self.i18n,
-                result_details,
-                score,
-                false,
-            ),
+            away_goal_events: GoalEventDisplay::events(players, result_details, score, false),
             away_squad_main: squads.away_main,
             away_squad_subs: squads.away_subs,
             viewer_config_json: viewer_config.to_script_literal(),
@@ -515,9 +587,9 @@ impl<'a> MatchGetPage<'a> {
             match_render_worker_version: MATCH_RENDER_WORKER_VERSION,
             match_render_host_version: MATCH_RENDER_HOST_VERSION,
             match_viewer_bytes: MATCH_VIEWER_BYTES,
-            player_of_the_match_id: motm_id.unwrap_or(0),
-            player_of_the_match_slug: motm_slug,
-            player_of_the_match_name: motm_name,
+            player_of_the_match_id: motm.map_or(0, |p| p.id),
+            player_of_the_match_slug: motm.and_then(|p| p.slug.clone()),
+            player_of_the_match_name: motm.map(PlayerJson::full_name).unwrap_or_default(),
             // The same flag that decided whether to record decides whether to
             // offer the replay — including for a friendly, which is a youth or
             // reserve league fixture here (`League::friendly`). See `Match::play`
@@ -536,7 +608,7 @@ impl<'a> MatchGetPage<'a> {
         teams: &MatchTeams,
         is_international: bool,
     ) -> ViewerConfigJson {
-        let players = PlayerJson::squad(self.data, result_details);
+        let players = PlayerJson::squad(self, match_result, result_details, is_international);
         let goals = GoalEventJson::from_score(score);
         let chances = result_details
             .chances
@@ -559,18 +631,6 @@ impl<'a> MatchGetPage<'a> {
             substitutions,
             is_international,
         )
-    }
-
-    fn motm(&self, result_details: &MatchResultRaw) -> (Option<u32>, String, String) {
-        let id = result_details.player_of_the_match_id;
-        let name = id
-            .and_then(|id| self.data.player(id))
-            .map(MatchPlayer::full_name)
-            .unwrap_or_default();
-        let slug = id
-            .map(|id| PlayerSlug::history(self.data, id, &name))
-            .unwrap_or_default();
-        (id, name, slug)
     }
 
     fn competition(&self, league: Option<&League>, match_result: &MatchResult) -> (String, String) {
@@ -682,6 +742,7 @@ impl MatchTeams {
     }
 }
 
+#[derive(Default)]
 struct MatchSquads {
     home_main: Vec<MatchPlayer>,
     home_subs: Vec<MatchPlayer>,
@@ -690,107 +751,37 @@ struct MatchSquads {
 }
 
 impl MatchSquads {
-    fn of(
-        data: &SimulatorData,
-        result_details: &MatchResultRaw,
-        motm_id: Option<u32>,
-    ) -> MatchSquads {
-        MatchSquads {
-            home_main: Self::main(
-                data,
-                &result_details.left_team_players.main,
-                motm_id,
-                result_details,
-            ),
-            home_subs: Self::subs(
-                data,
-                &result_details.left_team_players.substitutes,
-                motm_id,
-                result_details,
-            ),
-            away_main: Self::main(
-                data,
-                &result_details.right_team_players.main,
-                motm_id,
-                result_details,
-            ),
-            away_subs: Self::subs(
-                data,
-                &result_details.right_team_players.substitutes,
-                motm_id,
-                result_details,
-            ),
+    fn of(players: &[PlayerJson], details: &MatchResultRaw) -> Self {
+        let mut squads = Self::default();
+        for player in players {
+            let group = match (player.is_home, player.starting) {
+                (true, true) => &mut squads.home_main,
+                (true, false) => &mut squads.home_subs,
+                (false, true) => &mut squads.away_main,
+                (false, false) => &mut squads.away_subs,
+            };
+            group.push(MatchPlayer::from_sheet(player, details));
         }
-    }
-
-    fn main(
-        data: &SimulatorData,
-        ids: &[u32],
-        motm_id: Option<u32>,
-        result_details: &MatchResultRaw,
-    ) -> Vec<MatchPlayer> {
-        ids.iter()
-            .filter_map(|pid| {
-                let mut p = MatchPlayer::from_raw(*pid, data, motm_id, result_details)?;
-                if let Some(sub) = result_details
-                    .substitutions
-                    .iter()
-                    .find(|s| s.player_out_id == *pid)
-                {
-                    p.subbed_off_minute = Some(MatchPlayer::minute(
-                        sub.match_time_ms,
-                        result_details.match_time_ms,
-                    ));
-                }
-                Some(p)
-            })
-            .collect()
-    }
-
-    fn subs(
-        data: &SimulatorData,
-        ids: &[u32],
-        motm_id: Option<u32>,
-        result_details: &MatchResultRaw,
-    ) -> Vec<MatchPlayer> {
-        ids.iter()
-            .filter_map(|pid| {
-                let mut p = MatchPlayer::from_raw(*pid, data, motm_id, result_details)?;
-                if let Some(sub) = result_details
-                    .substitutions
-                    .iter()
-                    .find(|s| s.player_in_id == *pid)
-                {
-                    p.sub_minute = Some(MatchPlayer::minute(
-                        sub.match_time_ms,
-                        result_details.match_time_ms,
-                    ));
-                }
-                // Check if this sub was also later subbed off (sub-of-sub)
-                if let Some(sub_off) = result_details
-                    .substitutions
-                    .iter()
-                    .find(|s| s.player_out_id == *pid)
-                {
-                    p.subbed_off_minute = Some(MatchPlayer::minute(
-                        sub_off.match_time_ms,
-                        result_details.match_time_ms,
-                    ));
-                }
-                Some(p)
-            })
-            .collect()
+        squads
     }
 }
 
 impl MatchPlayer {
-    fn from_raw(
-        player_id: u32,
-        simulator_data: &SimulatorData,
-        motm_id: Option<u32>,
-        result_details: &MatchResultRaw,
-    ) -> Option<MatchPlayer> {
-        let player = simulator_data.player(player_id)?;
+    fn from_sheet(player: &PlayerJson, result_details: &MatchResultRaw) -> Self {
+        let player_id = player.id;
+        let minute = |change: &SubstitutionInfo| {
+            Self::minute(change.match_time_ms, result_details.match_time_ms)
+        };
+        let sub_minute = result_details
+            .substitutions
+            .iter()
+            .find(|change| change.player_in_id == player_id)
+            .map(minute);
+        let subbed_off_minute = result_details
+            .substitutions
+            .iter()
+            .find(|change| change.player_out_id == player_id)
+            .map(minute);
         let (rating, rating_tier) = result_details
             .player_stats
             .get(&player_id)
@@ -808,16 +799,16 @@ impl MatchPlayer {
                 (format!("{:.1}", r), tier)
             })
             .unwrap_or_else(|| (String::new(), ""));
-        Some(MatchPlayer {
-            slug: player.slug(),
-            last_name: player.full_name.display_last_name().to_string(),
-            position: player.position().get_short_name().to_string(),
-            sub_minute: None,
-            subbed_off_minute: None,
-            is_player_of_the_match: motm_id == Some(player_id),
+        Self {
+            slug: player.slug.clone(),
+            last_name: player.last_name.clone(),
+            position: player.position.clone(),
+            sub_minute,
+            subbed_off_minute,
+            is_player_of_the_match: result_details.player_of_the_match_id == Some(player_id),
             rating,
             rating_tier,
-        })
+        }
     }
 
     fn minute(match_time_ms: u64, total_match_time_ms: u64) -> u32 {
@@ -826,20 +817,11 @@ impl MatchPlayer {
         }
         (match_time_ms * 90 / total_match_time_ms) as u32
     }
-
-    fn full_name(player: &Player) -> String {
-        format!(
-            "{} {}",
-            player.full_name.display_first_name(),
-            player.full_name.display_last_name()
-        )
-    }
 }
 
 impl GoalEventDisplay {
     fn events(
-        data: &SimulatorData,
-        i18n: &I18n,
+        players: &[PlayerJson],
         result_details: &MatchResultRaw,
         score: &Score,
         home: bool,
@@ -847,44 +829,16 @@ impl GoalEventDisplay {
         score
             .detail()
             .iter()
-            .filter(|g| g.stat_type == MatchStatisticType::Goal)
-            .filter(|g| {
-                let is_side_player = if home {
-                    result_details.left_team_players.main.contains(&g.player_id)
-                        || result_details
-                            .left_team_players
-                            .substitutes
-                            .contains(&g.player_id)
-                } else {
-                    result_details
-                        .right_team_players
-                        .main
-                        .contains(&g.player_id)
-                        || result_details
-                            .right_team_players
-                            .substitutes
-                            .contains(&g.player_id)
-                };
-                if g.is_auto_goal {
-                    !is_side_player
-                } else {
-                    is_side_player
-                }
-            })
-            .map(|g| {
-                let player_name = data
-                    .player(g.player_id)
-                    .map(MatchPlayer::full_name)
-                    .unwrap_or_else(|| i18n.t("unknown").to_string());
-                let minute = (g.time * 90)
-                    .checked_div(result_details.match_time_ms)
-                    .unwrap_or(0) as u32;
-                GoalEventDisplay {
-                    player_slug: PlayerSlug::history(data, g.player_id, &player_name),
-                    player_name,
-                    minute,
-                    is_auto_goal: g.is_auto_goal,
-                }
+            .filter(|goal| goal.stat_type == MatchStatisticType::Goal)
+            .filter_map(|goal| {
+                let player = players.iter().find(|p| p.id == goal.player_id)?;
+                let for_home = player.is_home != goal.is_auto_goal;
+                (for_home == home).then(|| GoalEventDisplay {
+                    player_slug: player.slug.clone(),
+                    player_name: player.full_name(),
+                    minute: MatchPlayer::minute(goal.time, result_details.match_time_ms),
+                    is_auto_goal: goal.is_auto_goal,
+                })
             })
             .collect()
     }
@@ -922,50 +876,6 @@ impl SubstitutionEventJson {
             time: change.match_time_ms,
             break_ms: change.break_ms,
         }
-    }
-}
-
-impl PlayerJson {
-    fn squad(data: &SimulatorData, result_details: &MatchResultRaw) -> Vec<PlayerJson> {
-        let mut viewer_players: Vec<PlayerJson> = Vec::new();
-
-        // Assign squad numbers (1-based) per team when shirt_number is not set
-        let mut home_number: u8 = 1;
-        PlayerJson::append(
-            &mut viewer_players,
-            data,
-            &result_details.left_team_players.main,
-            true,
-            true,
-            &mut home_number,
-        );
-        PlayerJson::append(
-            &mut viewer_players,
-            data,
-            &result_details.left_team_players.substitutes,
-            true,
-            false,
-            &mut home_number,
-        );
-
-        let mut away_number: u8 = 1;
-        PlayerJson::append(
-            &mut viewer_players,
-            data,
-            &result_details.right_team_players.main,
-            false,
-            true,
-            &mut away_number,
-        );
-        PlayerJson::append(
-            &mut viewer_players,
-            data,
-            &result_details.right_team_players.substitutes,
-            false,
-            false,
-            &mut away_number,
-        );
-        viewer_players
     }
 }
 
