@@ -1,6 +1,7 @@
 use super::Monitoring;
 use super::agent::{AGENT_BYTES, RuleError};
 use super::auth::{Auth, LoginError};
+use super::blocks::MAX_BLOCK_FILE_BYTES;
 use super::client::Client;
 use super::traffic::{ClientPage, ClientRow};
 use crate::{I18n, I18nManager};
@@ -25,6 +26,8 @@ pub(super) struct View {
     tab: String,
     q: String,
     page: usize,
+    #[serde(skip_serializing)]
+    imported: bool,
 }
 
 impl View {

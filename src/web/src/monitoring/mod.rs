@@ -1,5 +1,6 @@
 mod agent;
 mod auth;
+mod blocks;
 mod client;
 mod page;
 mod traffic;
@@ -63,6 +64,9 @@ impl Monitoring {
             .route("/monitoring", get(Self::index).post(Self::login))
             .route("/monitoring/style.css", get(Self::stylesheet))
             .route("/monitoring/history.js", get(Self::history_script))
+            .route("/monitoring/blocks.js", get(Self::blocks_script))
+            .route("/monitoring/blocked/export", get(Self::export_blocks))
+            .route("/monitoring/blocked/import", post(Self::import_blocks))
             .route("/monitoring/history/{ip}", get(Self::history))
             .route("/{lang}/monitoring", get(Self::localized))
             .route("/monitoring/login", post(Self::login))

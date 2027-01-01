@@ -185,7 +185,7 @@ impl Stadium {
         let size = self.targets.begin()?;
         let daylight = self.daylight.as_ref().ok_or("missing daylight")?;
         daylight.begin(surface, size, projection, eye, self.shadow.as_ref())?;
-        self.ground.draws.draw(surface, Held::Ground, |m| {
+        self.ground.draw(surface, eye, |m| {
             daylight.material(gl, m, self.sample_count)
         })?;
         if let Some((figure, _)) = &mut self.players {
@@ -294,6 +294,8 @@ impl Stadium {
             0 => (Vec3::new(0., 95., 0.), Vec3::ZERO, Vec3::NEG_Z),
             1 => (Vec3::new(9., 3.8, 11.), Vec3::new(0., 0., 9.), Vec3::Y),
             2 => (Vec3::new(10., 2.4, 28.), Vec3::new(-5., 1., 37.4), Vec3::Y),
+            // Across the halfway line, close enough to resolve individual leaves.
+            3 => (Vec3::new(0.37, 0.37, 4.7), Vec3::new(0., 0., 4.), Vec3::Y),
             4 => (Vec3::new(0., 4., 30.), Vec3::new(0., 7., 50.), Vec3::Y),
             5 => (Vec3::new(58., 9., 39.), Vec3::new(56., 10., 46.), Vec3::Y),
             6 => (Vec3::new(75., 3., 48.), Vec3::ZERO, Vec3::Y),
@@ -320,7 +322,7 @@ impl Stadium {
         }
     }
     fn motion(shot: u32, goals: &mut Goals, football: &mut Football) -> Result<(), JsValue> {
-        let frame = shot - 100;
+        let frame = shot.saturating_sub(100);
         let sample = |i: u32| {
             let t = i as f32;
             let x = if i < 14 {

@@ -1,13 +1,12 @@
 //! The twenty approved fields, initialized entirely at compile time.
 //! Keep IDs and ordering stable: saved team assignments refer to these numbers.
-use super::{Pattern, Style};
+use super::Style;
 
 pub(super) static STYLES: [Style; 20] = [
     Style {
         id: 1,
         #[cfg(test)]
         name: "Classic emerald",
-        pattern: Pattern::Transverse,
         bands: 14,
         albedo: [0.125, 0.245, 0.135],
         contrast: 0.85,
@@ -20,7 +19,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 2,
         #[cfg(test)]
         name: "Broad forest",
-        pattern: Pattern::Transverse,
         bands: 10,
         albedo: [0.115, 0.205, 0.140],
         contrast: 1.05,
@@ -33,7 +31,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 3,
         #[cfg(test)]
         name: "Fine spring",
-        pattern: Pattern::Transverse,
         bands: 22,
         albedo: [0.170, 0.275, 0.125],
         contrast: 0.72,
@@ -46,7 +43,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 4,
         #[cfg(test)]
         name: "Soft sage",
-        pattern: Pattern::Transverse,
         bands: 16,
         albedo: [0.170, 0.240, 0.175],
         contrast: 0.36,
@@ -59,7 +55,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 5,
         #[cfg(test)]
         name: "Broad olive",
-        pattern: Pattern::Transverse,
         bands: 8,
         albedo: [0.185, 0.240, 0.115],
         contrast: 0.70,
@@ -72,7 +67,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 6,
         #[cfg(test)]
         name: "Jade ribbons",
-        pattern: Pattern::Transverse,
         bands: 18,
         albedo: [0.105, 0.240, 0.170],
         contrast: 1.0,
@@ -84,8 +78,7 @@ pub(super) static STYLES: [Style; 20] = [
     Style {
         id: 7,
         #[cfg(test)]
-        name: "Long emerald",
-        pattern: Pattern::Longitudinal,
+        name: "Broad emerald",
         bands: 10,
         albedo: [0.125, 0.245, 0.135],
         contrast: 0.85,
@@ -97,8 +90,7 @@ pub(super) static STYLES: [Style; 20] = [
     Style {
         id: 8,
         #[cfg(test)]
-        name: "Long pine",
-        pattern: Pattern::Longitudinal,
+        name: "Broad pine",
         bands: 8,
         albedo: [0.105, 0.195, 0.125],
         contrast: 0.70,
@@ -111,7 +103,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 9,
         #[cfg(test)]
         name: "Fine lime",
-        pattern: Pattern::Longitudinal,
         bands: 18,
         albedo: [0.180, 0.265, 0.110],
         contrast: 0.55,
@@ -124,7 +115,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 10,
         #[cfg(test)]
         name: "Soft mint lanes",
-        pattern: Pattern::Longitudinal,
         bands: 12,
         albedo: [0.150, 0.245, 0.170],
         contrast: 0.30,
@@ -137,7 +127,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 11,
         #[cfg(test)]
         name: "Emerald velvet",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.110, 0.235, 0.125],
         contrast: 0.0,
@@ -150,7 +139,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 12,
         #[cfg(test)]
         name: "Deep forest",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.105, 0.185, 0.120],
         contrast: 0.0,
@@ -163,7 +151,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 13,
         #[cfg(test)]
         name: "Spring green",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.165, 0.265, 0.115],
         contrast: 0.0,
@@ -176,7 +163,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 14,
         #[cfg(test)]
         name: "Cool bluegrass",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.110, 0.215, 0.175],
         contrast: 0.0,
@@ -189,7 +175,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 15,
         #[cfg(test)]
         name: "Warm olive",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.180, 0.230, 0.105],
         contrast: 0.0,
@@ -202,7 +187,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 16,
         #[cfg(test)]
         name: "Silver sage",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.165, 0.225, 0.165],
         contrast: 0.0,
@@ -215,7 +199,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 17,
         #[cfg(test)]
         name: "Lush jade",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.100, 0.250, 0.155],
         contrast: 0.0,
@@ -228,7 +211,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 18,
         #[cfg(test)]
         name: "Natural rye",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.145, 0.225, 0.110],
         contrast: 0.0,
@@ -241,7 +223,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 19,
         #[cfg(test)]
         name: "Fresh meadow",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.185, 0.265, 0.145],
         contrast: 0.0,
@@ -254,7 +235,6 @@ pub(super) static STYLES: [Style; 20] = [
         id: 20,
         #[cfg(test)]
         name: "Bottle green",
-        pattern: Pattern::Plain,
         bands: 0,
         albedo: [0.095, 0.195, 0.150],
         contrast: 0.0,

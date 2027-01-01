@@ -1,5 +1,5 @@
 //! Material previews and geometry checks for the runtime home surfaces.
-use super::surface::{Pattern, Style, Surface};
+use super::surface::{Style, Surface};
 use super::*;
 #[cfg(test)]
 use std::collections::HashSet;
@@ -174,14 +174,6 @@ fn passes_share_straight_edges_from_touchline_to_touchline() {
         } else {
             Style::catalogue()[id as usize - 1].bands.max(1)
         };
-        let lengthwise = (7..=10).contains(&id);
-        let (width, length) = if lengthwise {
-            (Field::WIDTH, Field::LENGTH)
-        } else {
-            (Field::LENGTH, Field::WIDTH)
-        };
-        let across = |p: [f32; 3]| if lengthwise { -p[2] } else { p[0] };
-        let along = |p: [f32; 3]| if lengthwise { p[0] } else { p[2] };
         for (tier, condition) in [(Tier::PostProcessed, 0.), (Tier::Multisampled, 1.)] {
             let mesh = Surface::from_id(id)
                 .for_tier(tier)
@@ -189,20 +181,21 @@ fn passes_share_straight_edges_from_touchline_to_touchline() {
             let points = &mesh.positions;
             let size = points.len() / count;
             assert_eq!(size * count, points.len());
-            let columns = points
-                .iter()
-                .take_while(|p| across(**p) == across(points[0]))
-                .count();
-            assert!(columns > 100 && size.is_multiple_of(columns));
+            let columns = points.iter().take_while(|p| p[0] == points[0][0]).count();
+            assert!(columns > 100 && size.is_multiple_of(columns), "field {id}");
             for (band, pass) in points.chunks_exact(size).enumerate() {
-                let left = across(pass[0]);
-                let right = across(pass[size - 1]);
-                let nominal = width / count as f32;
-                assert!((left + width * 0.5 - nominal * band as f32).abs() < 0.00002);
+                let left = pass[0][0];
+                let right = pass[size - 1][0];
+                let nominal = Field::LENGTH / count as f32;
+                assert!((left + Field::HALF_LENGTH - nominal * band as f32).abs() < 0.00002);
                 assert!((right - left - nominal).abs() < 0.00002);
                 if band > 0 {
                     let start = band * size;
                     assert_eq!(&pass[..columns], &points[start - columns..start]);
+                    assert_eq!(
+                        &mesh.normals[start..start + columns],
+                        &mesh.normals[start - columns..start]
+                    );
                     assert_eq!(
                         &mesh.colors[start..start + columns],
                         &mesh.colors[start - columns..start]
@@ -210,12 +203,19 @@ fn passes_share_straight_edges_from_touchline_to_touchline() {
                 }
                 let mut last = f32::NEG_INFINITY;
                 for (i, row) in pass.chunks_exact(columns).enumerate() {
-                    let x = across(row[0]);
-                    assert!(x > last && row.iter().all(|p| across(*p) == x));
-                    assert_eq!(along(row[0]), -length * 0.5);
-                    assert_eq!(along(row[columns - 1]), length * 0.5);
+                    let x = row[0][0];
+                    assert!(x > last && row.iter().all(|p| p[0] == x));
+                    assert_eq!(row[0][2], -Field::HALF_WIDTH);
+                    assert_eq!(row[columns - 1][2], Field::HALF_WIDTH);
                     let begin = band * size + i * columns;
                     let sign = if band % 2 == 0 { 1. } else { -1. };
+                    let [tilt, _, lean] = mesh.normals[begin];
+                    assert_eq!(tilt, 0.);
+                    if count == 1 || i == 0 || begin + columns == (band + 1) * size {
+                        assert_eq!(lean, 0.);
+                    } else {
+                        assert!(lean * sign > 0.);
+                    }
                     for j in begin + 1..begin + columns {
                         assert_eq!(mesh.tangents[j][3], -sign);
                         assert!((mesh.uv[j][1] - mesh.uv[j - 1][1]) * sign > 0.);
@@ -279,14 +279,8 @@ fn upkeep_changes_condition_without_changing_style_or_geometry() {
 fn candidate_surfaces_are_complete_and_finite() {
     let catalogue = Style::catalogue();
     assert_eq!(catalogue.len(), 20);
-    assert_eq!(
-        catalogue
-            .iter()
-            .filter(|c| c.pattern == Pattern::Plain)
-            .count(),
-        10
-    );
     let mut ids = HashSet::new();
+    let mut seeds = HashSet::from([Surface::from_id(0).seed()]);
     for (index, candidate) in catalogue.iter().enumerate() {
         assert_eq!(
             candidate.id,
@@ -294,15 +288,14 @@ fn candidate_surfaces_are_complete_and_finite() {
             "catalogue IDs must never be reordered"
         );
         assert!(ids.insert(candidate.id));
-        assert!(matches!(
-            candidate.pattern,
-            Pattern::Plain | Pattern::Transverse | Pattern::Longitudinal
-        ));
-        assert_eq!(candidate.bands == 0, candidate.pattern == Pattern::Plain);
-        assert_eq!(
-            candidate.contrast == 0.0,
-            candidate.pattern == Pattern::Plain
-        );
+        assert!(seeds.insert(Surface::from_id(candidate.id).seed()));
+        let surface = Surface::from_id(candidate.id);
+        assert_eq!(surface.sheen(Upkeep::at(0.)), 0.);
+        let plain = candidate.id > 10;
+        assert_eq!(candidate.bands == 0, plain);
+        assert_ne!(candidate.bands, 1);
+        assert_eq!(candidate.contrast == 0.0, plain);
+        assert_eq!(surface.sheen(Upkeep::at(1.)) == 0., plain);
         let mesh = Surface::from_id(index as u8 + 1).mesh(Upkeep::at(1.0));
         mesh.validate().unwrap();
         let positions = &mesh.positions;

@@ -10,7 +10,7 @@ pub(super) struct Style {
     pub(super) id: u8,
     #[cfg(test)]
     pub(super) name: &'static str,
-    pub(super) pattern: Pattern,
+    /// Mowing passes from touchline to touchline. Zero selects plain grass.
     pub(super) bands: usize,
     albedo: [f32; 3],
     pub(super) contrast: f32,
@@ -18,13 +18,6 @@ pub(super) struct Style {
     variation: f32,
     grain_scale: f32,
     seed: u32,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Pattern {
-    Plain,
-    Transverse,
-    Longitudinal,
 }
 
 impl Style {
@@ -73,17 +66,19 @@ impl Surface {
     pub(super) fn colour(self) -> Vec3 {
         self.style.map_or(Vec3::ONE, Style::colour)
     }
+
+    pub(super) fn seed(self) -> u32 {
+        self.style.map_or(0, |style| style.seed)
+    }
+
+    pub(super) fn sheen(self, upkeep: Upkeep) -> f32 {
+        0.36 * upkeep.kept.sqrt() * self.style.map_or(1., |style| style.contrast)
+    }
 }
 
 impl Style {
     pub(super) fn mesh(&self, upkeep: Upkeep, cell: f32) -> SurfaceMesh {
         let colour = self.colour();
-        let lengthwise = self.pattern == Pattern::Longitudinal;
-        let span = if lengthwise {
-            Vec2::new(Field::WIDTH, Field::LENGTH)
-        } else {
-            Vec2::new(Field::LENGTH, Field::WIDTH)
-        };
         let count = self.bands.max(1);
         let offset = Vec2::new(self.seed as f32 * 3.71, self.seed as f32 * 1.93);
         let turned = Vec3::ONE + (upkeep.mow() - Vec3::ONE) * self.contrast;
@@ -102,9 +97,8 @@ impl Style {
         };
         // Shared boundaries keep the surface closed. Outermost boundaries stay fixed.
         let layout = Mowing {
-            span,
+            span: Vec2::new(Field::LENGTH, Field::WIDTH),
             count,
-            lengthwise,
             tile: Pitch::TURF_TILE * self.grain_scale,
             cell,
         };

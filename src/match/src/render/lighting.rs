@@ -1,4 +1,4 @@
-use super::material::{Alpha, Material};
+use super::material::{Alpha, Grass, Material};
 use super::program::{Program, Source};
 use super::shadow::{SUN, Shadow};
 use super::surface::Surface;
@@ -79,9 +79,19 @@ impl Lighting {
                 flags |= 1 << i;
             }
         }
-        if let Some(detail) = &m.turf_detail {
-            detail.bind(5);
-            flags |= 1024;
+        if let Some(grass) = &m.grass {
+            let seed = match grass {
+                Grass::Ground { detail, seed } => {
+                    detail.bind(5);
+                    flags |= 1024;
+                    seed
+                }
+                Grass::Blades { seed } => {
+                    flags |= 4096;
+                    seed
+                }
+            };
+            gl.uniform1ui(Some(&p.uniform("grassSeed")?), *seed);
         }
         if m.unlit {
             flags |= 8;

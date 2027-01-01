@@ -17,6 +17,14 @@ impl Alpha {
     }
 }
 
+#[derive(Debug)]
+pub enum Grass<T> {
+    /// Continuous playing surface or apron, with tuft and soil detail.
+    Ground { detail: Handle<T>, seed: u32 },
+    /// Individual leaves above the playing surface.
+    Blades { seed: u32 },
+}
+
 /// Linear material parameters are independent of texture storage. The same
 /// description can reference source images or their uploaded textures.
 #[derive(Debug)]
@@ -32,8 +40,7 @@ pub struct Material<T = Texture> {
     pub albedo: Option<Handle<T>>,
     pub normal: Option<Handle<T>>,
     pub fabric: Option<Handle<T>>,
-    /// World-space tuft breakup and soil. Only the opaque pitch carries cover.
-    pub turf_detail: Option<Handle<T>>,
+    pub grass: Option<Grass<T>>,
     pub alpha: Alpha,
     pub unlit: bool,
     pub fog: bool,
@@ -56,7 +63,7 @@ impl<T> Default for Material<T> {
             albedo: None,
             normal: None,
             fabric: None,
-            turf_detail: None,
+            grass: None,
             alpha: Alpha::Opaque,
             unlit: false,
             fog: true,

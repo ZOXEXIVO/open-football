@@ -601,12 +601,10 @@ impl Pass {
     };
 }
 
-/// In pass coordinates X crosses the cut and Y runs along it.
-/// Only the position on the pitch rotates for a lengthwise layout.
+/// Each pass runs between the touchlines along Z. X measures its width.
 struct Mowing {
     span: Vec2,
     count: usize,
-    lengthwise: bool,
     tile: f32,
     cell: f32,
 }
@@ -662,7 +660,6 @@ impl Sward {
         let layout = Mowing {
             span: Vec2::new(Field::LENGTH, Field::WIDTH),
             count: Pitch::STRIPES,
-            lengthwise: false,
             tile,
             cell,
         };
@@ -692,7 +689,6 @@ impl Sward {
         let layout = Mowing {
             span: size,
             count: 1,
-            lengthwise: false,
             tile,
             cell: Self::CELL * 8.,
         };
@@ -732,18 +728,21 @@ impl Sward {
             } else {
                 (from + width * row as f32 / down as f32, pass.tint)
             };
+            // The roller combs the leaves along each pass. Meet upright at
+            // shared edges so the sheen changes smoothly across the cut.
+            let lean = if layout.count > 1 && row != 0 && row != down {
+                0.13 * pass.facing
+            } else {
+                0.
+            };
+            let normal = Vec3::new(0., 1., lean).normalize();
             for column in 0..=across {
-                let along = layout.span.y * (column as f32 / across as f32 - 0.5);
-                let local = Vec2::new(x, along);
-                let point = if layout.lengthwise {
-                    Vec2::new(along, -x)
-                } else {
-                    local
-                };
-                self.positions.push([point.x, 0.0, point.y]);
-                self.normals.push([0.0, 1.0, 0.0]);
+                let z = layout.span.y * (column as f32 / across as f32 - 0.5);
+                let point = Vec2::new(x, z);
+                self.positions.push([x, 0.0, z]);
+                self.normals.push(normal.to_array());
                 self.uvs
-                    .push(Self::grass_uv(local, pass, layout.tile).to_array());
+                    .push(Self::grass_uv(point, pass, layout.tile).to_array());
                 self.tints.push(tint);
                 self.ground.push(ground(point));
             }

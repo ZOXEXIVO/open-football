@@ -13,6 +13,23 @@ struct Rule {
     rejected: AtomicU64,
 }
 
+impl Rule {
+    fn validate(pattern: &str) -> Result<&str, RuleError> {
+        let pattern = pattern.trim();
+        if pattern.is_empty()
+            || pattern.len() > AGENT_BYTES
+            || !pattern.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
+        {
+            return Err(RuleError::Invalid);
+        }
+        Ok(pattern)
+    }
+
+    fn matches(&self, pattern: &str) -> bool {
+        self.pattern.eq_ignore_ascii_case(pattern)
+    }
+}
+
 #[derive(Default)]
 struct Filters {
     matcher: Option<AhoCorasick>,
@@ -55,32 +72,56 @@ impl AgentRules {
     }
 
     pub(super) fn set(&self, pattern: &str, block: bool) -> Result<(), RuleError> {
-        let pattern = pattern.trim();
-        if pattern.is_empty()
-            || pattern.len() > AGENT_BYTES
-            || !pattern.bytes().all(|b| b.is_ascii_graphic() || b == b' ')
-        {
-            return Err(RuleError::Invalid);
+        if block {
+            return self.import([pattern], false);
         }
+        let pattern = Rule::validate(pattern)?;
+        let _edit = self.edit.lock();
+        let mut rules = self.current.load().rules.clone();
+        let Some(index) = rules.iter().position(|r| r.matches(pattern)) else {
+            return Ok(());
+        };
+        rules.remove(index);
+        self.publish(rules)
+    }
 
+    pub(super) fn import<'a>(
+        &self,
+        patterns: impl IntoIterator<Item = &'a str>,
+        replace: bool,
+    ) -> Result<(), RuleError> {
         // Only edits serialize. Readers keep using the old matcher and the
         // same counters until the complete replacement is published.
         let _edit = self.edit.lock();
-        let mut rules = self.current.load().rules.clone();
-        let existing = rules
-            .iter()
-            .position(|r| r.pattern.eq_ignore_ascii_case(pattern));
-        match (block, existing) {
-            (true, None) if rules.len() >= MAX_RULES => return Err(RuleError::Limit),
-            (true, None) => rules.push(Arc::new(Rule {
-                pattern: Arc::from(pattern),
-                rejected: AtomicU64::default(),
-            })),
-            (false, Some(index)) => {
-                rules.remove(index);
+        let current = self.current.load();
+        let mut rules = if replace {
+            Vec::new()
+        } else {
+            current.rules.clone()
+        };
+        for pattern in patterns {
+            let pattern = Rule::validate(pattern)?;
+            if rules.iter().any(|r| r.matches(pattern)) {
+                continue;
             }
-            _ => return Ok(()),
+            if rules.len() >= MAX_RULES {
+                return Err(RuleError::Limit);
+            }
+            let existing = current.rules.iter().find(|r| r.matches(pattern));
+            rules.push(existing.cloned().unwrap_or_else(|| {
+                Arc::new(Rule {
+                    pattern: Arc::from(pattern),
+                    rejected: AtomicU64::default(),
+                })
+            }));
         }
+        if !replace && rules.len() == current.rules.len() {
+            return Ok(());
+        }
+        self.publish(rules)
+    }
+
+    fn publish(&self, rules: Vec<Arc<Rule>>) -> Result<(), RuleError> {
         let matcher = if rules.is_empty() {
             None
         } else {

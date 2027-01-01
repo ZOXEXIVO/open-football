@@ -4,7 +4,7 @@ use crate::render::asset::Handle;
 use crate::render::batch::DrawList;
 use crate::render::color::Color;
 use crate::render::geometry::Geometry;
-use crate::render::material::{Alpha, Material};
+use crate::render::material::{Alpha, Grass, Material};
 use crate::render::mesh::Mesh;
 use crate::render::surface::Surface;
 use crate::render::texture::Texture;
@@ -15,12 +15,18 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 use std::f32::consts::{FRAC_PI_2, PI};
 use wasm_bindgen::JsValue;
 
+mod blades;
+use blades::Blades;
+
+const FIELD_UV: [f32; 2] = [1. / Field::LENGTH, 1. / Field::WIDTH];
+
 /// The pitch and apron share the blade colour and growth maps.
 pub struct Ground {
     upkeep: Upkeep,
     style: Pattern,
     grass: Handle<Map>,
     detail: Handle<Map>,
+    blades: Blades,
     pub draws: DrawList,
 }
 
@@ -45,22 +51,38 @@ impl Ground {
             color: [0.98, 0.96, 0.81, 1.],
             albedo: Some(grass.clone()),
             normal: Some(relief),
-            turf_detail: Some(detail.clone()),
-            roughness: 0.92,
-            reflectance: 0.11,
+            uv_scale: FIELD_UV,
+            reflectance: style.sheen(upkeep),
+            grass: Some(Grass::Ground {
+                detail: detail.clone(),
+                seed: style.seed(),
+            }),
             casts_shadow: false,
             ..Default::default()
         };
         let mut draws = DrawList::default();
-        let geometry = Geometry::upload(surface, Held::Ground, &style.mesh(upkeep), &[])?;
+        let mesh = style.mesh(upkeep);
+        let geometry = Geometry::upload(surface, Held::Ground, &mesh, &[])?;
+        let blades = Blades::plant(surface, &mesh, upkeep, tier, style.seed())?;
         draws.add(geometry, Handle::new(material), Mat4::IDENTITY, [1.; 4]);
         Ok(Self {
             upkeep,
             style,
             grass,
             detail,
+            blades,
             draws,
         })
+    }
+
+    pub fn draw(
+        &mut self,
+        surface: &Surface,
+        eye: Vec3,
+        mut bind: impl FnMut(&Material<Map>) -> Result<(), JsValue>,
+    ) -> Result<(), JsValue> {
+        self.blades.draw(surface, eye, &mut bind)?;
+        self.draws.draw(surface, Held::Ground, bind)
     }
 
     pub fn surround(&mut self, surface: &Surface) -> Result<(), JsValue> {
@@ -68,9 +90,11 @@ impl Ground {
         let material = Material {
             color: [0.84 * tint.x, 0.76 * tint.y, 0.58 * tint.z, 1.],
             albedo: Some(self.grass.clone()),
-            turf_detail: Some(self.detail.clone()),
-            roughness: 1.,
-            reflectance: 0.,
+            uv_scale: FIELD_UV,
+            grass: Some(Grass::Ground {
+                detail: self.detail.clone(),
+                seed: self.style.seed(),
+            }),
             casts_shadow: false,
             ..Default::default()
         };

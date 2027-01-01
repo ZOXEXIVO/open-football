@@ -266,7 +266,7 @@ impl Stadium {
         let samples = quality.samples();
         light.begin(surface, size, view.clip, view.eye(), self.shadow.as_ref())?;
         let bind = |m: &Material<Map>| light.material(gl, m, samples);
-        self.ground.draws.draw(surface, Held::Ground, bind)?;
+        self.ground.draw(surface, view.eye(), bind)?;
         for bank in self.terraces.visible(view.eye()) {
             bank.draw(surface, Held::Ground, bind)?;
         }

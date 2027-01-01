@@ -1,11 +1,12 @@
-use super::agent::{AGENT_BYTES, AgentRow, AgentRules};
+use super::agent::{AGENT_BYTES, AgentRow, AgentRules, RuleError};
+use super::blocks::BlockConfig;
 use chrono::Utc;
 use hashlink::LinkedHashMap;
-use parking_lot::RwLock;
+use parking_lot::{Mutex, RwLock};
 use serde::Serialize;
 use std::array;
 use std::cmp::Reverse;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{BuildHasher, RandomState};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -107,6 +108,7 @@ impl Shard {
 
 pub(super) struct Traffic {
     pub agents: AgentRules,
+    block_files: Mutex<()>,
     hash: RandomState,
     shards: [RwLock<Shard>; SHARDS],
 }
@@ -115,6 +117,7 @@ impl Default for Traffic {
     fn default() -> Self {
         Self {
             agents: AgentRules::default(),
+            block_files: Mutex::default(),
             hash: RandomState::new(),
             shards: array::from_fn(|_| RwLock::default()),
         }
@@ -122,8 +125,12 @@ impl Default for Traffic {
 }
 
 impl Traffic {
+    fn shard_index(&self, ip: IpAddr) -> usize {
+        self.hash.hash_one(ip) as usize % SHARDS
+    }
+
     fn shard(&self, ip: IpAddr) -> &RwLock<Shard> {
-        &self.shards[self.hash.hash_one(ip) as usize % SHARDS]
+        &self.shards[self.shard_index(ip)]
     }
 
     // Called exactly once per public request. A rejection never refreshes page history.
@@ -144,6 +151,54 @@ impl Traffic {
         } else {
             shard.blocked.remove(&ip);
         }
+    }
+
+    pub(super) fn export_blocks(&self) -> BlockConfig {
+        let mut ips = Vec::new();
+        let agents = {
+            let _guard = self.block_files.lock();
+            for shard in &self.shards {
+                ips.extend(shard.read().blocked.keys().copied());
+            }
+            self.agents.snapshot()
+        };
+        ips.sort_unstable();
+        BlockConfig {
+            version: BlockConfig::VERSION,
+            ips,
+            user_agents: agents.into_iter().map(|r| r.pattern.to_string()).collect(),
+        }
+    }
+
+    pub(super) fn import_blocks(
+        &self,
+        config: BlockConfig,
+        replace: bool,
+    ) -> Result<(), RuleError> {
+        let mut by_shard: [HashSet<IpAddr>; SHARDS] = array::from_fn(|_| HashSet::new());
+        for ip in config.ips {
+            let ip = ip.to_canonical();
+            by_shard[self.shard_index(ip)].insert(ip);
+        }
+
+        // Serialize file operations without locking out public requests while the
+        // matcher builds. All fallible work finishes before any IP is changed.
+        let _guard = self.block_files.lock();
+        self.agents
+            .import(config.user_agents.iter().map(String::as_str), replace)?;
+        for (shard, ips) in self.shards.iter().zip(by_shard) {
+            if !replace && ips.is_empty() {
+                continue;
+            }
+            let mut shard = shard.write();
+            if replace {
+                shard.blocked.retain(|ip, _| ips.contains(ip));
+            }
+            for ip in ips {
+                shard.blocked.entry(ip).or_default();
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn record(&self, ip: IpAddr, agent: &str, path: &str) {

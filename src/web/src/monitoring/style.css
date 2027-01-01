@@ -41,7 +41,7 @@ a, button, summary {
     transition: color .14s, background-color .14s, border-color .14s;
 }
 a:hover, summary:hover { color: var(--accent) }
-button, input {
+button, input, .download {
     font: inherit;
     background: var(--base);
     color: var(--ink);
@@ -50,7 +50,7 @@ button, input {
     padding: 10px 14px;
     min-width: 0;
 }
-button, .quiet, .refresh, .pager a, .clear {
+button, .download, .quiet, .refresh, .pager a, .clear {
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -58,7 +58,7 @@ button, .quiet, .refresh, .pager a, .clear {
     font-weight: 600;
     background: var(--high);
 }
-button:hover, .pager a:hover, .clear:hover { border-color: var(--accent); color: var(--accent) }
+button:hover, .download:hover, .pager a:hover, .clear:hover { border-color: var(--accent); color: var(--accent) }
 .primary {
     background: var(--accent);
     color: var(--base);
@@ -185,8 +185,40 @@ dd { font-size: 20px; line-height: 1.2; margin-top: 2px; font-weight: 600; font-
 .tools { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 24px }
 .tools form { display: flex; gap: 8px; width: min(100%, 400px); align-items: center }
 .tools input { flex: 1; width: 0 }
-.tools button, .tools input { height: 41px; font-size: 14px }
+.tools button, .tools input, .download { height: 41px; font-size: 14px }
 .tools .agent-form { width: min(100%, 440px) }
+.block-files, .import-actions { display: flex; justify-content: flex-end; gap: 8px }
+.block-files { flex-shrink: 0 }
+.block-files i { color: var(--accent); font-size: 13px }
+.imported { color: var(--accent); padding: 0 24px 14px }
+#import-blocks {
+    width: min(440px, 94vw);
+    max-width: 100%;
+    background: var(--panel);
+    color: var(--ink);
+    border: 1px solid var(--line);
+    border-radius: var(--radius);
+    padding: clamp(16px, 4vw, 26px);
+}
+#import-blocks::backdrop { background: #060c12ab }
+#import-blocks form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; font-size: 14px }
+#import-blocks h2 { margin: 0; font-size: 20px; line-height: 1.2 }
+#import-blocks label[for] { color: var(--muted) }
+#block-file { width: 100%; padding: 9px; cursor: pointer }
+#block-file::file-selector-button {
+    margin-right: 10px;
+    background: var(--high);
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    padding: 6px 10px;
+    color: var(--ink);
+    font: inherit;
+    cursor: pointer;
+}
+.replace { display: flex; align-items: flex-start; gap: 9px; cursor: pointer }
+.replace input { margin: 3px 0 0; accent-color: var(--accent); flex-shrink: 0 }
+.import-actions { margin-top: 6px }
+.import-actions button:disabled { opacity: .6; cursor: wait }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums }
 th, td { padding: 15px 12px; text-align: left; vertical-align: middle; border-block: 1px solid var(--line) }
 th:first-child { width: 21%; padding-left: 24px }
@@ -225,6 +257,11 @@ footer { justify-content: space-between; padding: 18px 24px }
     .workspace { container-type: inline-size }
     .agent-rules table { width: 100cqi }
 }
+@media (min-width: 741px) and (max-width: 1120px) {
+    .tools:has(.block-files) { flex-wrap: wrap; row-gap: 10px }
+    .tools:has(.block-files) form { flex: 1 }
+    .block-files { width: 100% }
+}
 @media (max-width: 900px) {
     .top { gap: 12px; min-height: 48px; padding-inline: 3% }
     .quiet span { display: none }
@@ -236,6 +273,7 @@ footer { justify-content: space-between; padding: 18px 24px }
     .summary dl div:first-child { padding-left: 0; border: 0 }
     .dashboard .workspace { background: none; border: 0 }
     .dashboard .tools { padding: 15px 0 }
+    .imported { padding-inline: 0 }
     .dashboard .tabs { padding: 0; gap: 16px }
     .dashboard table, .dashboard tbody { display: block }
     .dashboard thead { display: none }
@@ -280,6 +318,8 @@ footer { justify-content: space-between; padding: 18px 24px }
     .dashboard .tabs a { padding: 11px 3px; align-self: stretch }
     .tabs a:not(.refresh) i { display: none }
     .tools { flex-direction: column; gap: 10px }
+    .block-files { width: 100% }
+    .block-files > * { flex: 1; padding-inline: 8px }
     .tools .agent-form, .tools .search { width: 100% }
     .dashboard .tools input { font-size: 16px }
 }

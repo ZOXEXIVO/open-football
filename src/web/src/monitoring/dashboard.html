@@ -45,8 +45,38 @@
                        spellcheck="false" autocomplete="off" autocapitalize="off">
                 <button class="primary">{{ i18n.t("mon_add_rule") }}</button>
             </form>
+            {% if blocked %}
+            <div class="block-files">
+                <button type="button" aria-haspopup="dialog" aria-controls="import-blocks">
+                    <i class="fa-solid fa-upload" aria-hidden="true"></i>{{ i18n.t("mon_import") }}
+                </button>
+                <a class="download" href="/monitoring/blocked/export" download>
+                    <i class="fa-solid fa-download" aria-hidden="true"></i>{{ i18n.t("mon_export") }}
+                </a>
+            </div>
+            {% endif %}
         </div>
-        {% if !message.is_empty() %}<p role="alert">{{ i18n.t(message) }}</p>{% endif %}
+        {% if blocked %}
+        <dialog id="import-blocks" aria-labelledby="import-title">
+            <form method="post" action="/monitoring/blocked/import?lang={{ view.lang }}"
+                  data-csrf="{{ csrf }}" data-return="{{ view.section("blocked") }}">
+                <h2 id="import-title">{{ i18n.t("mon_import_title") }}</h2>
+                <label for="block-file">{{ i18n.t("mon_import_hint") }}</label>
+                <input id="block-file" type="file" accept=".json,application/json" required data-max-bytes="{{ MAX_BLOCK_FILE_BYTES }}">
+                <label class="replace"><input type="checkbox" name="replace">{{ i18n.t("mon_replace") }}</label>
+                <p role="alert" hidden data-error="{{ i18n.t("mon_import_error") }}" data-size="{{ i18n.t("mon_import_size") }}"></p>
+                <div class="import-actions">
+                    <button type="button">{{ i18n.t("cancel") }}</button>
+                    <button class="primary" type="submit">{{ i18n.t("mon_import") }}</button>
+                </div>
+            </form>
+        </dialog>
+        {% endif %}
+        {% if !message.is_empty() %}
+        <p role="alert">{{ i18n.t(message) }}</p>
+        {% else if blocked && view.imported %}
+        <p role="status" class="imported">{{ i18n.t("mon_imported") }}</p>
+        {% endif %}
         {% if !clients.agents.is_empty() %}
         <div class="agent-rules">
             <table aria-label="{{ i18n.t("mon_agent_contains") }}">

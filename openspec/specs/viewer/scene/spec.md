@@ -13,7 +13,7 @@ The viewer SHALL render a playing surface sized to a regulation pitch (105 x 68.
 - **THEN** the resulting point lies within a pitch 105 metres long and 68.125 metres wide, centred on the world origin, with the vertical axis left in metres unscaled
 
 ### Requirement: Graded playing surface condition
-The viewer SHALL retain the existing twenty home field styles, including plain, transverse and longitudinal patterns. Venue upkeep SHALL continuously affect grass color, stripe contrast where present, localized wear, marking color and perimeter lighting within the selected style. Neither the style nor the condition SHALL move any marking or change the alignment of recorded positions.
+The viewer SHALL retain the twenty home field identifiers. Styles 1–10 SHALL have mowing stripes running from touchline to touchline. Styles 11–20 SHALL remain plain. Venue upkeep SHALL continuously affect grass color, stripe contrast where present, localized wear, marking color and perimeter lighting within the selected style. Neither the style nor the condition SHALL move any marking or change the alignment of recorded positions.
 
 #### Scenario: A well-kept ground shows a mown, tended pitch
 - **WHEN** the venue's fixture indicates a well-supported, well-funded club
@@ -28,8 +28,8 @@ The viewer SHALL retain the existing twenty home field styles, including plain, 
 - **THEN** the viewer uses its original default mowing pattern with the upgraded surface treatment and venue upkeep
 
 #### Scenario: Play the same recording on different home surfaces
-- **WHEN** the selected field style changes between plain, transverse and longitudinal at the same upkeep
-- **THEN** the approved pattern and stripe orientation are preserved for each identifier, and lines, goals, players and ball coincide across the three views
+- **WHEN** the selected field style changes between plain and striped at the same upkeep
+- **THEN** each style keeps its grass color and stripe count, and lines, goals, players and ball coincide across both views
 
 ### Requirement: Worn and uneven turf detail
 The viewer SHALL show slow, irregular colour variation across the pitch without a uniform fill or visible repeating tiles. The most pronounced wear SHALL be visible at normal broadcast distance just in front of both goals. A broken stretch of flattened and thinning turf SHALL run laterally between the posts inside each goal area, with irregular scuffs where the goalkeeper stands, pushes off and lands. The two ends SHALL differ in detail.
@@ -212,11 +212,11 @@ When the crowd is enabled, the viewer SHALL show seated, leaning and standing gr
 
 ### Requirement: Mowing passes stay straight across the pitch
 
-The center of each mowing transition SHALL follow a straight line parallel to the selected mowing direction. Adjacent passes SHALL maintain their assigned widths from one side of the pitch to the other. The transition MAY soften over individual tufts. Upkeep, rendering quality and camera movement SHALL preserve the layout.
+The center of each mowing transition SHALL follow a straight line parallel to the goal lines. Adjacent passes SHALL maintain their assigned widths from one touchline to the other. The transition MAY soften over individual tufts. Upkeep, rendering quality and camera movement SHALL preserve the layout.
 
 #### Scenario: Looking down on the selected field
 - **WHEN** any of the twenty home styles is viewed from above at high or low upkeep
-- **THEN** transverse passes remain parallel to the goal lines and longitudinal passes remain parallel to the touchlines with the chosen number of bands
+- **THEN** striped pitches retain their assigned number of bands across the pitch, with no bands running lengthwise between goals
 - **AND** the boundaries neither bow nor oscillate, plain styles remain unstriped and the pitch has no visible gaps
 
 #### Scenario: Old or unrecognized field selection

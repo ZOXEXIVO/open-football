@@ -1,5 +1,6 @@
 use super::Monitoring;
 use super::auth::Auth;
+use super::blocks::MAX_BLOCK_FILE_BYTES;
 use super::client::Client;
 use super::traffic::Traffic;
 use crate::I18nManager;
@@ -9,11 +10,11 @@ use crate::routes::ServerRoutes;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::extract::ConnectInfo;
-use axum::http::{Method, Request, StatusCode, header};
+use axum::http::{HeaderMap, Method, Request, StatusCode, header};
 use axum::response::{Html, Response};
 use axum::routing::get;
-use serde_json::{Value, from_str};
-use std::net::{IpAddr, SocketAddr};
+use serde_json::{Value, from_str, json};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use tokio::runtime::Builder;
 use tower::ServiceExt;
@@ -21,6 +22,8 @@ use tower::ServiceExt;
 const PEER: &str = "10.42.0.1:8080";
 const ADDRESS: &str = "198.51.100.40";
 const LOGIN: &str = "username=operator&password=test";
+const EXPORT: &str = "/monitoring/blocked/export";
+const IMPORT: &str = "/monitoring/blocked/import";
 
 #[test]
 fn production_router_preserves_admin_status_codes_and_localization() {
@@ -157,6 +160,16 @@ async fn send(app: &Router, path: &str, body: Option<&str>, cookie: &str) -> Res
         .oneshot(request(path, body, cookie))
         .await
         .unwrap()
+}
+
+fn upload(config: &str, cookie: &str, csrf: &str, replace: bool) -> Request<Body> {
+    let url = format!("{IMPORT}?lang=en&replace={replace}");
+    let mut req = request(&url, Some(config), cookie);
+    req.headers_mut()
+        .insert(header::CONTENT_TYPE, "application/json".parse().unwrap());
+    req.headers_mut()
+        .insert("x-csrf-token", csrf.parse().unwrap());
+    req
 }
 
 async fn html(response: Response) -> String {
@@ -472,6 +485,190 @@ fn agent_rules_require_authentication_and_valid_literal_text() {
 }
 
 #[test]
+fn block_file_round_trips_every_page_without_activity_or_counters() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (source, app) = fixture();
+            let (cookie, _) = login(&app).await;
+            let ip = ADDRESS.parse().unwrap();
+            source.traffic.record(ip, "Private browser", "/private");
+            source.traffic.set_blocked(ip, true);
+            assert!(source.traffic.reject_ip(ip));
+            for n in 1..=240 {
+                source
+                    .traffic
+                    .set_blocked(Ipv4Addr::new(192, 0, 2, n).into(), true);
+            }
+            source
+                .traffic
+                .set_blocked("2001:db8::1".parse().unwrap(), true);
+            source.traffic.agents.set("Script", true).unwrap();
+            source
+                .traffic
+                .agents
+                .set("Bot & \"Browser\"+", true)
+                .unwrap();
+            let response = send(&app, EXPORT, None, &cookie).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+            assert_eq!(
+                response.headers()[header::CONTENT_DISPOSITION],
+                "attachment; filename=\"open-football-blocks.json\""
+            );
+            let file = html(response).await;
+            assert!(file.len() > 4096);
+            let config: Value = from_str(&file).unwrap();
+            assert_eq!(config.as_object().unwrap().len(), 3);
+            assert_eq!(config["version"], 1);
+            assert_eq!(config["ips"].as_array().unwrap().len(), 242);
+            assert_eq!(config["ips"][241], "2001:db8::1");
+            assert_eq!(
+                config["user_agents"],
+                json!(["Script", "Bot & \"Browser\"+"])
+            );
+            assert!(!file.contains("Private browser") && !file.contains("/private"));
+
+            let (restored, app) = fixture();
+            let (cookie, csrf) = login(&app).await;
+            let req = upload(&file, &cookie, &csrf, false);
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+            let page = restored.traffic.page(true, "", 1);
+            assert_eq!((page.blocked, page.rejected), (244, 0));
+            assert_eq!(html(send(&app, EXPORT, None, &cookie).await).await, file);
+            assert_eq!(
+                send(&app, "/en", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+            restored.traffic.set_blocked(ip, false);
+            assert_eq!(
+                send(&app, "/en", None, "").await.status(),
+                StatusCode::FORBIDDEN
+            );
+            assert_eq!(restored.traffic.page(true, "", 1).agents[0].rejected, 1);
+        });
+}
+
+#[test]
+fn imports_merge_by_default_and_only_remove_rules_when_replacing() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            let (cookie, csrf) = login(&app).await;
+            let ip = ADDRESS.parse().unwrap();
+            monitor.traffic.set_blocked(ip, true);
+            monitor
+                .traffic
+                .set_blocked("192.0.2.1".parse().unwrap(), true);
+            monitor.traffic.agents.set("KeepBot", true).unwrap();
+            monitor.traffic.agents.set("OldBot", true).unwrap();
+            assert!(monitor.traffic.reject_ip(ip));
+            let mut headers = HeaderMap::new();
+            headers.insert(header::USER_AGENT, "KeepBot".parse().unwrap());
+            assert!(monitor.traffic.agents.reject(&headers));
+            let config = json!({
+                "version": 1,
+                "ips": [ADDRESS, format!("::ffff:{ADDRESS}"), "2001:db8::2"],
+                "user_agents": [" KeepBot ", "SCRIPT", "script"]
+            })
+            .to_string();
+            for (replace, count) in [(false, 6), (false, 6), (true, 4)] {
+                let mut req = upload(&config, &cookie, &csrf, replace);
+                if !replace {
+                    *req.uri_mut() = IMPORT.parse().unwrap();
+                }
+                assert_eq!(
+                    app.clone().oneshot(req).await.unwrap().status(),
+                    StatusCode::NO_CONTENT
+                );
+                let page = monitor.traffic.page(true, "", 1);
+                assert_eq!((page.blocked, page.rejected), (count, 2));
+                assert_eq!(page.agents[0].rejected, 1);
+                assert_eq!(page.rows[0].ip, ip);
+                assert_eq!(&*page.agents[0].pattern, "KeepBot");
+            }
+            let empty = r#"{"version":1,"ips":[],"user_agents":[]}"#;
+            let req = upload(empty, &cookie, &csrf, true);
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                StatusCode::NO_CONTENT
+            );
+            assert_eq!(monitor.traffic.page(true, "", 1).blocked, 0);
+            assert_eq!(send(&app, "/en", None, "").await.status(), StatusCode::OK);
+        });
+}
+
+#[test]
+fn block_files_require_auth_and_reject_invalid_imports_without_partial_edits() {
+    Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (monitor, app) = fixture();
+            let (cookie, csrf) = login(&app).await;
+            monitor.traffic.set_blocked(ADDRESS.parse().unwrap(), true);
+            monitor.traffic.agents.set("Existing", true).unwrap();
+            let original = html(send(&app, EXPORT, None, &cookie).await).await;
+            assert_eq!(
+                send(&app, EXPORT, None, "").await.status(),
+                StatusCode::UNAUTHORIZED
+            );
+            let empty = r#"{"version":1,"ips":[],"user_agents":[]}"#;
+            let mut cross_site = upload(empty, &cookie, &csrf, true);
+            cross_site
+                .headers_mut()
+                .insert(header::ORIGIN, "https://other.invalid".parse().unwrap());
+            for req in [
+                cross_site,
+                upload(empty, "", &csrf, true),
+                upload(empty, &cookie, "bad", true),
+            ] {
+                assert_eq!(
+                    app.clone().oneshot(req).await.unwrap().status(),
+                    StatusCode::FORBIDDEN
+                );
+            }
+            let too_large = upload(&" ".repeat(MAX_BLOCK_FILE_BYTES + 1), &cookie, &csrf, true);
+            assert_eq!(
+                app.clone().oneshot(too_large).await.unwrap().status(),
+                StatusCode::PAYLOAD_TOO_LARGE
+            );
+            for config in [
+                "broken JSON",
+                "[1, [], []]",
+                r#"{"version":2,"ips":[],"user_agents":[]}"#,
+                r#"{"version":1,"ips":[]}"#,
+                r#"{"version":1,"ips":[],"user_agents":[],"unknown":true}"#,
+                r#"{"version":1,"ips":["192.0.2.1","bad"],"user_agents":["Bot"]}"#,
+                r#"{"version":1,"ips":["192.0.2.1"],"user_agents":["Bot","  "]}"#,
+            ] {
+                let req = upload(config, &cookie, &csrf, true);
+                assert_eq!(
+                    app.clone().oneshot(req).await.unwrap().status(),
+                    StatusCode::BAD_REQUEST
+                );
+            }
+            let rules: Vec<_> = (0..128).map(|n| format!("bot-{n}")).collect();
+            let full = json!({"version":1, "ips":["192.0.2.1"], "user_agents":rules}).to_string();
+            let req = upload(&full, &cookie, &csrf, false);
+            let response = app.clone().oneshot(req).await.unwrap();
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+            assert!(html(response).await.contains("128"));
+            assert_eq!(
+                html(send(&app, EXPORT, None, &cookie).await).await,
+                original
+            );
+        });
+}
+
+#[test]
 fn every_language_renders_the_pitch_login_and_both_client_tabs() {
     Builder::new_current_thread()
         .build()
@@ -497,6 +694,11 @@ fn every_language_renders_the_pitch_login_and_both_client_tabs() {
                 assert!(blocked.contains("2001:db8::1") && !blocked.contains("mon_"));
                 assert!(blocked.contains(">ExampleBot</code>"));
                 let i18n = state.i18n.for_lang(lang);
+                assert!(!login.contains(IMPORT) && !active.contains(IMPORT));
+                assert!(!login.contains(EXPORT) && !active.contains(EXPORT));
+                assert!(blocked.contains(IMPORT) && blocked.contains(EXPORT));
+                assert!(blocked.contains(i18n.t("mon_import")));
+                assert!(blocked.contains(i18n.t("mon_export")));
                 let views = i18n.t("mon_hits");
                 let label = format!("data-label=\"{views}\"");
                 assert!(active.contains(&label));
