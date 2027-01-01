@@ -39,7 +39,7 @@ impl StaffGenerator {
         position: StaffPosition,
         team_reputation: u16,
     ) -> Staff {
-        let now = WorldStart::utc_today();
+        let now = WorldStart::generation_date();
 
         let rep_factor = (team_reputation as f32 / 10000.0).clamp(0.0, 1.0);
 

@@ -6,11 +6,11 @@ Defines the procedural generation behavior that fills in players, staff, clubs, 
 ## Requirements
 
 ### Requirement: A fresh world always opens at a fixed, reproducible calendar point
-The generated world's opening date SHALL be 1 August of the real-world year the world is generated in, computed once per process.
+New games SHALL open on 1 August 2026 and use that date for player ages, staff generation and initial club finances. A census or replay with an explicit reference date SHALL use that date for generation and open on 1 August of its year.
 
-#### Scenario: The opening date matches the season it claims to start
-- **WHEN** a new world is generated
-- **THEN** its start date SHALL be 1 August, and the season computed from that date SHALL report the same year as its start year
+#### Scenario: A new game starts after the calendar year changes
+- **WHEN** a new game is generated in 2027 or later
+- **THEN** it SHALL open on 1 August 2026 in the 2026/27 season
 
 ### Requirement: The opening world uses the resolved football rules
 The generator SHALL use the rules resolved for the loaded database when creating competitions and opening registrations. It SHALL apply documented player and club history before the first registration review.

@@ -241,7 +241,7 @@ impl DatabaseGenerator {
             .find(|c| c.id == country_id)
             .map(|c| c.code.to_ascii_lowercase())
             .unwrap_or_default();
-        let now = WorldStart::local_today();
+        let now = WorldStart::generation_date();
 
         let (min_age, max_age) = match team_type {
             TeamType::U18 => (14, 18),

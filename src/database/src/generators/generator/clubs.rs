@@ -208,7 +208,7 @@ impl ClubFactory<'_, '_> {
             sponsor_market,
             SponsorPerformance::MidTable,
         )
-        .generate_initial_portfolio(WorldStart::utc_today());
+        .generate_initial_portfolio(WorldStart::generation_date());
 
         let mut generated = Club::new(
             club.id,

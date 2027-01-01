@@ -10,7 +10,7 @@ impl OdbPlayer {
         continent: u32,
         code: &str,
     ) -> [PlayerSkills; 5] {
-        let age = self.age_in_years(WorldStart::utc_today());
+        let age = self.age_in_years(WorldStart::generation_date());
         let ca = self.current_ability.min(200);
         let mut rng = HydrationRng::from_seed(self.id.into());
         let generated = PlayerGenerator::estimate(
@@ -58,7 +58,7 @@ impl OdbPlayer {
             p.mental = Default::default();
             p.mental.determination = determination;
         }
-        let age = masked.age_in_years(WorldStart::utc_today());
+        let age = masked.age_in_years(WorldStart::generation_date());
         PlayerGenerator::hydrate_skills(
             &masked,
             age,

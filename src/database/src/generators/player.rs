@@ -1056,7 +1056,7 @@ impl PlayerGenerator {
         max_age: i32,
         ages: &RoleAgeTable,
     ) -> Player {
-        let now = WorldStart::utc_today();
+        let now = WorldStart::generation_date();
         let mut rng = HydrationRng::from_entropy();
 
         let rep_factor =
@@ -1823,7 +1823,7 @@ impl PlayerGenerator {
         country_code: &str,
         data: &DatabaseEntity,
     ) -> Player {
-        let now = WorldStart::utc_today();
+        let now = WorldStart::generation_date();
         let age = record.age_in_years(now);
 
         // Every random draw in hydration comes from an id-seeded stream, so
@@ -3279,7 +3279,7 @@ mod generator_validation_tests {
                         35,
                         &ages,
                     );
-                    (WorldStart::utc_today().year() - p.birth_date.year()) as u32
+                    (WorldStart::generation_date().year() - p.birth_date.year()) as u32
                 })
                 .collect();
             years.sort_unstable();
@@ -3516,8 +3516,7 @@ mod generator_validation_tests {
         );
         let mut violations = 0;
         for p in &players {
-            let chrono_now = chrono::Utc::now().date_naive();
-            let age = (chrono_now.year() - p.birth_date.year()) as u32;
+            let age = (WorldStart::generation_date().year() - p.birth_date.year()) as u32;
             let cap = AgeCurve::skill_cap(age);
             let s = &p.skills;
             for v in [
@@ -5161,7 +5160,8 @@ mod odb_hydration_tests {
     #[test]
     fn unspecified_ability_comes_from_the_completed_skills() {
         let mut r = record(740_115, 0, 180, vec![("MC", 20)]);
-        r.birth_date = NaiveDate::from_ymd_opt(WorldStart::utc_today().year() - 16, 1, 1).unwrap();
+        r.birth_date =
+            NaiveDate::from_ymd_opt(WorldStart::generation_date().year() - 16, 1, 1).unwrap();
         r.attrs = attrs(r#"{"player":{"technical":{"cro":18,"mar":3}}}"#);
         let p = PlayerGenerator::generate_from_odb(&r, 1, "IT", &empty_data());
         assert_eq!(
